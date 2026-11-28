@@ -9,9 +9,13 @@ import {
   findLastReleaseTag,
   findClosedIssueNumbers,
   parseReleaseIssuesEnv,
+  parseIssuesFlag,
+  extractBooleanFlags,
+  preMergeIssue,
   unionCandidates,
   _setExecFileForTests,
 } from "../comment-released-issues.mjs";
+import { hasNowLive } from "../lib/now-live.mjs";
 
 // The Fastlane "now live" hook. Two behaviours pinned here (ADR-0042):
 //   - DRAFTO_RELEASE_ISSUES (set by the nightly support runner through
@@ -54,6 +58,8 @@ function harness({
   comments = {},
   tags = DEFAULT_TAGS,
   commits = {},
+  issueInfo = {},
+  failComment = new Set(),
 }) {
   const posted = [];
   const calls = [];
@@ -77,8 +83,20 @@ function harness({
     if (line.startsWith("git log")) return { stdout: logBodies };
     if (line.includes("issues?labels=support")) return { stdout: JSON.stringify(supportIssues) };
     const m = /issues\/(\d+)\/comments/.exec(line);
-    if (m) return { stdout: JSON.stringify(comments[m[1]] ?? []) };
+    if (m) {
+      if (comments[m[1]] instanceof Error) throw comments[m[1]];
+      return { stdout: JSON.stringify(comments[m[1]] ?? []) };
+    }
+    // --any-label: one `gh api repos/<repo>/issues/<n>` per candidate.
+    const single = /^gh api repos\/JakubAnderwald\/drafto\/issues\/(\d+)$/.exec(line);
+    if (single) {
+      const info = issueInfo[single[1]];
+      if (info instanceof Error) throw info;
+      if (typeof info === "string") return { stdout: info };
+      return { stdout: JSON.stringify(info ?? { number: Number(single[1]), closed_at: null }) };
+    }
     if (line.startsWith("gh issue comment")) {
+      if (failComment.has(Number(args[2]))) throw new Error("rate limited");
       posted.push({ issue: Number(args[2]), body: args[args.indexOf("--body") + 1] });
       return { stdout: "" };
     }
@@ -507,5 +525,474 @@ describe("findLastReleaseTag against a real repo", () => {
     } finally {
       g(["tag", "-d", "mobile-alpha@1.7.0+android.95", "mobile-beta@1.7.0+android.96"]);
     }
+  });
+});
+
+// Captures stderr for one call.
+async function withStderr(fn) {
+  const written = [];
+  const original = process.stderr.write;
+  process.stderr.write = (chunk) => {
+    written.push(String(chunk));
+    return true;
+  };
+  try {
+    return { value: await fn(), stderr: written.join("") };
+  } finally {
+    process.stderr.write = original;
+  }
+}
+
+// The release train's production calls: an explicit candidate list, any
+// label, and a store/web platform key.
+const STORE_ARGV = [
+  "--issues",
+  "812,815",
+  "--any-label",
+  "--platform",
+  "ios-store",
+  "--build",
+  "92",
+  "--track",
+  "App Store (version 1.8.0, build 92)",
+];
+
+describe("parseIssuesFlag / extractBooleanFlags / preMergeIssue", () => {
+  it("parses, de-duplicates and sorts --issues", () => {
+    assert.deepEqual(parseIssuesFlag("815, 812,812,"), [812, 815]);
+    assert.deepEqual(parseIssuesFlag(""), []);
+    assert.deepEqual(parseIssuesFlag(" , "), []);
+  });
+
+  it("refuses anything in --issues that is not an issue number", () => {
+    for (const bad of ["812,abc", "0", "-3", "#812", "8.1", "812 815"]) {
+      assert.throws(() => parseIssuesFlag(bad), /--issues: .* is not an issue number/, bad);
+    }
+  });
+
+  it("pulls out a bare --any-label and leaves the rest for parseFlags", () => {
+    const { bools, rest } = extractBooleanFlags(
+      ["--any-label", "--platform", "web", "--build=abc", "pos"],
+      ["any-label"],
+    );
+    assert.deepEqual(bools, { "any-label": true });
+    assert.deepEqual(rest, ["--platform", "web", "--build=abc", "pos"]);
+  });
+
+  it("accepts --any-label=true|1|false|0 and refuses other values", () => {
+    assert.deepEqual(extractBooleanFlags(["--any-label=1"], ["any-label"]).bools, {
+      "any-label": true,
+    });
+    assert.deepEqual(extractBooleanFlags(["--any-label=FALSE"], ["any-label"]).bools, {
+      "any-label": false,
+    });
+    assert.deepEqual(extractBooleanFlags(["--any-label=0"], ["any-label"]).bools, {
+      "any-label": false,
+    });
+    assert.throws(
+      () => extractBooleanFlags(["--any-label=maybe"], ["any-label"]),
+      /--any-label: expected no value, true or false/,
+    );
+  });
+
+  it("leaves a flag value that reads --any-label as that flag's value", () => {
+    const { bools, rest } = extractBooleanFlags(["--track", "--any-label"], ["any-label"]);
+    assert.deepEqual(bools, {});
+    assert.deepEqual(rest, ["--track", "--any-label"]);
+  });
+
+  it("leaves a trailing value-less flag for parseFlags to refuse", () => {
+    const { rest } = extractBooleanFlags(["--any-label", "--track"], ["any-label"]);
+    assert.deepEqual(rest, ["--track"]);
+  });
+
+  it("reads DRAFTO_INTEST_ISSUE as the Fastfiles do (set and non-empty)", () => {
+    assert.equal(preMergeIssue({ DRAFTO_INTEST_ISSUE: "901" }), "901");
+    assert.equal(preMergeIssue({ DRAFTO_INTEST_ISSUE: "" }), null);
+    assert.equal(preMergeIssue({}), null);
+    assert.equal(preMergeIssue(undefined), null);
+  });
+});
+
+describe("comment-released-issues argument guards", () => {
+  it("still requires --platform, --build and --track", async () => {
+    harness({});
+    for (const drop of ["--platform", "--build", "--track"]) {
+      const i = STORE_ARGV.indexOf(drop);
+      const argv = [...STORE_ARGV.slice(0, i), ...STORE_ARGV.slice(i + 2)];
+      await assert.rejects(main(argv, {}), /requires --platform/, drop);
+    }
+  });
+
+  it("requires --tag-prefix and --paths without --issues", async () => {
+    harness({});
+    await assert.rejects(
+      main(["--platform", "ios", "--build", "1", "--track", "T", "--paths", "apps/mobile/"], {}),
+      /--tag-prefix <p> --paths <a,b,c> or --issues/,
+    );
+    await assert.rejects(
+      main(["--platform", "ios", "--build", "1", "--track", "T", "--tag-prefix", "mobile@"], {}),
+      /requires --platform/,
+    );
+  });
+
+  it("refuses --paths with no paths in it", async () => {
+    harness({});
+    await assert.rejects(main([...ARGV.slice(0, -1), " , "], {}), /--paths must list/);
+  });
+
+  it("refuses an unknown platform key, so a typo can't mint an unseen fingerprint", async () => {
+    const h = harness({});
+    for (const bad of ["ios_store", "appstore", "IOS", "web-store"]) {
+      const argv = STORE_ARGV.map((a) => (a === "ios-store" ? bad : a));
+      await assert.rejects(main(argv, {}), /--platform must be one of/, bad);
+    }
+    assert.equal(h.calls.length, 0);
+  });
+
+  it("refuses a build that would break the fingerprint", async () => {
+    const h = harness({});
+    for (const bad of ["9 2", "92-->", "a:b", "1--2", "<92>"]) {
+      const argv = STORE_ARGV.map((a) => (a === "92" ? bad : a));
+      await assert.rejects(main(argv, {}), /--build must be/, bad);
+    }
+    assert.equal(h.calls.length, 0);
+  });
+
+  it("accepts a sha or a deployment id as the web build", async () => {
+    harness({});
+    for (const build of ["0123456789ab", "dpl_AbC123", "1.8.0+92"]) {
+      const argv = STORE_ARGV.map((a) => (a === "ios-store" ? "web" : a === "92" ? build : a));
+      const out = await main(argv, {});
+      assert.deepEqual(out.commented, [812, 815], build);
+    }
+  });
+
+  it("refuses a malformed --issues before touching git or gh", async () => {
+    const h = harness({});
+    const argv = STORE_ARGV.map((a) => (a === "812,815" ? "812,#815" : a));
+    await assert.rejects(main(argv, {}), /--issues: "#815" is not an issue number/);
+    assert.equal(h.calls.length, 0);
+  });
+
+  it("still refuses a value-less flag", async () => {
+    harness({});
+    await assert.rejects(main([...STORE_ARGV, "--track"], {}), /Missing value for --track/);
+  });
+});
+
+describe("comment-released-issues pre-merge skip (DRAFTO_INTEST_ISSUE)", () => {
+  it("posts nothing and calls neither git nor gh on a pre-merge build", async () => {
+    const h = harness({
+      logBodies: "Closes #658\x00",
+      supportIssues: [{ number: 658, closed_at: "2026-10-05T22:25:31Z" }],
+    });
+    const { value, stderr } = await withStderr(() =>
+      main(ARGV, { DRAFTO_INTEST_ISSUE: "901", DRAFTO_RELEASE_ISSUES: "658" }),
+    );
+    assert.deepEqual(value, {
+      commented: [],
+      skipped: [],
+      skippedNonSupport: [],
+      skippedPreMerge: "901",
+    });
+    assert.equal(h.posted.length, 0);
+    assert.equal(h.calls.length, 0);
+    assert.match(stderr, /pre-merge build \(DRAFTO_INTEST_ISSUE=901\), not announcing/);
+  });
+
+  it("skips the explicit-list path too", async () => {
+    const h = harness({});
+    const out = await main(STORE_ARGV, { DRAFTO_INTEST_ISSUE: "7" });
+    assert.equal(out.skippedPreMerge, "7");
+    assert.equal(h.calls.length, 0);
+  });
+
+  it("announces as before when DRAFTO_INTEST_ISSUE is empty", async () => {
+    const h = harness({
+      supportIssues: [{ number: 658, closed_at: "2026-10-05T22:25:31Z" }],
+    });
+    const out = await main(ARGV, { DRAFTO_INTEST_ISSUE: "", DRAFTO_RELEASE_ISSUES: "658" });
+    assert.deepEqual(out.commented, [658]);
+    assert.equal(out.skippedPreMerge, undefined);
+    assert.equal(h.posted.length, 1);
+  });
+
+  it("still validates arguments on a pre-merge build", async () => {
+    harness({});
+    await assert.rejects(main(["--platform", "ios"], { DRAFTO_INTEST_ISSUE: "7" }), /requires/);
+  });
+});
+
+describe("comment-released-issues --issues", () => {
+  // Support mode (no --any-label), explicit list.
+  const SUPPORT_ISSUES_ARGV = [
+    "--issues",
+    "658,700",
+    "--platform",
+    "android-store",
+    "--build",
+    "95",
+    "--track",
+    "Google Play (build 95)",
+  ];
+
+  it("uses the list instead of the tag walk and never runs git", async () => {
+    const h = harness({
+      logBodies: "Closes #999\x00",
+      supportIssues: [
+        { number: 658, closed_at: "2026-10-05T22:25:31Z" },
+        { number: 700, closed_at: null },
+        { number: 999, closed_at: null },
+      ],
+    });
+    const out = await main(SUPPORT_ISSUES_ARGV, {});
+    assert.deepEqual(out, { commented: [658, 700], skipped: [], skippedNonSupport: [] });
+    assert.ok(!h.calls.some((c) => c.startsWith("git ")), h.calls.join("\n"));
+    assert.deepEqual(
+      h.posted.map((p) => p.issue),
+      [658, 700],
+    );
+  });
+
+  it("ignores --tag-prefix / --paths when --issues is given", async () => {
+    const h = harness({ supportIssues: [{ number: 658, closed_at: null }] });
+    const out = await main(
+      [...SUPPORT_ISSUES_ARGV, "--tag-prefix", "mobile@", "--paths", "apps/mobile/"],
+      {},
+    );
+    assert.deepEqual(out.commented, [658]);
+    assert.ok(!h.calls.some((c) => c.startsWith("git ")));
+  });
+
+  it("still unions DRAFTO_RELEASE_ISSUES", async () => {
+    const h = harness({
+      supportIssues: [
+        { number: 658, closed_at: null },
+        { number: 661, closed_at: null },
+      ],
+    });
+    const out = await main(SUPPORT_ISSUES_ARGV, { DRAFTO_RELEASE_ISSUES: "661,658" });
+    assert.deepEqual(out.commented, [658, 661]);
+    assert.deepEqual(out.skippedNonSupport, [700]);
+    assert.equal(h.posted.length, 2);
+  });
+
+  it("still intersects with the support label without --any-label", async () => {
+    const h = harness({ supportIssues: [{ number: 700, closed_at: null }] });
+    const out = await main(SUPPORT_ISSUES_ARGV, {});
+    assert.deepEqual(out.skippedNonSupport, [658]);
+    assert.deepEqual(out.commented, [700]);
+    assert.ok(!h.calls.some((c) => /^gh api repos\/JakubAnderwald\/drafto\/issues\/\d+$/.test(c)));
+  });
+
+  it("does nothing for an empty list", async () => {
+    const h = harness({});
+    const argv = SUPPORT_ISSUES_ARGV.map((a) => (a === "658,700" ? "" : a));
+    const { value, stderr } = await withStderr(() => main(argv, {}));
+    assert.deepEqual(value, { commented: [], skipped: [], skippedNonSupport: [] });
+    assert.equal(h.calls.length, 0);
+    assert.match(stderr, /--issues \(empty\) \(tag walk skipped\)/);
+    assert.match(stderr, /no candidate issues/);
+  });
+
+  it("accepts the --issues=<csv> form", async () => {
+    harness({ supportIssues: [{ number: 658, closed_at: null }] });
+    const argv = ["--issues=658", ...SUPPORT_ISSUES_ARGV.slice(2)];
+    assert.deepEqual((await main(argv, {})).commented, [658]);
+  });
+
+  it("logs the explicit list", async () => {
+    harness({ supportIssues: [] });
+    const { stderr } = await withStderr(() => main(SUPPORT_ISSUES_ARGV, {}));
+    assert.match(stderr, /--issues #658, #700 \(tag walk skipped\)/);
+  });
+});
+
+describe("comment-released-issues --any-label", () => {
+  it("announces on any issue, labelled or not, without listing support issues", async () => {
+    const h = harness({
+      issueInfo: {
+        812: { number: 812, closed_at: null },
+        815: { number: 815, closed_at: "2026-11-20T10:00:00Z" },
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    assert.deepEqual(out, {
+      commented: [812, 815],
+      skipped: [],
+      skippedNonSupport: [],
+      skippedPullRequests: [],
+    });
+    assert.ok(!h.calls.some((c) => c.includes("issues?labels=support")));
+    assert.equal(h.posted.length, 2);
+    assert.equal(
+      h.posted[0].body,
+      "Now live in App Store (version 1.8.0, build 92). <!-- drafto-progress --> <!-- now-live:ios-store:92 -->",
+    );
+  });
+
+  it("skips a pull request number", async () => {
+    const h = harness({
+      issueInfo: {
+        812: { number: 812, pull_request: { url: "x" }, closed_at: null },
+        815: { number: 815, closed_at: null },
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    assert.deepEqual(out.skippedPullRequests, [812]);
+    assert.deepEqual(out.commented, [815]);
+    assert.ok(!h.calls.some((c) => c.includes("issues/812/comments")));
+  });
+
+  it("skips an issue already announced for the store platform", async () => {
+    const h = harness({
+      comments: {
+        812: [{ body: "<!-- now-live:ios-store:91 -->", created_at: "2026-11-21T00:00:00Z" }],
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    assert.deepEqual(out.skipped, [812]);
+    assert.deepEqual(out.commented, [815]);
+    assert.equal(h.posted.length, 1);
+  });
+
+  it("is not suppressed by a beta notice for the same platform", async () => {
+    const h = harness({
+      comments: {
+        812: [
+          {
+            body: "Now live in TestFlight build 92. <!-- drafto-progress --> <!-- now-live:ios:92 -->",
+            created_at: "2026-11-21T00:00:00Z",
+          },
+        ],
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    assert.deepEqual(out.commented, [812, 815]);
+    assert.equal(h.posted.length, 2);
+  });
+
+  it("scopes the duplicate check to the issue's latest close", async () => {
+    const h = harness({
+      issueInfo: { 812: { number: 812, closed_at: "2026-11-25T00:00:00Z" } },
+      comments: {
+        812: [{ body: "<!-- now-live:ios-store:80 -->", created_at: "2026-10-01T00:00:00Z" }],
+        815: [{ body: "<!-- now-live:ios-store:80 -->", created_at: "2026-10-01T00:00:00Z" }],
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    // #812 was reopened and re-fixed after its old notice; #815 is still open,
+    // so any notice counts.
+    assert.deepEqual(out.commented, [812]);
+    assert.deepEqual(out.skipped, [815]);
+    assert.equal(h.posted.length, 1);
+  });
+
+  it("announces when the issue lookup fails, unless any notice exists", async () => {
+    const h = harness({
+      issueInfo: { 812: new Error("HTTP 502"), 815: "not json" },
+      comments: {
+        815: [{ body: "<!-- now-live:ios-store:80 -->", created_at: "2026-10-01T00:00:00Z" }],
+      },
+    });
+    const { value, stderr } = await withStderr(() => main(STORE_ARGV, {}));
+    assert.deepEqual(value.commented, [812]);
+    assert.deepEqual(value.skipped, [815]);
+    assert.equal(h.posted.length, 1);
+    assert.match(stderr, /could not read issue #812/);
+  });
+
+  it("works with the tag-range walk too", async () => {
+    const h = harness({ logBodies: "fix: x\n\nCloses #658\x00" });
+    const out = await main([...ARGV, "--any-label"], {});
+    assert.deepEqual(out.commented, [658]);
+    assert.ok(h.calls.some((c) => c.startsWith("git log")));
+    assert.ok(!h.calls.some((c) => c.includes("issues?labels=support")));
+  });
+
+  it("--any-label=false keeps the support intersection", async () => {
+    const h = harness({ supportIssues: [] });
+    const argv = STORE_ARGV.map((a) => (a === "--any-label" ? "--any-label=false" : a));
+    const out = await main(argv, {});
+    assert.deepEqual(out, { commented: [], skipped: [], skippedNonSupport: [812, 815] });
+    assert.ok(h.calls.some((c) => c.includes("issues?labels=support")));
+  });
+
+  it("unions DRAFTO_RELEASE_ISSUES into the explicit list", async () => {
+    const h = harness({});
+    const out = await main(STORE_ARGV, { DRAFTO_RELEASE_ISSUES: "700" });
+    assert.deepEqual(out.commented, [700, 812, 815]);
+    assert.equal(h.posted.length, 3);
+  });
+
+  it("keeps going past a failed comment", async () => {
+    const h = harness({ failComment: new Set([812]) });
+    const { value, stderr } = await withStderr(() => main(STORE_ARGV, {}));
+    assert.deepEqual(value.commented, [815]);
+    assert.equal(h.posted.length, 1);
+    assert.match(stderr, /failed on issue #812: rate limited/);
+  });
+
+  it("returns the any-label shape for an empty candidate list", async () => {
+    harness({});
+    const argv = STORE_ARGV.map((a) => (a === "812,815" ? "" : a));
+    assert.deepEqual(await main(argv, {}), {
+      commented: [],
+      skipped: [],
+      skippedNonSupport: [],
+      skippedPullRequests: [],
+    });
+  });
+});
+
+describe("comment-released-issues store / web platform keys", () => {
+  const cases = [
+    ["ios-store", "92", "App Store (version 1.8.0, build 92)"],
+    ["macos-store", "112", "Mac App Store (version 0.6.0, build 112)"],
+    ["android-store", "95", "Google Play (build 95)"],
+    ["web", "0123456789ab", "drafto.eu"],
+  ];
+  for (const [platform, build, track] of cases) {
+    it(`posts the ${platform} fingerprint with the customer-facing track`, async () => {
+      const h = harness({});
+      const argv = ["--issues", "812", "--any-label", "--platform", platform];
+      await main([...argv, "--build", build, "--track", track], {});
+      assert.equal(h.posted.length, 1);
+      assert.equal(
+        h.posted[0].body,
+        `Now live in ${track}. <!-- drafto-progress --> <!-- now-live:${platform}:${build} -->`,
+      );
+      // The beta key of the same store never sees it, and it sees itself.
+      const comments = [{ body: h.posted[0].body, created_at: "2026-11-28T00:00:00Z" }];
+      assert.equal(hasNowLive(comments, platform), true);
+      for (const beta of ["ios", "macos", "android"]) {
+        assert.equal(hasNowLive(comments, beta), false, `${platform} vs ${beta}`);
+      }
+    });
+  }
+
+  it("a store notice on one store does not suppress another store", async () => {
+    const h = harness({
+      comments: {
+        812: [{ body: "<!-- now-live:android-store:95 -->", created_at: "2026-11-21T00:00:00Z" }],
+      },
+    });
+    const out = await main(STORE_ARGV, {});
+    assert.deepEqual(out.commented, [812, 815]);
+    assert.equal(h.posted.length, 2);
+  });
+
+  it("a beta call is not suppressed by a store notice", async () => {
+    const h = harness({
+      logBodies: "Closes #658\x00",
+      supportIssues: [{ number: 658, closed_at: "2026-10-05T22:25:31Z" }],
+      comments: {
+        658: [{ body: "<!-- now-live:android-store:120 -->", created_at: "2026-10-06T01:00:00Z" }],
+      },
+    });
+    const out = await main(ARGV, {});
+    assert.deepEqual(out.commented, [658]);
+    assert.equal(h.posted.length, 1);
   });
 });

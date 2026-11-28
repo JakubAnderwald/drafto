@@ -103,4 +103,335 @@ module PlayRelease
   def self.posts_release_notes?(track)
     track != "production"
   end
+
+  # ---------- production promote / staged rollout (release train) ----------
+  #
+  # The `promote`, `set_rollout`, `halt` and `release_status` lanes in ./Fastfile
+  # put a bundle that is ALREADY uploaded (a tagged internal-track beta) on the
+  # production track and walk its staged rollout. They never build.
+  #
+  # Why these drive Supply::Client directly instead of `upload_to_play_store`
+  # (read from fastlane 2.242.0's supply/lib/supply/uploader.rb):
+  #   - `upload_to_play_store(track: "production", version_code:, rollout:)` with
+  #     every upload skipped takes Uploader#update_rollout (:132-164). That only
+  #     looks for an inProgress or draft release ALREADY on the production track,
+  #     so the first promote of a code fails with "Unable to find the requested
+  #     release", and a halted release can never be found to resume.
+  #   - `track: "internal", track_promote_to: "production"` takes
+  #     Uploader#promote_track (:193-243), which looks the release up among the
+  #     releases internal SERVES now. The Play API returns only those, and the
+  #     factory's pre-merge betas supersede a release candidate on internal within
+  #     hours, so the candidate is usually not there (fastlane#18497).
+  #     `track_promote_force` builds the release from version_code/version_name
+  #     without checking that Play holds such a bundle.
+  # Driving the edit ourselves (begin_edit, aab_version_codes, tracks,
+  # update_track, then commit_current_edit! or validate_current_edit!) assigns an
+  # existing version code to production with the exact status and user fraction,
+  # checks the bundle exists first, and validates without committing on a dry run.
+  #
+  # The release written is the target release alone (`releases: [release]`), the
+  # form Google documents for starting, raising, completing and halting a staged
+  # rollout, and the one supply itself sends: Play keeps the previous completed
+  # release serving every user outside the rollout fraction.
+  #
+  # Every driver takes the client duck-typed (the Supply::Client methods above),
+  # plus builders for the android-publisher TrackRelease / Track objects, so
+  # scripts/__tests__/play-release.test.mjs runs them against a fake client with
+  # plain `ruby`.
+
+  PRODUCTION_TRACK = "production"
+
+  # TrackRelease.status values (Supply::ReleaseStatus).
+  COMPLETED = "completed"
+  IN_PROGRESS = "inProgress"
+  HALTED = "halted"
+  DRAFT = "draft"
+
+  # Two user fractions closer than this are the same rollout.
+  FRACTION_EPSILON = 1e-9
+
+  # A promote / rollout / halt request the production track cannot take. The
+  # lane turns it into UI.user_error!, so nothing is half-applied: every driver
+  # raises before it writes, and an unfinished edit is deleted.
+  class Refused < StandardError; end
+
+  # A Play version code: digits only, never 0.
+  def self.parse_version_code(raw)
+    text = raw.to_s.strip
+    raise ArgumentError, "version_code: expected a positive whole number, got #{raw.inspect}" unless text.match?(/\A[1-9]\d*\z/)
+
+    Integer(text, 10)
+  end
+
+  # A rollout fraction in (0, 1]: "0.2" is 20% of users, "1" is everyone.
+  # Percentages ("20") and anything that is not a plain decimal are refused, so
+  # a typo can never roll a release out to everyone.
+  def self.parse_rollout(raw)
+    value =
+      if raw.is_a?(Numeric)
+        raw.to_f
+      else
+        text = raw.to_s.strip
+        raise ArgumentError, "rollout: expected a fraction such as 0.2, got #{raw.inspect}" unless text.match?(/\A\d*\.?\d+\z/)
+
+        Float(text)
+      end
+    unless value.finite? && value > 0 && value <= 1
+      raise ArgumentError, "rollout: expected a fraction in (0, 1] (0.2 = 20% of users, 1 = everyone), got #{raw.inspect}"
+    end
+
+    value
+  end
+
+  # inProgress for a staged rollout, completed for everyone.
+  def self.release_status_for(rollout)
+    parse_rollout(rollout) < 1 ? IN_PROGRESS : COMPLETED
+  end
+
+  # The `git tag -l` glob of the release tag the Android beta lane pushed for
+  # this version code on merged main (tag_release in ./Fastfile).
+  def self.android_tag_glob(code)
+    "#{SHARED_TAG_PREFIX}*+android.#{parse_version_code(code)}"
+  end
+
+  # Whether `name` is that tag exactly: `mobile@<version>+android.<code>`.
+  # Closed testing's `mobile-alpha@…` (a hand-picked tester list) and a longer
+  # code that merely ends in these digits do not count.
+  def self.android_release_tag?(name, code)
+    pattern = /\A#{Regexp.escape(SHARED_TAG_PREFIX)}[0-9A-Za-z.-]+\+android\.#{parse_version_code(code)}\z/
+    name.to_s.match?(pattern)
+  end
+
+  # The step after `current` in `steps` (fractions, e.g. [0.2, 0.5, 1]), or nil
+  # once `current` has reached the last. A nil `current` (not promoted yet)
+  # gives the first step. The release-train engine computes its own steps in
+  # JS (FACTORY_TRAIN_PLAY_STEPS); this is its reference.
+  def self.next_rollout_step(current, steps)
+    sorted = Array(steps).map { |step| parse_rollout(step) }.uniq.sort
+    return sorted.first if current.nil?
+
+    now = current.to_f
+    sorted.find { |step| step > now + FRACTION_EPSILON }
+  end
+
+  # One release as the DRAFTO_RESULT line reports it.
+  def self.release_summary(release)
+    fraction = release.user_fraction
+    {
+      "versionCodes" => Array(release.version_codes).map(&:to_i),
+      "status" => release.status,
+      "userFraction" => fraction.nil? ? nil : fraction.to_f,
+      "name" => release.name
+    }
+  end
+
+  # The production release holding `code`, or nil.
+  def self.find_release(releases, code)
+    matches = Array(releases).select { |release| Array(release.version_codes).map(&:to_i).include?(code) }
+    raise Refused, "More than one production release holds version code #{code} — fix the track in the Play Console" if matches.size > 1
+
+    matches.first
+  end
+
+  # Puts `version_code`, already uploaded, on production: a staged rollout at
+  # `rollout` (inProgress), or everyone at 1 (completed). Returns the
+  # DRAFTO_RESULT payload. Refuses a code Play holds no bundle for, and one
+  # below a version code production already serves (users cannot downgrade).
+  # Promoting a code production already has (not as a draft) changes nothing
+  # and reports its current state, so a retried promote is safe.
+  def self.promote(client:, package_name:, version_code:, rollout:, build_release:, build_track:, dry_run: false, log: nil)
+    code = parse_version_code(version_code)
+    fraction = parse_rollout(rollout)
+    status = release_status_for(fraction)
+
+    in_edit(client, package_name) do |edit|
+      uploaded = Array(client.aab_version_codes).map(&:to_i)
+      unless uploaded.include?(code)
+        raise Refused, "Version code #{code} is not an uploaded bundle of #{package_name} — promote only uploads " \
+                       "nothing, so the build must already be in Play (its internal-track beta)"
+      end
+
+      track = client.tracks(PRODUCTION_TRACK).first
+      releases = Array(track&.releases)
+      existing = find_release(releases, code)
+      if existing && existing.status != DRAFT
+        say(log, "Version code #{code} is already on production (#{existing.status}) — nothing to change")
+        next result_for(code, existing, dry_run).merge("alreadyOnProduction" => true, "superseded" => [])
+      end
+
+      live = releases.reject { |release| release.equal?(existing) || release.status == DRAFT }
+      newer = live.flat_map { |release| Array(release.version_codes).map(&:to_i) }.select { |other| other > code }
+      unless newer.empty?
+        raise Refused, "Production already has version code #{newer.max}, newer than #{code} — Play users cannot " \
+                       "downgrade, so this candidate is stale"
+      end
+
+      superseded = live.select { |release| [IN_PROGRESS, HALTED].include?(release.status) }
+                       .flat_map { |release| Array(release.version_codes).map(&:to_i) }
+      say(log, "Replacing the unfinished production rollout of #{superseded.join(', ')}") unless superseded.empty?
+
+      release = existing || build_release.call(version_codes: [code.to_s])
+      apply_status(release, status, fraction)
+      write_track(client, track, release, build_track)
+      finish_edit(client, edit, dry_run)
+      say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → production, " \
+               "#{status}#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
+      {
+        "platform" => "android", "versionCode" => code, "rollout" => fraction, "status" => status,
+        "dryRun" => dry_run, "superseded" => superseded
+      }
+    end
+  end
+
+  # Raises (or completes, at 1) the staged rollout of `version_code` on
+  # production. Play cannot lower a rollout or narrow a completed release, so
+  # both are refused; the same fraction again changes nothing. A HALTED release
+  # is resumed only with `resume: true`: someone stopped it on purpose (the
+  # `halt` lane or the Play Console), and the train's timer must never undo that.
+  def self.set_rollout(client:, package_name:, version_code:, rollout:, resume: false, dry_run: false, log: nil)
+    code = parse_version_code(version_code)
+    fraction = parse_rollout(rollout)
+    status = release_status_for(fraction)
+
+    in_edit(client, package_name) do |edit|
+      track = client.tracks(PRODUCTION_TRACK).first
+      release = find_release(Array(track&.releases), code)
+      raise Refused, "Version code #{code} is not on the production track — promote it first" if release.nil?
+
+      current = release.user_fraction&.to_f
+      case release.status
+      when COMPLETED
+        if fraction < 1
+          raise Refused, "Version code #{code} is already rolled out to everyone (completed); Play cannot narrow " \
+                         "it to #{fraction} — halt it instead"
+        end
+        say(log, "Version code #{code} is already rolled out to everyone — nothing to change")
+        next result_for(code, release, dry_run).merge("changed" => false)
+      when HALTED
+        unless resume
+          raise Refused, "Version code #{code} is halted on production. Resuming it is a deliberate step: re-run " \
+                         "with resume:true"
+        end
+      when IN_PROGRESS
+        if current && (fraction - current).abs < FRACTION_EPSILON
+          say(log, "Version code #{code} is already at #{current} — nothing to change")
+          next result_for(code, release, dry_run).merge("changed" => false)
+        end
+      when DRAFT
+        raise Refused, "Version code #{code} is a draft on production — promote it to start a rollout"
+      else
+        raise Refused, "Version code #{code} has an unknown production status #{release.status.inspect}"
+      end
+      if current && fraction < current - FRACTION_EPSILON
+        raise Refused, "Play does not lower a staged rollout (#{current} → #{fraction}) — halt it instead"
+      end
+
+      apply_status(release, status, fraction)
+      write_track(client, track, release, nil)
+      finish_edit(client, edit, dry_run)
+      say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → #{status}" \
+               "#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
+      { "platform" => "android", "versionCode" => code, "rollout" => fraction, "status" => status, "dryRun" => dry_run,
+        "changed" => true }
+    end
+  end
+
+  # Stops the production rollout of `version_code`: no new user gets it, and
+  # those who have it keep it. Halting an already-halted release changes nothing.
+  def self.halt(client:, package_name:, version_code:, dry_run: false, log: nil)
+    code = parse_version_code(version_code)
+
+    in_edit(client, package_name) do |edit|
+      track = client.tracks(PRODUCTION_TRACK).first
+      release = find_release(Array(track&.releases), code)
+      raise Refused, "Version code #{code} is not on the production track — there is nothing to halt" if release.nil?
+
+      case release.status
+      when HALTED
+        say(log, "Version code #{code} is already halted — nothing to change")
+        next result_for(code, release, dry_run).merge("changed" => false)
+      when DRAFT
+        raise Refused, "Version code #{code} is only a draft on production — no user has it, so there is nothing to halt"
+      when IN_PROGRESS, COMPLETED
+        # user_fraction is valid only on inProgress and halted releases: an
+        # inProgress one keeps its fraction, a completed one has none.
+        release.status = HALTED
+      else
+        raise Refused, "Version code #{code} has an unknown production status #{release.status.inspect}"
+      end
+
+      write_track(client, track, release, nil)
+      finish_edit(client, edit, dry_run)
+      say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} halted")
+      result_for(code, release, dry_run).merge("changed" => true)
+    end
+  end
+
+  # The production track's releases, read-only.
+  def self.production_status(client:, package_name:, log: nil)
+    in_edit(client, package_name) do |_edit|
+      track = client.tracks(PRODUCTION_TRACK).first
+      say(log, "Read the production track (#{Array(track&.releases).size} release(s))")
+      {
+        "platform" => "android",
+        "track" => PRODUCTION_TRACK,
+        "releases" => Array(track&.releases).map { |release| release_summary(release) }
+      }
+    end
+  end
+
+  # Runs the block inside one Play edit and deletes the edit unless the block
+  # committed it (finish_edit), so a refusal, a dry run or a read leaves nothing
+  # pending on Play.
+  def self.in_edit(client, package_name)
+    edit = { open: false }
+    client.begin_edit(package_name: package_name)
+    edit[:open] = true
+    yield edit
+  ensure
+    if edit && edit[:open]
+      begin
+        client.abort_current_edit
+      rescue StandardError
+        nil # the edit expires on its own; never mask the real error
+      end
+    end
+  end
+
+  # Commits the edit, or on a dry run only asks Play to validate it (in_edit
+  # then deletes it).
+  def self.finish_edit(client, edit, dry_run)
+    if dry_run
+      client.validate_current_edit!
+    else
+      client.commit_current_edit!
+      edit[:open] = false
+    end
+  end
+
+  def self.apply_status(release, status, fraction)
+    release.status = status
+    release.user_fraction = status == IN_PROGRESS ? fraction : nil
+  end
+
+  def self.write_track(client, track, release, build_track)
+    if track
+      track.releases = [release]
+    else
+      track = build_track.call(track: PRODUCTION_TRACK, releases: [release])
+    end
+    client.update_track(PRODUCTION_TRACK, track)
+  end
+
+  def self.result_for(code, release, dry_run)
+    fraction = release.user_fraction
+    rollout = fraction.nil? ? (release.status == COMPLETED ? 1.0 : nil) : fraction.to_f
+    { "platform" => "android", "versionCode" => code, "rollout" => rollout, "status" => release.status, "dryRun" => dry_run }
+  end
+
+  def self.say(log, message)
+    log&.call(message)
+  end
+
+  private_class_method :in_edit, :finish_edit, :apply_status, :write_track, :result_for, :say
 end

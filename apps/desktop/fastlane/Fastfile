@@ -736,6 +736,216 @@ rescue StandardError => e
   { error: "the review submission lookup failed (#{e.class}: #{e.message})" }
 end
 
+# ---------- release-train helpers (promote require_tag, release_status, phased_release) ----------
+
+# The tag build_and_submit pushes for a macOS build made from merged main. A
+# pre-merge test build (DRAFTO_INTEST_ISSUE set) is never tagged, so this tag
+# existing is what proves a build number came from main.
+def desktop_release_tag(version, build)
+  "desktop@#{version}+#{build}"
+end
+
+# The token the release train's scripts key their results on: "macos" or "ios".
+def drafto_result_platform(asc_platform)
+  asc_platform.to_s.casecmp("osx").zero? ? "macos" : "ios"
+end
+
+# The single machine-readable line a lane prints for the release train
+# (scripts/lib/release-train.mjs parses the LAST stdout line that starts with
+# "DRAFTO_RESULT "). Written straight to stdout rather than through UI.message,
+# which prefixes a timestamp and so would hide the line from that parser.
+# fastlane's own summary table still prints after it; the parser skips that.
+def drafto_result_line(payload)
+  require "json"
+  "DRAFTO_RESULT #{JSON.generate(payload)}"
+end
+
+def emit_drafto_result(payload)
+  line = drafto_result_line(payload)
+  $stdout.puts(line)
+  $stdout.flush
+  line
+end
+
+# Where release tag `tag` exists: "local", "origin", or nil when neither has it.
+# The local check comes first because it needs no network; a checkout that never
+# fetched the tag (the factory's build roots fetch branches, not every tag) falls
+# back to asking origin. If origin cannot be asked, this fails closed: an
+# unverifiable tag must never let a promote through.
+def release_tag_location(tag)
+  require "open3"
+  Dir.chdir(PROJECT_ROOT) do
+    local, local_status = Open3.capture2e("git", "tag", "--list", tag)
+    return "local" if local_status.success? && local.lines.map(&:strip).include?(tag)
+
+    remote, remote_status = Open3.capture2e("git", "ls-remote", "--tags", "origin", "refs/tags/#{tag}")
+    unless remote_status.success?
+      UI.user_error!(
+        "Could not check origin for release tag #{tag} (git ls-remote failed: #{remote.strip}). " \
+        "Refusing to promote a build whose tag cannot be verified."
+      )
+    end
+    wanted = ["refs/tags/#{tag}", "refs/tags/#{tag}^{}"]
+    found = remote.lines.any? { |line| wanted.include?(line.split("\t", 2)[1].to_s.strip) }
+    found ? "origin" : nil
+  end
+end
+
+# `promote require_tag:true`: the build must be named explicitly and carry the
+# release tag of the package.json version. Without this, promote's default
+# ("the newest macOS build of the version") can pick a pre-merge test build of
+# unmerged code, which shares the version number but is never tagged.
+def assert_promote_tag!(app_version:, build_number:)
+  build = build_number.to_s.strip
+  if build.empty?
+    UI.user_error!(
+      "require_tag:true needs an explicit build_number:. The newest build of #{app_version} can be a " \
+      "pre-merge test build, which has no release tag."
+    )
+  end
+  UI.user_error!("build_number: expected digits, got #{build_number.inspect}") unless build.match?(/\A\d+\z/)
+
+  tag = desktop_release_tag(app_version, build)
+  where = release_tag_location(tag)
+  if where.nil?
+    UI.user_error!(
+      "No release tag #{tag} locally or on origin. Only a build made from merged main is tagged: build " \
+      "#{build} is a pre-merge test build or belongs to another version. Refusing to promote it."
+    )
+  end
+  UI.success("Release tag #{tag} found (#{where})")
+  tag
+end
+
+# The marketing version a read-only or phased lane works on: `version:` when
+# given, else the package.json version. Always x.y.z, the only shape the app uses.
+def release_lane_version(requested, default_version)
+  version = requested.to_s.strip
+  version = default_version.to_s.strip if version.empty?
+  UI.user_error!("version: expected x.y.z, got #{version.inspect}") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+
+  version
+end
+
+# appStoreState is deprecated in App Store Connect API 3.3 in favour of
+# appVersionState, but it is still returned and it is what the release train
+# keys on (READY_FOR_SALE, PENDING_DEVELOPER_RELEASE, REJECTED, …). If Apple stops
+# sending it, map appVersionState onto the same names, so a released version still
+# reads READY_FOR_SALE rather than stalling the train on an unknown state. The two
+# enums share every other name (spaceship's AppStoreState / AppVersionState).
+def normalized_app_store_state(app_store_state, app_version_state)
+  return app_store_state.to_s unless app_store_state.to_s.empty?
+  return nil if app_version_state.to_s.empty?
+
+  case app_version_state.to_s
+  when "READY_FOR_DISTRIBUTION" then "READY_FOR_SALE"
+  when "PROCESSING_FOR_DISTRIBUTION" then "PROCESSING_FOR_APP_STORE"
+  else app_version_state.to_s
+  end
+end
+
+# The App Store version `app_version` on this platform, with its build and phased
+# release included, or nil when App Store Connect has none. One App Store Connect
+# app serves iOS and macOS, so the platform filter is never optional; the result
+# is filtered again client-side so a filter Apple ignores cannot cross platforms.
+# A missing app or a failed lookup raises: "could not look" must never read as
+# "there is no version".
+def find_appstore_version(asc_platform:, app_identifier:, app_version:)
+  platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  UI.user_error!("#{app_identifier} not found in App Store Connect") if app.nil?
+
+  versions = app.get_app_store_versions(
+    filter: { platform: platform, versionString: app_version },
+    includes: "build,appStoreVersionPhasedRelease"
+  )
+  versions
+    .select { |v| v.version_string == app_version && v.platform == platform }
+    .max_by { |v| v.created_date.to_s }
+end
+
+# The release_status lane's result: where `app_version` is in App Store review and
+# release on this platform. Read-only. Every key is present; appStoreState is null
+# when the version does not exist yet.
+def appstore_release_status(asc_platform:, app_identifier:, app_version:)
+  result = {
+    platform: drafto_result_platform(asc_platform),
+    version: app_version,
+    appStoreState: nil,
+    build: nil,
+    phasedRelease: nil,
+    releaseType: nil,
+    appVersionState: nil
+  }
+  version = find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)
+  return result if version.nil?
+
+  phased = version.app_store_version_phased_release
+  build = version.build
+  result.merge(
+    appStoreState: normalized_app_store_state(version.app_store_state, version.app_version_state),
+    build: build.nil? || build.version.to_s.empty? ? nil : build.version.to_s,
+    phasedRelease: phased && { state: phased.phased_release_state, currentDayNumber: phased.current_day_number },
+    releaseType: version.release_type,
+    appVersionState: version.app_version_state
+  )
+end
+
+# The phased_release lane: pause, resume or complete the 7-day phased release of
+# `app_version` on this platform. Asking for the state it is already in changes
+# nothing and succeeds (changed: false), so a retried call is harmless. A
+# transition App Store Connect would refuse is stopped here with the reason:
+# INACTIVE (the version is not released yet, so nothing is rolling out) and
+# COMPLETE (every user has it) can be neither paused nor resumed.
+def appstore_phased_release_action(asc_platform:, app_identifier:, app_version:, action:)
+  action = action.to_s.strip.downcase
+  target, allowed_from =
+    case action
+    when "pause" then ["PAUSED", ["ACTIVE"]]
+    when "resume" then ["ACTIVE", ["PAUSED"]]
+    when "complete" then ["COMPLETE", ["ACTIVE", "PAUSED"]]
+    else UI.user_error!("action: expected pause, resume or complete, got #{action.inspect}")
+    end
+
+  label = "#{app_identifier} #{app_version} (#{asc_platform})"
+  version = find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)
+  UI.user_error!("No App Store version #{label} in App Store Connect — there is no phased release to #{action}.") if version.nil?
+
+  phased = version.app_store_version_phased_release
+  if phased.nil?
+    UI.user_error!("#{label} has no phased release: every user gets it at once, so there is nothing to #{action}.")
+  end
+
+  before = phased.phased_release_state.to_s
+  result = {
+    platform: drafto_result_platform(asc_platform),
+    version: app_version,
+    action: action,
+    previousState: before,
+    changed: false,
+    phasedRelease: { state: before, currentDayNumber: phased.current_day_number }
+  }
+  if before == target
+    UI.message("The phased release of #{label} is already #{target} — nothing to change")
+    return result
+  end
+  unless allowed_from.include?(before)
+    hint = before == "INACTIVE" ? " It starts only once the version is released." : ""
+    UI.user_error!("Cannot #{action} the phased release of #{label}: it is #{before}.#{hint}")
+  end
+
+  updated =
+    case action
+    when "pause" then phased.pause
+    when "resume" then phased.resume
+    else phased.complete
+    end
+  after = updated.nil? ? target : updated.phased_release_state.to_s
+  day = updated.nil? ? phased.current_day_number : updated.current_day_number
+  UI.success("Phased release of #{label}: #{before} → #{after}")
+  result.merge(changed: true, phasedRelease: { state: after, currentDayNumber: day })
+end
+
 # Uploads ./fastlane/screenshots/<locale>/*.png to the App Store version that is
 # currently editable ("Prepare for Submission") on `platform`, replacing that
 # locale's existing screenshots. deliver picks each PNG's display type from its
@@ -785,12 +995,18 @@ platform :mac do
     restoring_lane_rewritten_files { build_and_submit(destination: "appstore", submit: options[:submit]) }
   end
 
-  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false)."
+  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), require_tag: (false; true requires build_number: and its desktop@<version>+<build> release tag, which only a build of merged main has). Prints a final DRAFTO_RESULT line."
   lane :promote do |options|
     app_version = package_json_version
     submit = option_bool(options, :submit, true)
     phased_release = option_bool(options, :phased_release, true)
     automatic_release = option_bool(options, :automatic_release, false)
+    require_tag = option_bool(options, :require_tag, false)
+
+    # The release train always passes require_tag:true with the build number it
+    # recorded from the tag. Checked before App Store Connect is touched, so a
+    # refused build costs nothing and changes nothing.
+    assert_promote_tag!(app_version: app_version, build_number: options[:build_number]) if require_tag
 
     api_key = app_store_connect_api_key(
       key_id: ENV["ASC_API_KEY_ID"],
@@ -878,6 +1094,52 @@ platform :mac do
         "version's release settings exactly as they are."
       )
     end
+
+    # Last, so it is printed only once everything above succeeded.
+    emit_drafto_result(
+      platform: "macos",
+      version: app_version,
+      build: build_number.to_s,
+      submitted: submit,
+      phasedRelease: phased_release,
+      automaticRelease: automatic_release
+    )
+  end
+
+  desc "Read-only: where a macOS version is in Mac App Store review and release (App Store state, attached build, phased release, release type). Changes nothing. Options: version: (default: the package.json version). Prints a final DRAFTO_RESULT line; appStoreState is null when App Store Connect has no such version."
+  lane :release_status do |options|
+    app_version = release_lane_version(options[:version], package_json_version)
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_release_status(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: app_version)
+    )
+  end
+
+  desc "Pause, resume or complete the 7-day phased release of a released macOS version. Builds and submits nothing. Options: action: (pause|resume|complete, required), version: (default: the package.json version). Asking for the current state is a no-op. Prints a final DRAFTO_RESULT line."
+  lane :phased_release do |options|
+    app_version = release_lane_version(options[:version], package_json_version)
+    UI.user_error!("action: is required (pause, resume or complete)") if options[:action].to_s.strip.empty?
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_phased_release_action(
+        asc_platform: "osx",
+        app_identifier: BUNDLE_ID,
+        app_version: app_version,
+        action: options[:action]
+      )
+    )
   end
 
   desc "Upload fastlane/screenshots (from store/screenshots/generate-macos.sh) to the Mac App Store version"
@@ -1128,7 +1390,7 @@ platform :mac do
     # b243d819 was orphaned when the branch was rebased.
     if ENV["DRAFTO_INTEST_ISSUE"].to_s.empty?
       begin
-        release_tag = "desktop@#{version}+#{new_build_number}"
+        release_tag = desktop_release_tag(version, new_build_number)
         if `git tag -l "#{release_tag}"`.strip.empty?
           sh("git", "tag", release_tag)
           sh("git", "push", "origin", release_tag)

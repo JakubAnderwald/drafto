@@ -6,26 +6,112 @@ All builds run locally via Fastlane. CI workflows exist but are non-functional (
 
 ## Release command reference
 
-| Platform          | Beta (TestFlight / Internal)                  | Submit for App Store review (`promote`)      | Rebuild + upload (hotfix)                     |
-| ----------------- | --------------------------------------------- | -------------------------------------------- | --------------------------------------------- |
-| **Android**       | `cd apps/mobile && pnpm release:beta:android` | n/a — Play has no review-submission step     | `cd apps/mobile && pnpm release:prod:android` |
-| **iOS**           | `cd apps/mobile && pnpm release:beta:ios`     | `cd apps/mobile && pnpm release:promote:ios` | `cd apps/mobile && pnpm release:prod:ios`     |
-| **macOS**         | `cd apps/desktop && pnpm release:beta`        | `cd apps/desktop && pnpm release:promote`    | `cd apps/desktop && pnpm release:production`  |
-| **Android + iOS** | `cd apps/mobile && pnpm release:beta:all`     | —                                            | `cd apps/mobile && pnpm release:prod:all`     |
+| Platform          | Beta (TestFlight / Internal)                  | Promote a tested beta (`promote`)                                    | Rebuild + upload (hotfix)                     |
+| ----------------- | --------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------- |
+| **Android**       | `cd apps/mobile && pnpm release:beta:android` | `cd apps/mobile && pnpm release:promote:android version_code:<code>` | `cd apps/mobile && pnpm release:prod:android` |
+| **iOS**           | `cd apps/mobile && pnpm release:beta:ios`     | `cd apps/mobile && pnpm release:promote:ios`                         | `cd apps/mobile && pnpm release:prod:ios`     |
+| **macOS**         | `cd apps/desktop && pnpm release:beta`        | `cd apps/desktop && pnpm release:promote`                            | `cd apps/desktop && pnpm release:production`  |
+| **Android + iOS** | `cd apps/mobile && pnpm release:beta:all`     | —                                                                    | `cd apps/mobile && pnpm release:prod:all`     |
 
 Beta lanes are pre-authorized. Everything in the other two columns reaches the
 public stores and needs explicit user approval per
-[CLAUDE.md → Release Authorization](../../CLAUDE.md#release-authorization); the dark
-factory refuses all of them (`assertBetaOnly` in `scripts/lib/dispatch-release.mjs`).
+[CLAUDE.md → Release Authorization](../../CLAUDE.md#release-authorization). The dark
+factory's beta dispatch refuses all of them (`assertBetaOnly` in
+`scripts/lib/dispatch-release.mjs`; its `release:promote` pattern covers
+`release:promote:android` too).
+
+On iOS and macOS, `promote` submits a TestFlight build for App Store review. On
+Android, it puts a bundle Play already holds (an internal-track beta) on the
+production track as a staged rollout. Play has no review-submission step for an
+update.
+
+Once a version is promoted, these lanes follow it up. None of them builds or uploads
+anything:
+
+| Platform    | Status (read-only)                                          | Rollout control                                                                                                                                                                                           |
+| ----------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Android** | `cd apps/mobile && pnpm release:status:android`             | `pnpm release:rollout:android version_code:<code> rollout:<fraction>` · `pnpm release:halt:android version_code:<code>` ([staged rollout](#staged-rollout-on-google-play-production-rollout-halt-status)) |
+| **iOS**     | `cd apps/mobile && pnpm release:status:ios version:<x.y.z>` | `pnpm release:phased:ios action:<pause\|resume\|complete> version:<x.y.z>` ([phased release](#app-store-status-and-phased-release-ios))                                                                   |
+| **macOS**   | `cd apps/desktop && pnpm release:status version:<x.y.z>`    | `pnpm release:phased action:<pause\|resume\|complete> version:<x.y.z>` ([phased release](#mac-app-store-status-and-phased-release))                                                                       |
+
+The status lanes only read the store, so they are safe to run any time. The
+rollout-control lanes change what public-store users get, so they need the same
+explicit approval as `promote`. The factory's beta dispatch never runs them: it only
+builds `release:beta:all` and `release:beta`.
+
+### Release tag guard (`require_tag`)
+
+A release tag marks a build made from merged `main`:
+
+- `mobile@<version>+ios.<build>`
+- `mobile@<version>+android.<versionCode>`
+- `desktop@<version>+<build>`
+
+The beta lanes push these tags. A pre-merge test build (`DRAFTO_INTEST_ISSUE` set)
+is never tagged. So a tag is the proof that a build number is a release candidate and
+not a test build of an unmerged PR. Without a pinned build, iOS and macOS `promote`
+pick the newest build of the version, and Play's internal track serves the newest
+upload, which is often a pre-merge build.
+
+`require_tag:true` makes `promote` refuse a build without its tag. The check runs
+before the lane calls App Store Connect or Google Play, so a refused run changes
+nothing.
+
+| Lane                           | Default             | With the guard on                                                                                                                                                       |
+| ------------------------------ | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `android promote`              | `require_tag:true`  | Needs the exact tag `mobile@<any version>+android.<version_code>`. Neither a `mobile-alpha@…` closed-testing tag nor a longer code that ends in the same digits counts. |
+| `ios promote`                  | `require_tag:false` | `build_number:` (digits) is required, and the tag `mobile@<apps/mobile/package.json version>+ios.<build_number>` must exist.                                            |
+| `mac promote` (`apps/desktop`) | `require_tag:false` | `build_number:` (digits) is required, and the tag `desktop@<apps/desktop/package.json version>+<build_number>` must exist.                                              |
+
+Where the lanes look for the tag:
+
+- **Mobile (Android and iOS):** `git fetch --tags origin` first, then the local tags,
+  then `git ls-remote --tags origin`. A git command that fails counts as "no tag".
+- **macOS:** the local tags, then `git ls-remote --tags origin`. It does not fetch. If
+  `ls-remote` fails, the lane refuses, because it cannot verify the tag.
+
+The beta lanes treat a failed tag or tag push as non-fatal ("Release tagging failed
+(non-fatal)" in the lane log), so a beta of `main` can reach the store without its
+tag. To ship such a build, push the tag by hand on the commit it was built from, for
+example `git tag mobile@1.8.0+ios.92 <sha> && git push origin mobile@1.8.0+ios.92`,
+or pass `require_tag:false`.
+
+### Lane results for scripts (`DRAFTO_RESULT`)
+
+The `promote`, rollout, halt, status and phased-release lanes print one
+machine-readable line once their work has succeeded: `DRAFTO_RESULT ` followed by a
+JSON object on the same line. A script that runs a lane reads the **last** stdout
+line starting with `DRAFTO_RESULT `. fastlane's summary table still prints after it.
+The lanes write the line straight to stdout, so it carries no fastlane timestamp. A
+lane that fails or refuses prints no such line, so a missing line means the lane did
+not do what it was asked.
+
+| Lane                          | Keys                                                                                                                                                                                                                                                                                               |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ios promote`, `mac promote`  | `platform` (`"ios"` / `"macos"`), `version`, `build` (a string), `submitted`, `phasedRelease`, `automaticRelease`                                                                                                                                                                                  |
+| `android promote`             | `platform: "android"`, `versionCode`, `rollout`, `status` (`"inProgress"` / `"completed"`), `dryRun`, `superseded` (the version codes of an unfinished rollout it replaced). On a code already on production: its current `rollout` and `status` (e.g. `"halted"`) and `alreadyOnProduction: true` |
+| `android set_rollout`         | `platform`, `versionCode`, `rollout`, `status`, `dryRun`, `changed`                                                                                                                                                                                                                                |
+| `android halt`                | `platform`, `versionCode`, `rollout` (`null` for a halted completed release), `status: "halted"`, `dryRun`, `changed`                                                                                                                                                                              |
+| `android release_status`      | `platform`, `track: "production"`, `releases`: one `{versionCodes, status, userFraction, name}` per production release                                                                                                                                                                             |
+| `ios release_status`, `mac …` | `platform`, `version`, `appStoreState`, `appVersionState`, `build`, `phasedRelease` (`{state, currentDayNumber}` or `null`), `releaseType` (`AFTER_APPROVAL` / `MANUAL` / `SCHEDULED`). Every value but `platform` and `version` is `null` when App Store Connect has no such version              |
+| `ios phased_release`          | the `release_status` keys, with `phasedRelease` as it is after the call, plus `action`, `previousState`, `changed`                                                                                                                                                                                 |
+| `mac phased_release`          | `platform`, `version`, `action`, `previousState`, `changed`, `phasedRelease` (`{state, currentDayNumber}` after the call)                                                                                                                                                                          |
+
+For example, `pnpm release:promote:android version_code:95` ends with:
+
+```text
+DRAFTO_RESULT {"platform":"android","versionCode":95,"rollout":0.2,"status":"inProgress","dryRun":false,"superseded":[]}
+```
 
 Android also has a **closed testing (alpha)** lane, `cd apps/mobile && pnpm release:alpha:android`.
 It is not a beta lane in the sense above: run it only when the user asks for it, and
 the factory refuses it too. See
 [Release to Google Play closed testing (alpha)](#release-to-google-play-closed-testing-alpha).
 
-**`promote` vs. the hotfix column.** `promote` submits the binary TestFlight users
-already tested — it resolves an existing App Store Connect build and never compiles
-anything. The `release:prod:*` / `release:production` lanes rebuild from source and
+**`promote` vs. the hotfix column.** `promote` ships the binary beta testers
+already tested. It resolves an existing App Store Connect build, or on Android a
+bundle Play already holds, and never compiles anything. The `release:prod:*` /
+`release:production` lanes rebuild from source and
 upload a brand-new binary nobody has run. Prefer `promote` unless you specifically
 need a fresh build, and see [ADR-0040](../adr/0040-app-store-promote-lanes.md).
 
@@ -249,11 +335,103 @@ days. The Play Console shows its status under **Publishing overview**.
 the user asks for it. The factory never runs it: `assertBetaOnly` in
 `scripts/lib/dispatch-release.mjs` refuses `release:alpha` and `fastlane … alpha`.
 
+### Promote a tested internal-track build to production (`promote`)
+
+```bash
+cd apps/mobile && pnpm release:promote:android version_code:95                 # 20% staged rollout
+cd apps/mobile && pnpm release:promote:android version_code:95 dry_run:true    # Play validates, nothing is committed
+cd apps/mobile && pnpm release:promote:android version_code:95 rollout:1       # everyone at once
+```
+
+Puts a bundle Play **already holds** on the production track. It builds nothing,
+uploads nothing, and runs no `expo prebuild` or Gradle. Use it for the internal-track
+beta testers already ran: the version code is in the lane log and on the internal
+track's release in the Play Console.
+
+Options:
+
+- `version_code:` is required: a positive whole number.
+- `rollout:` defaults to `0.2`. It is a fraction in (0, 1]: `0.2` is 20% of users and
+  `1` is everyone. Below 1 the release is `inProgress` (a staged rollout). At 1 it is
+  `completed`. A percentage such as `20` is refused, so a typo can't roll a release
+  out to everyone.
+- `require_tag:` defaults to `true`. The lane refuses a version code without its
+  `mobile@<version>+android.<code>` tag (see [the tag guard](#release-tag-guard-require_tag)).
+- `dry_run:` defaults to `false`. With `true` the lane runs every check and Play
+  validates the change, but the lane deletes the edit instead of committing it. Run a
+  dry run before the first real promote.
+
+The lane refuses, and leaves the track as it was, when:
+
+- Play holds no uploaded bundle with that version code;
+- production already serves a newer version code (Play users can't downgrade, so the
+  candidate is stale);
+- more than one production release holds the code (fix the track in the Play
+  Console).
+
+Promoting a code that is already on production changes nothing. The lane reports the
+release's current status, which can be `halted`, so a retried run is safe. A code
+that is only a draft on production is promoted. If production has an unfinished
+rollout (`inProgress` or `halted`) of an older code, the promote replaces it and lists
+that code in `superseded`.
+
+The lane writes no release notes, pushes no tag and posts no "Now live" comment.
+Write the production "What's new" on the release in the Play Console, as for
+[the rebuild lane](#release-to-google-play-production-track).
+
+> **Why the lane drives the Play edit itself.** In fastlane 2.242.0 neither
+> `upload_to_play_store` path can promote an older internal-track build. With
+> `track: "production", version_code:, rollout:` and every upload skipped, supply
+> only looks for a release that is already on production, so a first promote fails
+> with "Unable to find the requested release". With `track_promote_to: "production"`,
+> it only sees the release internal serves now, and the next pre-merge beta replaces
+> that. So `PlayRelease.promote` (`apps/mobile/fastlane/play_release.rb`) opens an
+> edit, checks the bundle exists, writes the production release and commits, or
+> only validates on a dry run. Any refusal or error deletes the edit.
+
+### Staged rollout on Google Play production (rollout, halt, status)
+
+```bash
+cd apps/mobile && pnpm release:status:android                                   # read-only
+cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5       # raise to 50%
+cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:1         # complete: everyone
+cd apps/mobile && pnpm release:halt:android version_code:95                      # stop the rollout
+cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resume:true   # resume a halted release
+```
+
+- **`release:status:android`** (`fastlane android release_status`) lists the
+  production track's releases: their version codes, status and rollout fraction. It
+  changes nothing.
+- **`release:rollout:android`** (`fastlane android set_rollout`) raises the staged
+  rollout of a code that is already on production, or completes it at `rollout:1`.
+  `version_code:` and `rollout:` are required. Asking for the fraction the release
+  already has changes nothing (`changed: false`). It refuses:
+  - to lower a rollout, or to narrow a completed release (Play can do neither; halt it
+    instead);
+  - a code that is not on production, or is only a draft there (promote it first);
+  - a **halted** release, unless you pass `resume:true`. Someone halted it on purpose,
+    so resuming it has to be a deliberate step.
+- **`release:halt:android`** (`fastlane android halt`) halts the production release
+  of a code. No new user gets it, and users who have it keep it. An `inProgress`
+  release keeps its fraction, and a completed one can be halted too. Halting a halted
+  release changes nothing. A code that is not on production, or is only a draft, is
+  refused.
+
+`set_rollout` and `halt` also take `dry_run:true`, which validates without
+committing. All four lanes need the Play service account key
+(`apps/mobile/google-play-service-account.json`, or
+`GOOGLE_PLAY_SERVICE_ACCOUNT_KEY_PATH`) and print a
+[`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result) line.
+
 ### Release to Google Play production track
 
 ```bash
 cd apps/mobile && pnpm release:prod:android
 ```
+
+This lane **rebuilds** from source and uploads a new bundle straight to production.
+Prefer [`promote`](#promote-a-tested-internal-track-build-to-production-promote),
+which ships the bundle testers already ran.
 
 The production lane does **not** write generated release notes. On production they
 would become the public listing's "What's new", and the generator only sees commits
@@ -483,7 +661,16 @@ cd apps/mobile && bundle exec fastlane ios promote build_number:42         # a s
 cd apps/mobile && bundle exec fastlane ios promote submit:false            # dry run: resolve + validate only
 cd apps/mobile && bundle exec fastlane ios promote automatic_release:true  # release the moment Apple approves
 cd apps/mobile && bundle exec fastlane ios promote phased_release:false    # all users at once instead of 7-day phasing
+cd apps/mobile && pnpm release:promote:ios build_number:92 require_tag:true  # refuse unless mobile@<version>+ios.92 exists
 ```
+
+`require_tag:true` needs `build_number:` and refuses a build without its
+`mobile@<package.json version>+ios.<build>` tag, before App Store Connect is
+called; see [the tag guard](#release-tag-guard-require_tag). It is off by default,
+so a plain `pnpm release:promote:ios` behaves as before. Once the lane succeeds, its
+last result line is
+`DRAFTO_RESULT {"platform":"ios","version":"1.8.0","build":"92","submitted":true,"phasedRelease":true,"automaticRelease":false}`.
+With `submit:false`, `submitted` is `false` ([`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result)).
 
 > **The lane sets the release type and phased release itself, not through
 > `deliver`.** `deliver` reads `automatic_release` and `phased_release` in exactly
@@ -540,6 +727,48 @@ in valid state` and `You must provide a value for the attribute 'whatsNew'`.
 Store metadata (description, keywords, screenshots, privacy labels) is **not**
 managed from the repo — `skip_metadata` / `skip_screenshots` are on, so everything
 on the version page is whatever you entered in App Store Connect.
+
+### App Store status and phased release (iOS)
+
+```bash
+cd apps/mobile && pnpm release:status:ios                                 # the package.json version
+cd apps/mobile && pnpm release:status:ios version:1.8.0                   # read-only
+cd apps/mobile && pnpm release:phased:ios action:pause version:1.8.0      # stop the 7-day phased release
+cd apps/mobile && pnpm release:phased:ios action:resume version:1.8.0
+cd apps/mobile && pnpm release:phased:ios action:complete version:1.8.0   # release to everyone now
+```
+
+Neither lane builds or submits anything. Both need the App Store Connect API key
+(`ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`, `ASC_API_KEY_P8_PATH`). `version:` defaults to
+`apps/mobile/package.json`'s version and must be `x.y.z`.
+
+- **`release:status:ios`** (`fastlane ios release_status`) reports the iOS App Store
+  version's state, the build attached to it, its release type and its phased-release
+  progress. It changes nothing. iOS and macOS share one App Store Connect app, so
+  the lane filters by platform in the request and again on the results: the other
+  platform's version never matches. `appStoreState` is App Store Connect's
+  `appStoreState` (for example `WAITING_FOR_REVIEW`, `PENDING_DEVELOPER_RELEASE`,
+  `READY_FOR_SALE` once released, or `REJECTED`). If Apple leaves that deprecated
+  field out, the lane derives it from `appVersionState`, mapping
+  `READY_FOR_DISTRIBUTION` to `READY_FOR_SALE` and `PROCESSING_FOR_DISTRIBUTION` to
+  `PROCESSING_FOR_APP_STORE`. Every other name passes through unchanged. When App
+  Store Connect has no such version, `appStoreState` is `null`. A failed lookup, or
+  a missing app record, fails the lane: it never reports "no version" when it could
+  not look.
+- **`release:phased:ios`** (`fastlane ios phased_release`) pauses, resumes or
+  completes the version's phased release through App Store Connect's phased-release
+  API. `action:` is required.
+
+| `action:`  | Allowed from       | Already there         | Refused from           |
+| ---------- | ------------------ | --------------------- | ---------------------- |
+| `pause`    | `ACTIVE`           | `PAUSED`: no change   | `INACTIVE`, `COMPLETE` |
+| `resume`   | `PAUSED`           | `ACTIVE`: no change   | `INACTIVE`, `COMPLETE` |
+| `complete` | `ACTIVE`, `PAUSED` | `COMPLETE`: no change | `INACTIVE`             |
+
+`INACTIVE` means the version is not released yet, and its phased release starts
+when it is. A request for the state the release is already in succeeds with
+`changed: false`, so retrying it is harmless. A version with no phased release (every
+user gets it at once), or no such version, is refused.
 
 ### Release to App Store (rebuild — hotfix path)
 
@@ -624,12 +853,41 @@ cd apps/desktop && bundle exec fastlane mac promote build_number:57
 cd apps/desktop && bundle exec fastlane mac promote submit:false            # dry run: resolve + validate only
 cd apps/desktop && bundle exec fastlane mac promote automatic_release:true  # release the moment Apple approves
 cd apps/desktop && bundle exec fastlane mac promote phased_release:false    # all users at once instead of 7-day phasing
+cd apps/desktop && pnpm release:promote build_number:112 require_tag:true  # refuse unless desktop@<version>+112 exists
 ```
 
 Release type and phased release are patched onto the macOS version the same way as
 [on iOS](#submit-a-tested-testflight-build-for-app-store-review-promote), before the
 submission, and the same "create and fill the version page first" precondition
 applies.
+
+`require_tag:true` works as on iOS, with the tag
+`desktop@<apps/desktop/package.json version>+<build>` (see
+[the tag guard](#release-tag-guard-require_tag)). The lane's last result line is
+`DRAFTO_RESULT {"platform":"macos",…}`, with the same keys as iOS.
+
+### Mac App Store status and phased release
+
+```bash
+cd apps/desktop && pnpm release:status version:0.6.0                    # read-only
+cd apps/desktop && pnpm release:phased action:pause version:0.6.0
+cd apps/desktop && pnpm release:phased action:resume version:0.6.0
+cd apps/desktop && pnpm release:phased action:complete version:0.6.0
+```
+
+`fastlane mac release_status` and `fastlane mac phased_release` match the
+[iOS lanes](#app-store-status-and-phased-release-ios): the same options, the same
+state mapping and the same phased-release transitions. The differences:
+
+- They read the macOS App Store version. `version:` defaults to
+  `apps/desktop/package.json`'s version. If several macOS versions match, the
+  newest wins.
+- The `phased_release` result line carries only `platform`, `version`, `action`,
+  `previousState`, `changed` and `phasedRelease`, not the `release_status` keys
+  ([`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result)).
+
+Like `promote`, they compile nothing and need only the Ruby gems
+(`cd apps/desktop && bundle install`).
 
 ### Release to Mac App Store (rebuild — hotfix path)
 
@@ -766,7 +1024,57 @@ Release notes are auto-generated from conventional commits and posted to both st
 1. `apps/mobile/scripts/generate-release-notes.sh` extracts `feat:` and `fix:` commits since the newest `mobile@*` git tag that is not on `HEAD`. Tags on `HEAD` are other releases of the same commit (iOS, the Play internal track). `--tag-glob` (repeatable) replaces `mobile@*`; the first glob with a tag not on `HEAD` wins. Play closed testing passes `mobile-alpha@*` then `mobile@*` and tags its builds `mobile-alpha@…`, so its releases never start an internal-track or TestFlight range. The production Android lane posts no generated notes ([why](#release-to-google-play-production-track)).
 2. `apps/mobile/scripts/post-release-notes.mjs` posts notes to Google Play (via Publisher API) and TestFlight (via App Store Connect API). For Google Play, `--track internal|alpha|beta|production` picks the track; without it the script uses `GOOGLE_PLAY_TRACK`, else `internal`. The Android lanes pass the track they uploaded to.
 3. CI workflows (when functional) call both scripts after successful build+submit. Local Fastlane lanes invoke them directly.
-4. After the notes, the Fastlane hook `scripts/comment-released-issues.mjs` posts "Now live" on the support issues closed in this platform's range. It uses the same tag rule, with `--tag-glob 'mobile@*+<platform>.*'` and `mobile@*` as the fallback when this platform has no tag off `HEAD`, so an Android build starts at the last Android release even when an iOS tag is newer. Desktop uses `desktop@*`, newest by creation date and skipping every tag on `HEAD`. The hook runs git from the repository root, because Fastlane starts it inside `apps/mobile` or `apps/desktop`, where the `--paths` filter would otherwise match no commit. If the platform glob falls back to `mobile@*`, it logs a warning; outside a platform's first release that means its tags are missing from the checkout.
+4. After the notes, the Fastlane hook `scripts/comment-released-issues.mjs` posts "Now live" on the support issues closed in this platform's range (not on a pre-merge build; see [the hook's flags](#the-now-live-hook-comment-released-issuesmjs)). It uses the same tag rule, with `--tag-glob 'mobile@*+<platform>.*'` and `mobile@*` as the fallback when this platform has no tag off `HEAD`, so an Android build starts at the last Android release even when an iOS tag is newer. Desktop uses `desktop@*`, newest by creation date and skipping every tag on `HEAD`. The hook runs git from the repository root, because Fastlane starts it inside `apps/mobile` or `apps/desktop`, where the `--paths` filter would otherwise match no commit. If the platform glob falls back to `mobile@*`, it logs a warning; outside a platform's first release that means its tags are missing from the checkout.
+
+### The "Now live" hook (`comment-released-issues.mjs`)
+
+The hook posts `Now live in <track>. <!-- drafto-progress --> <!-- now-live:<platform>:<build> -->`.
+The support pipeline forwards that comment to the reporter. `--track` is the only
+part the customer reads. `--platform` and `--build` only make the fingerprint, and
+an issue is announced once per platform after its latest close, whatever the build.
+
+The beta lanes call it with a tag range:
+
+```bash
+node scripts/comment-released-issues.mjs --platform ios --build 92 --track "TestFlight (build 92)" \
+  --tag-prefix mobile@ --tag-glob 'mobile@*+ios.*' --paths apps/mobile/,packages/shared/
+```
+
+A caller that already knows which issues shipped passes them instead:
+
+```bash
+node scripts/comment-released-issues.mjs --issues 812,815,820 --any-label \
+  --platform ios-store --build 92 --track "App Store (version 1.8.0, build 92)"
+```
+
+- **`--issues <csv>`** is the list of candidate issues. It replaces the tag-range
+  walk, so git never runs and `--tag-prefix` / `--paths` are not needed.
+  `$DRAFTO_RELEASE_ISSUES` is still added to it. Every entry must be an issue
+  number, or the hook exits 1. An empty `--issues=` announces nothing.
+- **`--any-label`** (a bare flag; `--any-label=true|false|1|0` also works) drops the
+  `support`-label filter, so it can announce on any issue, factory cards included.
+  It reads each candidate on its own (`gh api repos/JakubAnderwald/drafto/issues/<n>`)
+  for its latest close time. It skips pull request numbers and lists them in
+  `skippedPullRequests`. If that lookup fails, it still announces, unless the issue
+  already has a notice for that platform. It also works with the tag-range walk.
+- **`--platform`** must be one of the beta keys `android`, `ios`, `macos`, or the
+  production keys `ios-store`, `macos-store`, `android-store` and `web`. Anything
+  else exits 1. The keys are separate platforms (`lib/now-live.mjs`), so a TestFlight
+  notice never suppresses the App Store one, nor an App Store notice a later beta
+  one. The nightly support runner only looks at the beta keys.
+- **`--build`** may hold only letters, digits, `.`, `_`, `+` and `-`, and no `--`,
+  so it can't break the fingerprint comment. A build number, version code, sha or
+  deployment id fits.
+- **Pre-merge builds announce nothing.** When `DRAFTO_INTEST_ISSUE` is set and
+  non-empty, the hook checks its arguments and exits 0 without running git or `gh`
+  (the result carries `skippedPreMerge`). This is the same test the Fastfiles use to
+  skip the release tag. A pre-merge build's head is an unmerged branch, which can
+  hold support fixes that are not on `main` yet, so announcing them would be wrong.
+
+The hook prints its result as JSON, `{commented, skipped, skippedNonSupport}`, plus
+`skippedPullRequests` with `--any-label`. On an error it prints `{"error": "…"}` to
+stderr and exits 1. A failure to post a single comment is logged and doesn't fail
+the run.
 
 ### Character limits
 
@@ -817,8 +1125,14 @@ beta build has actually been tested:
 
 - **iOS**: `cd apps/mobile && pnpm release:promote:ios`
 - **macOS**: `cd apps/desktop && pnpm release:promote`
-- **Android**: promote the internal-track release to production in the Play Console,
-  or `cd apps/mobile && pnpm release:prod:android`
+- **Android**: `cd apps/mobile && pnpm release:promote:android version_code:<code>`
+  (a staged rollout, raised with `pnpm release:rollout:android`), or promote the
+  internal-track release in the Play Console. `pnpm release:prod:android` rebuilds
+  instead.
+
+Pass the tested build explicitly (`build_number:` / `version_code:`) with
+`require_tag:true` (the Android default), so a pre-merge build can't be promoted by
+mistake.
 
 ## CI workflows
 
