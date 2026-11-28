@@ -2992,6 +2992,51 @@ describe("verify-report CLI: the device lane", () => {
       2,
     );
   });
+
+  it("render --kind device --run-ended 1 reads a session the run ended in as cut off", () => {
+    // The supervisor died in Android's session: no finishedAt, still running.
+    mkdirSync(join(dir, "lost"));
+    const out = join(dir, "lost", "device-output.json");
+    const android = devicePlatform("running", {
+      phase: "scenario",
+      scenarioPlanned: true,
+      scenarioState: "running",
+      verdict: "PASS",
+      flows: [{ name: "android-all.yaml", status: "PASS", durationS: 90, failure: null }],
+    });
+    writeFileSync(out, JSON.stringify(deviceOutput({ android }, { finishedAt: null })));
+    const argv = (...extra) => [
+      "render",
+      "--kind",
+      "device",
+      "--issue",
+      "465",
+      "--pr",
+      "701",
+      "--sha",
+      SHA,
+      "--device-out",
+      out,
+      "--device-account-file",
+      join(dir, "device-account.env"),
+      "--out",
+      join(dir, "lost.md"),
+      ...extra,
+    ];
+    const row = () => tableRow(readFileSync(join(dir, "lost.md"), "utf8"), "Android (emulator)");
+    let r = run(argv("--run-ended", "1"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).verdict, "pass");
+    assert.match(row(), /\| ran \| PASS \| 1\/1 flows passed/);
+    assert.match(readFileSync(join(dir, "lost.md"), "utf8"), /_Scenario steps: cut off: /);
+    // Without it (an operator's render of a live run): still running.
+    for (const extra of [[], ["--run-ended", "0"]]) {
+      r = run(argv(...extra));
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(row(), /\| running \| — \| repo flows 1\/1 passed so far; /);
+    }
+    assert.equal(run(argv("--run-ended", "yes")).status, 2);
+  });
 });
 
 describe("device lane: the scenario's steps (phase b)", () => {
@@ -3084,6 +3129,15 @@ describe("device lane: the scenario's steps (phase b)", () => {
 
   // Issue #867: phase (a)'s verdict was shown as Android's while its session ran.
   describe("a platform whose session hasn't ended reads running", () => {
+    // A run still in progress: no finishedAt (device-lane.mjs sets it as the
+    // supervisor exits), and a --device-state of running, if any.
+    const composeLive = (platforms, over = {}) =>
+      compose({
+        device: { output: deviceOutput(platforms, { finishedAt: null }), dir: "/runs/dev" },
+        secrets: DEVICE_SECRETS,
+        deviceState: "running",
+        ...over,
+      });
     const androidOnly = scenario().replace(
       "### iOS / Android\n\n1. Tap — expected: it works.\n",
       "### Android\n\n1. Swipe.\n",
@@ -3110,7 +3164,7 @@ describe("device lane: the scenario's steps (phase b)", () => {
 
     for (const [name, over] of Object.entries(shapes)) {
       it(`${name}: no verdict, no PASS, screenshots held back`, () => {
-        const r = composeDevice(
+        const r = composeLive(
           { android: { ...phaseA(), ...over } },
           { scenario: androidOnly, images: { device: deviceUpload(["android: 01-login.yaml"]) } },
         );
@@ -3155,8 +3209,8 @@ describe("device lane: the scenario's steps (phase b)", () => {
         flows: [{ name: "android-all.yaml", status: "FAIL", durationS: 9, failure: "no Notes" }],
         scenarioState: "running",
       };
-      const r = composeDevice({ android: failed }, { scenario: androidOnly });
-      const running = composeDevice(
+      const r = composeLive({ android: failed }, { scenario: androidOnly });
+      const running = composeLive(
         { android: devicePlatform("running") },
         { scenario: androidOnly },
       );
@@ -3169,7 +3223,7 @@ describe("device lane: the scenario's steps (phase b)", () => {
     });
 
     it("counts only the repo flows while the final pass's rows come in", () => {
-      const r = composeDevice({
+      const r = composeLive({
         android: {
           ...phaseA(),
           flows: [
@@ -3183,7 +3237,7 @@ describe("device lane: the scenario's steps (phase b)", () => {
     });
 
     it("renders as before once the session has ended", () => {
-      const r = composeDevice(
+      const r = composeLive(
         { android: { ...phaseA(), scenarioPlanned: true, scenarioState: "done" } },
         { scenario: androidOnly, images: { device: deviceUpload(["android: 01-login.yaml"]) } },
       );
@@ -3195,7 +3249,7 @@ describe("device lane: the scenario's steps (phase b)", () => {
     });
 
     it("a platform that ended otherwise keeps its state, planned session or not", () => {
-      const r = composeDevice({
+      const r = composeLive({
         android: devicePlatform("failed:build", { scenarioPlanned: true }),
         ios: devicePlatform("stopped:head-moved", { scenarioState: "running" }),
       });
@@ -3206,10 +3260,98 @@ describe("device lane: the scenario's steps (phase b)", () => {
       assert.match(tableRow(r.body, "iOS (simulator)"), /\| stopped \| — \|/);
     });
 
+    // Nothing rewrites device-output.json after a supervisor dies, so a run
+    // that is over (finishedAt, a terminal --device-state, the follow-up) can
+    // still show a platform in its session: its repo flows are finished.
+    describe("once the run is over, a session that never recorded its end is cut off", () => {
+      const inSession = {
+        ...phaseA(),
+        state: "running",
+        phase: "scenario",
+        scenarioPlanned: true,
+        scenarioState: "running",
+      };
+      const cases = {
+        "the supervisor died in it (unavailable:lost)": [
+          { android: inSession },
+          { finishedAt: null },
+          "unavailable:lost",
+        ],
+        "its run ended normally (finishedAt)": [{ android: inSession }, {}, ""],
+        "an older output: done, scenarioState running": [
+          { android: { ...phaseA(), scenarioState: "running" } },
+          { finishedAt: null },
+          "reported:pass",
+        ],
+        "an older output: done, planned, no scenarioState": [
+          { android: { ...phaseA(), scenarioPlanned: true } },
+          {},
+          "running",
+        ],
+      };
+      for (const [name, [platforms, over, deviceState]] of Object.entries(cases)) {
+        it(name, () => {
+          const r = compose({
+            device: { output: deviceOutput(platforms, over), dir: "/runs/dev" },
+            secrets: DEVICE_SECRETS,
+            scenario: androidOnly,
+            deviceState,
+            images: { device: deviceUpload(["android: 01-login.yaml"]) },
+          });
+          assert.equal(
+            tableRow(r.body, "Android (emulator)"),
+            "| Android (emulator) | ran | PASS | 1/1 flows passed; native project reused |",
+          );
+          assert.ok(manualLines(r.body).some((l) => l.endsWith("(the device lane ran: PASS).")));
+          assert.doesNotMatch(r.body, /results follow in a separate comment/);
+          assert.match(r.body, /- \*\*Devices:\*\* Android \(emulator\) PASS, 1\/1 flows passed\./);
+          assert.equal(imgCount(r.body), 1);
+          assert.ok(
+            deviceLane(r.body).includes(
+              "_Scenario steps: cut off: the run ended before the session recorded its end._",
+            ),
+          );
+        });
+      }
+
+      it("the follow-up for an ended run gives phase (a)'s results, not 'still running'", () => {
+        const output = deviceOutput({ android: inSession }, { finishedAt: null });
+        const r = composeDeviceReport({
+          sha: SHA,
+          output,
+          ended: true,
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.match(r.body, /\*\*Verdict: PASS\*\*\n/);
+        assert.equal(
+          tableRow(r.body, "Android (emulator)"),
+          "| Android (emulator) | ran | PASS | 1/1 flows passed; native project reused |",
+        );
+        assert.doesNotMatch(r.body, /still running/);
+        assert.match(r.body, /_Scenario steps: cut off: /);
+      });
+
+      it("a session that recorded its end keeps it", () => {
+        const r = compose({
+          device: {
+            output: deviceOutput({ android: { ...phaseA(), scenarioState: "timeout" } }),
+            dir: "/runs/dev",
+          },
+          secrets: DEVICE_SECRETS,
+          scenario: androidOnly,
+          deviceState: "reported:pass",
+        });
+        assert.ok(deviceLane(r.body).includes("_Scenario steps: stopped at its time or run cap._"));
+      });
+    });
+
     it("the follow-up comment says the session was still running when it was posted", () => {
       const r = composeDeviceReport({
         sha: SHA,
-        output: deviceOutput({ android: { ...phaseA(), scenarioState: "running" } }),
+        output: deviceOutput(
+          { android: { ...phaseA(), scenarioState: "running" } },
+          { finishedAt: null },
+        ),
         secrets: { devicePassword: DEVICE_PASSWORD },
       });
       assert.match(r.body, /\*\*Verdict: INCOMPLETE\*\*/);

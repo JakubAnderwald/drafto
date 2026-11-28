@@ -138,8 +138,10 @@
 //     an I/O error writing --out; 2 on a usage error.
 //   node verify-report.mjs render --kind device --issue <n> --pr <n> --sha <40-hex>
 //        --device-out <device-output.json> --device-account-file <f|"">
-//        [--device-images <upload.json|"">] --out <body-file>
-//     The device lane's follow-up comment. Prints {verdict, withheld: {device},
+//        [--device-images <upload.json|"">] [--run-ended 0|1] --out <body-file>
+//     The device lane's follow-up comment (--run-ended 1: the run is over, so a
+//     platform its scenario session never finished reads as cut off, not as
+//     still running). Prints {verdict, withheld: {device},
 //     secretHits, images: {device}}. Exit 1 when --device-out can't be read
 //     or is for another commit.
 
@@ -892,10 +894,18 @@ function inScenarioSession(v, kind) {
   return kind === "done" && v.scenarioPlanned === true && typeof v.scenarioState !== "string";
 }
 
-function shapeDevicePlatform(v) {
+// <ended>: the run is over (buildDeviceLane). A platform still in its session
+// then is one whose session never recorded how it ended: the supervisor died
+// in it (no one rewrites device-output.json after that), or an older output.
+// Its repo flows are finished, so it reads as done with what it saved, and
+// the session as cut off, never as results still to come.
+function shapeDevicePlatform(v, ended = false) {
   const parsed = parseLaneState(typeof v.state === "string" ? v.state : "");
-  const scenarioRunning = inScenarioSession(v, parsed.kind);
-  const { kind, detail } = scenarioRunning ? { kind: "running", detail: "" } : parsed;
+  const inSession = inScenarioSession(v, parsed.kind);
+  const scenarioRunning = inSession && !ended;
+  const cutOff = inSession && ended;
+  const kind = scenarioRunning ? "running" : cutOff ? "done" : parsed.kind;
+  const detail = inSession ? "" : parsed.detail;
   const b = v.build !== null && typeof v.build === "object" ? v.build : null;
   return {
     kind,
@@ -919,20 +929,28 @@ function shapeDevicePlatform(v) {
       : [],
     // Phase (b), the scenario's steps (device-scenario.mjs): the session's
     // state and its summary. Its flows are in `flows`, named `scenario: …`.
-    scenario:
-      typeof v.scenarioState === "string"
+    scenario: cutOff
+      ? {
+          raw: "cut-off",
+          state: DEVICE_SCENARIO_CUT_OFF,
+          summary: scenarioSummaryText(v),
+        }
+      : typeof v.scenarioState === "string"
         ? {
             raw: v.scenarioState,
             state: own(DEVICE_SCENARIO_STATES, v.scenarioState) ?? "in an unrecognised state",
-            summary:
-              typeof v.scenarioSummary === "string" && v.scenarioSummary.trim()
-                ? capText(v.scenarioSummary.trim(), DEVICE_SUMMARY_MAX)
-                : null,
+            summary: scenarioSummaryText(v),
           }
         : scenarioRunning
           ? { raw: "running", state: DEVICE_SCENARIO_STATES.running, summary: null }
           : null,
   };
+}
+
+function scenarioSummaryText(v) {
+  return typeof v.scenarioSummary === "string" && v.scenarioSummary.trim()
+    ? capText(v.scenarioSummary.trim(), DEVICE_SUMMARY_MAX)
+    : null;
 }
 
 const DEVICE_SUMMARY_MAX = 4096;
@@ -978,6 +996,8 @@ export function deviceCleanupLine(cleanup) {
   if (errors) extra.push(`${countText(errors, "error", "errors")} (see device-output.json)`);
   return `Cleanup: ${removed}${extra.length ? `; ${extra.join("; ")}` : ""}.`;
 }
+// A session the run ended in, without its end recorded (shapeDevicePlatform).
+const DEVICE_SCENARIO_CUT_OFF = "cut off: the run ended before the session recorded its end";
 const DEVICE_SCENARIO_STATES = {
   running: "still running",
   done: "done",
@@ -995,9 +1015,11 @@ function deviceStateText(v, { reason = true } = {}) {
 
 /**
  * The device lane from device-output.json. <input>: {output, dir} (dir: the
- * run dir); output null, or not for <sha> (another commit's, or one that
- * names none), is no device output: every row then reads as it did before
- * the lane existed.
+ * run dir), and ended: true when the caller knows the run is over (a
+ * terminal --device-state, or the follow-up, which is posted only for a run
+ * that ended); a finishedAt in the output says so too. output null, or not
+ * for <sha> (another commit's, or one that names none), is no device output:
+ * every row then reads as it did before the lane existed.
  */
 function buildDeviceLane(input, secrets, sha) {
   const meta = LANES.device;
@@ -1005,6 +1027,7 @@ function buildDeviceLane(input, secrets, sha) {
   const raw = input?.output;
   const output =
     raw !== null && typeof raw === "object" && !Array.isArray(raw) && raw.sha === sha ? raw : null;
+  const ended = input?.ended === true || typeof output?.finishedAt === "string";
   const platforms = {};
   const src = output?.platforms;
   if (src !== null && typeof src === "object" && !Array.isArray(src)) {
@@ -1013,7 +1036,7 @@ function buildDeviceLane(input, secrets, sha) {
       if (v === null || typeof v !== "object" || Array.isArray(v)) continue;
       // Only a recorded state the lane writes counts as coverage: a record
       // with none (or an unknown one) leaves the platform's manual row.
-      const shaped = shapeDevicePlatform(v);
+      const shaped = shapeDevicePlatform(v, ended);
       if (own(DEVICE_STATUS, shaped.kind)) platforms[p] = shaped;
     }
   }
@@ -1788,7 +1811,16 @@ export function composeVerifyReport({
     notNeeded: !platforms.web && !hasWebSection,
   });
 
-  const device = deviceInput ? buildDeviceLane(deviceInput, secrets, sha) : null;
+  // Every --device-state but running is how the run ended (verify-decide,
+  // bash's verify_device_outcome_state), so the run is over.
+  const stateKind = parseLaneState(deviceState).kind;
+  const device = deviceInput
+    ? buildDeviceLane(
+        { ...deviceInput, ended: stateKind !== "none" && stateKind !== "running" },
+        secrets,
+        sha,
+      )
+    : null;
 
   const verdict = worst([shell.effective, browser.effective, device?.effective]) ?? "incomplete";
   const gapInfo = coverageGaps({
@@ -2004,14 +2036,23 @@ const DEVICE_HEADER = "🏭 **Device lane results**";
  *   null when none was tried
  * @param {{devicePassword?:string|null,password?:string,bypass?:string,signinKey?:string}} [o.secrets]
  *   as composeVerifyReport's; devicePassword null (its file unreadable) withholds the text
+ * @param {boolean} [o.ended] the run is over (the output's finishedAt says so too)
  * @returns {{body:string,verdict:string,withheld:{device:boolean},secretHits:string[],images:{device:number}}}
  */
-export function composeDeviceReport({ sha, pr, output, dir = "", images, secrets = {} } = {}) {
+export function composeDeviceReport({
+  sha,
+  pr,
+  output,
+  dir = "",
+  images,
+  secrets = {},
+  ended = false,
+} = {}) {
   if (!FULL_SHA.test(String(sha ?? ""))) throw new Error(`invalid sha: ${sha}`);
   if (output?.sha !== sha) {
     throw new Error("the device output is for another commit (or names none)");
   }
-  const device = buildDeviceLane({ output, dir }, secrets, sha);
+  const device = buildDeviceLane({ output, dir, ended }, secrets, sha);
   const verdict = device.effective ?? "incomplete";
   const prText = pr ? ` (PR #${inline(pr, 12)})` : "";
   const head = [
@@ -2235,6 +2276,16 @@ function parseJsonText(text) {
   }
 }
 
+// --run-ended 1: the caller knows the run is over (bash posts the follow-up
+// only for a run the ledger says ended). Left out or 0: only the output's
+// finishedAt says so.
+function runEndedFlag(flags) {
+  const v = flags["run-ended"];
+  if (v === undefined || v === "0") return false;
+  if (v === "1") return true;
+  throw new UsageError(`invalid --run-ended (0 or 1): ${v}`);
+}
+
 // --kind device: the device lane's follow-up comment.
 function renderDevice(flags) {
   const issue = required(flags, "issue");
@@ -2253,6 +2304,7 @@ function renderDevice(flags) {
     dir: input.dir,
     images: deviceImages(flags).device ?? null,
     secrets: { devicePassword: secretFlag(flags, "device-account-file", "E2E_TEST_PASSWORD") },
+    ended: runEndedFlag(flags),
   });
   writeFileSync(out, result.body);
   return {
@@ -2273,7 +2325,7 @@ const USAGE =
   "--out <body-file>\n" +
   "       verify-report.mjs render --kind device --issue <n> --pr <n> --sha <40-hex> " +
   "--device-out <device-output.json> --device-account-file <f> " +
-  "[--device-images <upload.json>] --out <body-file>\n";
+  "[--device-images <upload.json>] [--run-ended 0|1] --out <body-file>\n";
 
 function main(argv) {
   const [cmd, ...rest] = argv;

@@ -84,6 +84,7 @@ import {
   runSimUdid,
   ANDROID_MEDIA_PATH,
   MEDIA_FIXTURE,
+  Interrupt,
 } from "../lib/device-lane.mjs";
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
 import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
@@ -2404,6 +2405,51 @@ describe("scenario sessions", () => {
       state: "retry:memory",
       refund: "attempt",
     });
+  });
+
+  // A session that never recorded its end must not leave a finished platform
+  // reading as one whose session is still to come (verify-report.mjs).
+  it("a scenario module that fails to load: done, scenarioState error, the run failed:error", async () => {
+    h.deps.loadScenario = async () => {
+      throw new SyntaxError("Unexpected token (bad merge)");
+    };
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const ios = output.platforms.ios;
+    assert.equal(ios.state, "done");
+    assert.equal(Object.hasOwn(ios, "phase"), false);
+    assert.equal(ios.scenarioState, "error");
+    assert.equal(ios.verdict, "PASS");
+    assert.equal(typeof output.finishedAt, "string");
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.match(exit.error, /bad merge/);
+    assert.equal(classifyDeviceRun({ exit, output }).state, "failed:error");
+    // Rendered as finished: phase (a)'s results, never "results follow".
+    const body = renderOutput(output, { secrets: { devicePassword: "" } });
+    assert.match(body, /\| iOS \(simulator\) \| ran \| PASS \|/);
+    assert.doesNotMatch(body, /still running/);
+  });
+
+  it("a session that throws after it started: scenarioState error, or stopped for a stop", async () => {
+    for (const [thrown, want, exitKey] of [
+      [new Error("disk full"), "error", "error"],
+      [new Interrupt("stopped:memory"), "stopped", "interrupt"],
+    ]) {
+      rmSync(tmp, { recursive: true, force: true });
+      h = makeHarness();
+      h.env.FACTORY_DEVICE_SCENARIO = "1";
+      h.deps.loadScenario = async () => ({
+        runScenario: async (_ctx, _p, { res }) => {
+          res.scenarioState = "running";
+          throw thrown;
+        },
+      });
+      const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      const ios = output.platforms.ios;
+      assert.equal(ios.state, "done", want);
+      assert.equal(Object.hasOwn(ios, "phase"), false, want);
+      assert.equal(ios.scenarioState, want);
+      assert.ok(readJson(path.join(runDir, "exit.json"))[exitKey], want);
+    }
   });
 
   it("starts the session locked down: the argv shape, a scrubbed env, no password", async () => {

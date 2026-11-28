@@ -9555,8 +9555,10 @@ verify_device_account_file() {
 # for one finished run (ADR-0106 decision 6), posted once, from the factory's
 # own identity, like the verification report. In order: the run's commit must
 # still be its open PR's head (else it is recorded as stale and nothing is
-# posted, ever); the comment is composed (verify-report.mjs --kind device,
-# scanned for the device account's password); unless that withheld it, the
+# posted, ever); the comment is composed (verify-report.mjs --kind device
+# --run-ended 1: the run is over, so a platform whose scenario session never
+# recorded its end reads as cut off rather than still running; scanned for the
+# device account's password); unless that withheld it, the
 # run's supervisor-captured screenshots are published (evidence-upload.mjs
 # --source device: device images are only ever uploaded here) and the comment
 # composed again with them; an OWNER comment with the run's marker means it
@@ -9590,7 +9592,7 @@ device_post_followup() {
   acct=$(verify_device_account_file "$run_dir")
   body="$run_dir/followup.md"
   local -a render_args=(render --kind device --issue "$issue_num" --pr "$pr_num" --sha "$sha"
-    --device-out "$output" --device-account-file "$acct")
+    --device-out "$output" --device-account-file "$acct" --run-ended 1)
   if ! dry=$(node "$SCRIPT_DIR/lib/verify-report.mjs" "${render_args[@]}" --out "$body" 2>>"$LOG_FILE") \
       || [[ ! -s "$body" ]]; then
     log "WARNING: issue #$issue_num: composing the device lane's follow-up for $run_id failed; it isn't posted"
@@ -9889,6 +9891,11 @@ verify_compose_report() {
             --device-account-file "$(verify_device_account_file "$device_dir")")
           # A finished run whose results this report shows: once the report is
           # posted, its follow-up isn't needed (verify_device_report_posted).
+          # The renderer agrees: with finishedAt set it reads the run as over,
+          # so no platform there says results follow (a supervisor that ended
+          # normally left every platform's state terminal, its scenario
+          # session's included). A run that died has no finishedAt, so its
+          # follow-up is posted.
           if jq -e '.finishedAt != null and ([.platforms[]?.state] | all(. != "running"))' \
               "$device_dir/device-output.json" >/dev/null 2>&1; then
             device_done=1

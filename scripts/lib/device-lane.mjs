@@ -2181,6 +2181,12 @@ export function scenarioPlanned(meta, platform) {
   );
 }
 
+// device-scenario.mjs, loaded only when a session runs (it imports this
+// module back). deps.loadScenario replaces it in tests.
+function loadScenario() {
+  return import("./device-scenario.mjs");
+}
+
 // A platform's device-output.json entry before it has run. scenarioPlanned is
 // recorded so the report can tell a platform whose session is still to come
 // from one that is finished (verify-report.mjs shapeDevicePlatform).
@@ -2281,13 +2287,23 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
       // The platform stays running (phase "scenario") until the session ends:
       // phase (a)'s verdict, saved here, isn't the platform's yet, and a
       // report composed meanwhile must say so. Done on every way out, a stop
-      // included (scenarioState says how the session ended).
+      // included (scenarioState says how the session ended). A session that
+      // never recorded its end (device-scenario.mjs failed to load, or threw
+      // before it started) is recorded as an error, or stopped for a stop, so
+      // no finished platform is left looking like a session still to come.
       res.phase = "scenario";
       ctx.save();
+      let ended = "error";
       try {
-        const { runScenario } = await import("./device-scenario.mjs");
+        const { runScenario } = await (deps.loadScenario ?? loadScenario)();
         await runScenario(ctx, platform, { deviceId, account, root, res, photoSeeded });
+      } catch (err) {
+        if (err instanceof Interrupt) ended = "stopped";
+        throw err;
       } finally {
+        if (typeof res.scenarioState !== "string" || res.scenarioState === "running") {
+          res.scenarioState = ended;
+        }
         res.state = "done";
         delete res.phase;
         ctx.save();
