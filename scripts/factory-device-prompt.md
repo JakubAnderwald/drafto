@@ -23,12 +23,15 @@ find. See [ADR-0106](../docs/adr/0106-factory-device-lane.md).
 - `helpers/sign-in.yaml` signs the device in to the lane's dev account from a
   clean start. You never see or type the account's e-mail or password.
 - `helpers/sign-in-keep.yaml` signs in too, but keeps the app's state: it
-  brings the app up without clearing or restarting it, and signs in only if
-  the app shows Log In. Use it in a sequence's flow after a sign-out (see
-  below). On iOS the sign-in may still restart the app once to clear the
-  save-password sheet; the app's files survive that. The run-time facts'
-  `signInKeep` is `null` when the PR's sign-in helper couldn't be turned into
-  one: then don't use it, and mark a step that needs it SKIP.
+  brings the app up without clearing, stopping or restarting it, and signs in
+  only if the app shows Log In. Use it in a sequence's flow after a sign-out
+  (see below). It erases both fields of the login form before it types, and
+  the password again if the sign-in doesn't reach Notebooks. On iOS it clears
+  the save-password sheet by sending the app to the background and bringing
+  it back, never by restarting it, so the app's JavaScript keeps running.
+- The run-time facts' `signIn` and `signInKeep` name the two helpers. One
+  that is `null` wasn't written (the PR has no sign-in helper): don't use it,
+  and mark a step that needs it SKIP.
 - When the run-time facts say `"galleryPhoto": true`, the device's photo
   library holds one photo the supervisor put there before any flow ran, so a
   step that picks an image from the gallery has one to pick. When they say
@@ -106,15 +109,22 @@ command gives (a file, an extended attribute, the app's log), write a
 **sequence**: `flows/NN-<slug>.seq.yaml`, numbered like the flows.
 
 ```yaml
-name: attachment cache (example)
+name: the image is cached (Android)
 steps:
   - flow: flows/01-open-image.yaml
   - probe: files
-    path: Documents/attachment-cache
+    path: files/attachment-cache
     expect:
       countAtLeast: 1
     label: the image is cached
 ```
+
+On iOS, don't count `Documents/attachment-cache`'s entries to show an image
+is cached: the app writes the note editor's page into
+`Documents/attachment-cache/.editor/` whenever a note opens, so the count is
+at least 2 with no image at all. Read the listing instead, and expect an
+entry outside `.editor/` (with `contains:` part of the image's path that you
+saw in a run's output).
 
 - **Steps:** 1 to 20. Each is exactly one of `flow: flows/NN-<slug>.yaml` (one
   of your plain flows; never another sequence) or a `probe` from the list
@@ -135,7 +145,8 @@ steps:
   start with `Documents/` or `Library/` (or be one of them), on Android with
   `files/`, `shared_prefs` or `cache/`. It may hold only letters, digits, `.`,
   `_`, `-` and `/`, at most 120 characters, and no `..`. `text` and `label`
-  are 1 to 80 characters on one line.
+  are 1 to 80 printable characters on one line (no control or format
+  characters, such as bidi or zero-width ones).
   - `files` (`path`): lists what is under the path, three levels deep, with
     file sizes on iOS. Its count is the number of entries under the path. A
     path that doesn't exist gives `No such file or directory`.
@@ -143,21 +154,29 @@ steps:
     extended attributes, such as the backup-exclusion flag
     `com.apple.metadata:com_apple_backup_excludeItem`. Its count is the number
     of names.
-  - `log` (`text`): how many lines of the device's log since the sequence
+  - `log` (`text`): how many lines of the app's own log since the sequence
     started hold exactly `text`, and up to 5 of them. On iOS that's the app's
-    own process; on Android the whole device log, which only this app writes
-    such text to. The app's log is the only log there is: the build has its
+    process; on Android its JavaScript and React Native lines, from any run of
+    the app in the sequence, and the running app's other lines. Never another
+    process's log. The app's log is the only log there is: the build has its
     JavaScript built in, and there's no Metro.
   - `backup-restore` (Android only, no `path`): Android Auto Backup's round
     trip. It switches to the local backup transport, backs the app up,
     uninstalls it and installs the same build again **without launching it**,
     then lists `shared_prefs` and `files`. The transport is switched back after.
-    The app's data is whatever the restore brought back, so put it last or
-    follow it with probes; a flow after it starts the app as a fresh install.
+    It fails unless `bmgr` reports the backup succeeded. It needs 12 minutes of
+    your session left, or it doesn't start. The app's data is whatever the
+    restore brought back, so put it last or follow it with probes; a flow after
+    it starts the app as a fresh install. If the app can't be installed again,
+    no more runs are started, and the answer says so: write your summary. It
+    has no count.
 - **`expect`** (optional): any of `contains` and `absent` (text in the output)
-  and `countAtLeast` and `countAtMost` (whole numbers). All must hold for the
-  probe to pass. With no `expect`, a probe that ran passes, and its output is
-  still in the answer.
+  and `countAtLeast` and `countAtMost` (whole numbers; not on
+  `backup-restore`). All must hold for the probe to pass. They read the whole
+  output, even past the 4 KB you're shown. With no `expect`, a probe that ran
+  passes, and its output is still in the answer. An output that holds
+  anything like a secret is withheld whole: the probe is `ERROR`, with no
+  verdict and no count.
 
 Worked example on iOS, the checks of issue #867 (an image's cache must be
 excluded from iCloud backup, be gone after a sign-out, and be excluded again
@@ -194,7 +213,10 @@ steps:
       countAtMost: 0
 ```
 
-On Android, the same cache must stay out of Auto Backup:
+On Android, the same cache must stay out of Auto Backup. `absent` alone
+also passes when nothing was restored at all, so the sequence lists `files`
+before the round trip and checks that the restore brought some of it back (a
+positive control) before it checks the cache isn't among it:
 
 ```yaml
 name: attachment cache left out of Auto Backup (Android)
@@ -205,13 +227,24 @@ steps:
     expect:
       countAtLeast: 1
     label: the image is cached
+  - probe: files
+    path: files
+    label: the app's files before the backup
   - probe: backup-restore
+  - probe: files
+    path: files
+    expect:
+      countAtLeast: 1
+    label: the restore brought the app's files back
   - probe: files
     path: files
     expect:
       absent: attachment-cache
     label: the cache wasn't restored
 ```
+
+If the positive control fails, nothing was restored and the sequence shows
+nothing about the cache: say so in that step's line.
 
 ## Flow rules
 

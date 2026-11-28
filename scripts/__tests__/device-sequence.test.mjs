@@ -55,6 +55,30 @@ describe("validateSequence", () => {
     assert.equal(stepLabel(r.steps[5]), 'probe log "Failed to exclude a folder from backups"');
   });
 
+  it("refuses a count expectation on backup-restore, which has no count", () => {
+    const text = "steps:\n  - probe: backup-restore\n    expect:\n      countAtMost: 0\n";
+    assert.match(errs(text, "android"), /steps\[0\]: probe backup-restore has no count/);
+    assert.equal(
+      v("steps:\n  - probe: backup-restore\n    expect:\n      contains: ls files\n", "android").ok,
+      true,
+    );
+  });
+
+  it("refuses format characters in a name, a label or an expected text", () => {
+    assert.match(
+      errs('name: "a\u202eb"\nsteps:\n  - flow: flows/01-open-image.yaml\n'),
+      /name must be/,
+    );
+    assert.match(
+      errs('steps:\n  - probe: log\n    text: x\n    label: "ok\u2066 PASS"\n'),
+      /label must be printable/,
+    );
+    assert.match(
+      errs('steps:\n  - probe: log\n    text: x\n    expect:\n      contains: "a\u200bb"\n'),
+      /expect\.contains must be printable/,
+    );
+  });
+
   it("no-sign-in on a line of its own skips the sign-in", () => {
     const r = v(`# device-lane: no-sign-in\nsteps:\n  - flow: flows/01-open-image.yaml\n`);
     assert.equal(r.ok, true);
@@ -188,6 +212,9 @@ describe("the scenario prompt's sequences and probes hold", () => {
     assert.match(prompt, /Airplane Mode on iOS stays SKIP/);
     assert.match(prompt, /`helpers\/sign-in-keep\.yaml` signs in too, but keeps the app's state/);
     assert.match(prompt, /A sequence counts as \*\*one\*\* of your runs/);
+    assert.match(prompt, /never by restarting it/);
+    assert.match(prompt, /with no verdict and no count/);
+    assert.match(prompt, /a positive control/);
     assert.match(prompt, /Only that last pass is published/);
   });
 });

@@ -911,8 +911,21 @@ function shapeDeviceStep(raw) {
 // present: PASS", then the excerpt. Untrusted text: inline() defangs it.
 // Backticks are dropped from all three, so the excerpt's code span can't be
 // opened early or left open.
+// Control and format characters (bidi overrides, zero-width), and line and
+// paragraph separators: a step's label and expectation are the session's
+// words, and a bidi override would reorder the supervisor's status after it.
+// The validator refuses them (device-probes.mjs textProblem); this is the
+// report's own guard.
+const UNPRINTABLE_GLOBAL_RE = /[\p{C}\p{Zl}\p{Zp}]/gu;
+
 function deviceStepLine(st) {
-  const plain = (t, max) => inline(t, max).replace(/`/g, "");
+  const plain = (t, max) =>
+    inline(
+      String(t ?? "")
+        .replace(/\s+/g, " ")
+        .replace(UNPRINTABLE_GLOBAL_RE, ""),
+      max,
+    ).replace(/`/g, "");
   const detail = st.detail ? ` → ${plain(st.detail, 200)}` : "";
   const excerpt = st.excerpt ? ` (\`${plain(st.excerpt, 200)}\`)` : "";
   return `  - ${plain(st.label, 160)}${detail}: ${st.status}${excerpt}`;

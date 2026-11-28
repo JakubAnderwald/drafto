@@ -18,7 +18,16 @@
 //   - what comes back is filtered like the lane's other text (emails
 //     redacted, the secret scan, capped at PROBE_OUTPUT_MAX) before the
 //     session or a report sees it;
-//   - `xattr` lists attribute names only, never their values.
+//   - `xattr` lists attribute names only, never their values;
+//   - a probe's verdict is taken on its whole output (emails redacted), not
+//     on the capped excerpt, and an output the secret scan matches gives no
+//     verdict and no count at all (ERROR, withheld): a session can't use
+//     `expect` or a count to test for a string it isn't shown;
+//   - Android's `log` reads only the app's own lines (its tags, its pid),
+//     never other processes';
+//   - `backup-restore` puts the app back: a reinstall that fails is tried
+//     again, uncapped, and the result says when the app is still missing
+//     (appMissing), so the supervisor stops using the device.
 //
 // Pure except runProbe, which takes its IO (exec, fs) injected.
 
@@ -49,13 +58,22 @@ const MAX_LOG_LINES = 5;
 const MAX_COUNT = 100_000;
 const QUICK_MS = 30_000;
 const MINUTE_MS = 60_000;
+const INSTALL_MS = 5 * MINUTE_MS;
+// A backup round trip isn't started with less of a session left than its
+// steps' timeouts add up to (a reinstall is never cut short: see backupRestore).
+export const BACKUP_RESTORE_MIN_MS = 12 * MINUTE_MS;
+// The app's React Native log tags on Android: its JavaScript (console.*)
+// and React Native's own. Any of the app's processes in the sequence wrote
+// them; the current process's other lines come by its pid.
+export const ANDROID_LOG_TAGS = Object.freeze(["ReactNativeJS", "ReactNative"]);
 export const NO_SUCH_FILE = "No such file or directory";
 
+// counts: whether the probe has a count for countAtLeast / countAtMost.
 const PROBES = Object.freeze({
-  files: { platforms: ["ios", "android"], needs: "path" },
-  xattr: { platforms: ["ios"], needs: "path" },
-  log: { platforms: ["ios", "android"], needs: "text" },
-  "backup-restore": { platforms: ["android"], needs: null },
+  files: { platforms: ["ios", "android"], needs: "path", counts: true },
+  xattr: { platforms: ["ios"], needs: "path", counts: true },
+  log: { platforms: ["ios", "android"], needs: "text", counts: true },
+  "backup-restore": { platforms: ["android"], needs: null, counts: false },
 });
 const STEP_KEYS = Object.freeze(["probe", "path", "text", "expect", "label"]);
 const EXPECT_TEXT_KEYS = Object.freeze(["contains", "absent"]);
@@ -65,13 +83,22 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+// Control, format (bidi overrides and isolates, zero-width characters),
+// unassigned, private-use and surrogate code points, and line and paragraph
+// separators: none of them is printable text, and a label or an expected
+// text goes into the PR's report, where a bidi override would reorder the
+// supervisor's status after it.
+export const UNPRINTABLE_RE = /[\p{C}\p{Zl}\p{Zp}]/u;
+
 /** Why <s> isn't a usable probe text (1..80 printable characters, one line), or null. */
 export function textProblem(s, what = "text") {
   if (typeof s !== "string") return `${what} must be a string`;
   if (s.length < 1 || s.length > PROBE_TEXT_MAX) {
     return `${what} must be 1 to ${PROBE_TEXT_MAX} characters`;
   }
-  if (/[\u0000-\u001f\u007f]/.test(s)) return `${what} must be printable, on one line`;
+  if (UNPRINTABLE_RE.test(s)) {
+    return `${what} must be printable, on one line (no control or format characters)`;
+  }
   if (s.includes("${")) return `${what} may not hold \${…}`;
   return null;
 }
@@ -126,11 +153,11 @@ export function validateProbe(step, platform) {
     const why = textProblem(step.label, "label");
     if (why) out.push(why);
   }
-  if (Object.hasOwn(step, "expect")) out.push(...expectProblems(step.expect));
+  if (Object.hasOwn(step, "expect")) out.push(...expectProblems(step.expect, name, spec));
   return out;
 }
 
-function expectProblems(expect) {
+function expectProblems(expect, name, spec) {
   if (!isPlainObject(expect) || Object.keys(expect).length === 0) {
     return ["`expect` must be a mapping of contains, absent, countAtLeast and countAtMost"];
   }
@@ -140,7 +167,9 @@ function expectProblems(expect) {
       const why = textProblem(v, `expect.${key}`);
       if (why) out.push(why);
     } else if (EXPECT_COUNT_KEYS.includes(key)) {
-      if (!Number.isInteger(v) || v < 0 || v > MAX_COUNT) {
+      if (!spec.counts) {
+        out.push(`probe ${name} has no count: expect.${key} can't hold (use contains or absent)`);
+      } else if (!Number.isInteger(v) || v < 0 || v > MAX_COUNT) {
         out.push(`expect.${key} must be a whole number from 0 to ${MAX_COUNT}`);
       }
     } else {
@@ -244,15 +273,45 @@ export function probeCommands(step, ctx) {
           },
         ];
       }
-      // Since the sequence started, every process: the app restarts during a
-      // sequence (a sign-in does), so one pid would miss its earlier runs.
+      // The app's own lines since the sequence started: its React Native
+      // tags (every process of the app in the sequence: a sign-in may have
+      // restarted it), and the running process's other lines by its pid.
+      // Never another process's log.
       return [
         adb(
           ctx,
-          ["logcat", "-d", "-v", "brief", "-T", androidLogTime(ctx.startMs)],
+          [
+            "logcat",
+            "-d",
+            "-v",
+            "brief",
+            "-T",
+            androidLogTime(ctx.startMs),
+            "-s",
+            ...ANDROID_LOG_TAGS.map((t) => `${t}:V`),
+          ],
           MINUTE_MS,
-          "logcat",
+          "logcat (app tags)",
         ),
+        ...(ctx.pid
+          ? [
+              adb(
+                ctx,
+                [
+                  "logcat",
+                  "-d",
+                  "-v",
+                  "brief",
+                  "-T",
+                  androidLogTime(ctx.startMs),
+                  "--pid",
+                  String(ctx.pid),
+                ],
+                MINUTE_MS,
+                "logcat (app pid)",
+              ),
+            ]
+          : []),
       ];
     case "backup-restore":
       return [
@@ -261,13 +320,71 @@ export function probeCommands(step, ctx) {
         adb(ctx, ["shell", "bmgr", "backupnow", APP_ID], 3 * MINUTE_MS, "bmgr backupnow"),
         adb(ctx, ["uninstall", APP_ID], 2 * MINUTE_MS, "uninstall"),
         // Installed, not launched: Auto Backup restores at install time.
-        adb(ctx, ["install", "-r", ctx.apk], 5 * MINUTE_MS, "install -r"),
+        installCommand(ctx),
         runAs(ctx, ["ls", "shared_prefs"], "ls shared_prefs"),
         runAs(ctx, ["ls", "files"], "ls files"),
       ];
     default:
       return [];
   }
+}
+
+/** `adb install -r <the lane's APK>`: backup-restore's reinstall, and its recovery. */
+export function installCommand(ctx, label = "install -r") {
+  return adb(ctx, ["install", "-r", ctx.apk], INSTALL_MS, label);
+}
+
+/** `adb shell pidof eu.drafto.mobile`: the app's running process, for `log`. */
+export function pidofCommand(ctx) {
+  return adb(ctx, ["shell", "pidof", APP_ID], QUICK_MS, "pidof");
+}
+
+/** The first pid `pidof` printed, or null (the app isn't running). */
+export function parsePid(text) {
+  const m = /^\s*([1-9][0-9]{0,9})\b/.exec(String(text ?? ""));
+  return m ? Number(m[1]) : null;
+}
+
+// A `logcat -v brief` line's pid: `W/ReactNativeJS( 1234): …`.
+function briefPid(line) {
+  const m = /^[A-Z]\/[^(]*\(\s*(\d+)\)/.exec(line);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * What a bmgr step's output says went wrong, or null when it reports
+ * success. bmgr prints its outcome and exits 0 either way ("Unknown transport
+ * '…' specified; no changes made.", "Backup finished with result: Transport
+ * error"), so its exit status alone proves nothing.
+ */
+export function bmgrProblem(label, stdout) {
+  const t = String(stdout ?? "");
+  const said = () => {
+    const line = t
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean);
+    return line ? ` (${line.slice(0, 120)})` : " (no output)";
+  };
+  if (label === "bmgr transport") {
+    if (/unknown transport|no changes made/i.test(t) || !/selected transport/i.test(t)) {
+      return `bmgr transport didn't select the local transport${said()}`;
+    }
+  } else if (label === "bmgr enable") {
+    if (/\bdisabled\b/i.test(t) || !/\benabled\b/i.test(t)) {
+      return `bmgr enable didn't enable the Backup Manager${said()}`;
+    }
+  } else if (label === "bmgr backupnow") {
+    const pkg = new RegExp(`Package ${APP_ID.replace(/\./g, "\\.")} with result: Success\\b`);
+    if (!pkg.test(t) || !/Backup finished with result: Success\b/.test(t)) {
+      const bad = t
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /result:/i.test(l) && !/: Success\b/.test(l));
+      return `bmgr backupnow didn't report a successful backup${bad ? ` (${bad.slice(0, 120)})` : said()}`;
+    }
+  }
+  return null;
 }
 
 /** `bmgr list transports`, and the restore of the transport it marked with `*`. */
@@ -401,16 +518,34 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
  * withholds the whole text. device-scenario.mjs's summary goes through it too.
  */
 export function filterLaneText(text, secrets = {}, max = PROBE_OUTPUT_MAX) {
-  let t = String(text ?? "")
+  const t = normaliseLaneText(text);
+  const hits = laneSecretHits(t, secrets);
+  if (hits.length) return withheldText(hits);
+  return capText(t, max);
+}
+
+/** Lane text with emails redacted and control characters (but newlines and tabs) blanked. */
+export function normaliseLaneText(text) {
+  return String(text ?? "")
     .replace(EMAIL_RE, "[email]")
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
     .trim();
+}
+
+/** The lane's secret scan (with the device account's password) of normalised text. */
+export function laneSecretHits(t, secrets = {}) {
   const pw = secrets.password;
   const hits = scanLaneText(t, { devicePassword: typeof pw === "string" ? pw : "" });
   if (typeof pw === "string" && pw.length >= 4 && t.includes(pw)) hits.push("password");
-  if (hits.length) return `[withheld: matched ${[...new Set(hits)].join(", ")}]`;
-  if (t.length > max) t = `${t.slice(0, max - 1)}…`;
-  return t;
+  return [...new Set(hits)];
+}
+
+function withheldText(hits) {
+  return `[withheld: matched ${hits.join(", ")}]`;
+}
+
+function capText(t, max) {
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
 /** A probe's output, filtered (filterLaneText) and capped at PROBE_OUTPUT_MAX. */
@@ -478,11 +613,12 @@ function ran(r) {
 }
 
 /**
- * The iOS data container's real path, resolved once per sequence (kept on
- * <ctx>.cache). null when simctl can't name a directory.
+ * The iOS data container's real path, resolved for each probe: a flow step
+ * that clears the app's state (`launchApp: clearState`, the clean sign-in)
+ * makes Maestro reinstall the app, which gives it a new container. null when
+ * simctl can't name a directory.
  */
 async function iosContainer(ctx, { exec, fs }) {
-  if (ctx.cache?.container) return ctx.cache.container;
   const c = containerCommand(ctx);
   const r = await exec(c.cmd, c.args, { timeoutMs: c.timeoutMs });
   const p = String(r?.stdout ?? "").trim();
@@ -494,9 +630,7 @@ async function iosContainer(ctx, { exec, fs }) {
   } catch {
     ok = false;
   }
-  if (!ok) return null;
-  if (ctx.cache) ctx.cache.container = real;
-  return real;
+  return ok ? real : null;
 }
 
 /** The app's executable name, for the iOS log predicate: Info.plist, else the .app's name. */
@@ -544,7 +678,8 @@ function findCount(text, p) {
  * Run one probe step. <ctx>: {platform, bins, serial | udid, apk, app,
  * startMs, secrets, cache, deadlineMs?, nowMs?}. <io>: {exec(cmd, args,
  * {timeoutMs}) → {code, stdout, timedOut}, fs}. Returns {status: PASS | FAIL
- * | ERROR, detail, output (filtered), excerpt, count}. Never throws.
+ * | ERROR, detail, output (filtered), excerpt, count}, plus appMissing: true
+ * when backup-restore left the app uninstalled. Never throws.
  */
 export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
   const secrets = ctx.secrets ?? {};
@@ -557,9 +692,30 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
     return cmdExec(cmd, args, { ...opts, timeoutMs });
   };
   const run = capped(exec);
+  // <raw>: {text (what is shown), count, scan? (more text the secret scan
+  // covers), verdictText? (what `expect` reads, when it isn't <text>)}. The
+  // verdict reads the whole normalised text, never the capped excerpt, and a
+  // scan hit gives neither a verdict nor a count.
   const done = (raw, extra = {}) => {
-    const output = filterProbeOutput(raw.text, secrets);
-    const verdict = evaluateExpect({ text: output, count: raw.count ?? null }, step.expect);
+    const shown = normaliseLaneText(raw.text);
+    const hits = laneSecretHits(
+      raw.scan == null ? shown : `${shown}\n${normaliseLaneText(raw.scan)}`,
+      secrets,
+    );
+    if (hits.length) {
+      const output = withheldText(hits);
+      return {
+        status: "ERROR",
+        detail: "the output matched the secret scan and is withheld; no verdict",
+        output,
+        excerpt: probeExcerpt(output),
+        count: null,
+        ...extra,
+      };
+    }
+    const verdictText = raw.verdictText == null ? shown : normaliseLaneText(raw.verdictText);
+    const verdict = evaluateExpect({ text: verdictText, count: raw.count ?? null }, step.expect);
+    const output = capText(shown, PROBE_OUTPUT_MAX);
     return {
       status: verdict.pass ? "PASS" : "FAIL",
       detail: verdict.detail,
@@ -569,9 +725,16 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
       ...extra,
     };
   };
-  const error = (detail, text = "") => {
+  const error = (detail, text = "", extra = {}) => {
     const output = filterProbeOutput(text, secrets);
-    return { status: "ERROR", detail, output, excerpt: probeExcerpt(output), count: null };
+    return {
+      status: "ERROR",
+      detail,
+      output,
+      excerpt: probeExcerpt(output),
+      count: null,
+      ...extra,
+    };
   };
   try {
     if (validateProbe(step, ctx.platform).length) return error("the probe isn't valid here");
@@ -598,25 +761,25 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
       return done({ text: text.trim() || "(empty)", count: findCount(text, step.path) });
     }
     if (step.probe === "log") {
-      const lctx =
-        ctx.platform === "ios"
-          ? { ...ctx, processName: await iosProcessName(ctx, { exec: run }) }
-          : ctx;
-      const [c] = probeCommands(step, lctx);
-      const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
-      if (!ran(r) || r.code !== 0) return error(`${c.label} ${exitText(r)}`);
-      // Only the matching lines leave this function: the rest of the log
-      // never reaches the scan, the session or a report.
-      const hits = String(r.stdout ?? "")
-        .split(/\r?\n/)
-        .filter((l) => l.includes(step.text));
+      const logLines = await appLogLines(ctx, run);
+      if (logLines.error) return error(logLines.error);
+      // Only the matching lines are shown. The whole app log is scanned, so
+      // whether the output is withheld never depends on <text>.
+      const hits = logLines.lines.filter((l) => l.includes(step.text));
       const text = [
         `${hits.length} matching line${hits.length === 1 ? "" : "s"}`,
         ...hits.slice(0, MAX_LOG_LINES).map((l) => l.trim()),
       ].join("\n");
-      return done({ text, count: hits.length });
+      return done({
+        text,
+        count: hits.length,
+        scan: logLines.lines.join("\n"),
+        verdictText: hits.join("\n"),
+      });
     }
-    if (step.probe === "backup-restore") return await backupRestore(step, ctx, run, done, error);
+    if (step.probe === "backup-restore") {
+      return await backupRestore(step, ctx, { run, exec }, done, error);
+    }
     return error("unknown probe");
   } catch (err) {
     return error(`the probe failed (${String(err?.message ?? err).slice(0, 120)})`);
@@ -624,42 +787,134 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
 }
 
 /**
+ * The app's log lines since the sequence started: {lines} or {error}. iOS:
+ * `log show` for the app's process. Android: the app's React Native tags (any
+ * of its processes), and the running process's other lines by its pid.
+ */
+async function appLogLines(ctx, run) {
+  const split = (t) =>
+    String(t ?? "")
+      .split(/\r?\n/)
+      .filter((l) => l.trim());
+  if (ctx.platform === "ios") {
+    const [c] = probeCommands(
+      { probe: "log" },
+      {
+        ...ctx,
+        processName: await iosProcessName(ctx, { exec: run }),
+      },
+    );
+    const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
+    if (!ran(r) || r.code !== 0) return { error: `${c.label} ${exitText(r)}` };
+    return { lines: split(r.stdout) };
+  }
+  const p = pidofCommand(ctx);
+  const pr = await run(p.cmd, p.args, { timeoutMs: p.timeoutMs });
+  const pid = ran(pr) && pr.code === 0 ? parsePid(pr.stdout) : null;
+  const [tags, byPid] = probeCommands({ probe: "log" }, { ...ctx, pid });
+  const tr = await run(tags.cmd, tags.args, { timeoutMs: tags.timeoutMs });
+  if (!ran(tr) || tr.code !== 0) return { error: `${tags.label} ${exitText(tr)}` };
+  // The running process's tagged lines come with its pid lines below.
+  const lines = split(tr.stdout).filter((l) => !pid || briefPid(l) !== pid);
+  if (byPid) {
+    const r = await run(byPid.cmd, byPid.args, { timeoutMs: byPid.timeoutMs });
+    if (!ran(r) || r.code !== 0) return { error: `${byPid.label} ${exitText(r)}` };
+    lines.push(...split(r.stdout).filter((l) => briefPid(l) === pid));
+  }
+  return { lines };
+}
+
+/**
  * Android's Auto Backup round trip: the local transport, a backup, the app
  * uninstalled and the lane's APK installed again (not launched), then what
- * was restored. The transport selected before is put back whatever happens.
- * A failing backup, uninstall or install stops the steps after it.
+ * was restored. Whatever happens:
+ *   - the transport selected before is put back;
+ *   - once the uninstall has started, the app is installed again: the
+ *     uninstall and the install are never cut short by the session's cap
+ *     (the round trip isn't started without BACKUP_RESTORE_MIN_MS of it
+ *     left), and an install that fails is tried once more. If the app is
+ *     still missing the result carries appMissing, and the supervisor runs
+ *     nothing more on the device until it is back.
+ * A bmgr step counts as failed when its output doesn't report success (it
+ * exits 0 either way). A failing step stops the steps after it.
  */
-async function backupRestore(step, ctx, run, done, error) {
+async function backupRestore(step, ctx, { run, exec }, done, error) {
+  if (ctx.deadlineMs != null && ctx.nowMs && ctx.deadlineMs - ctx.nowMs() < BACKUP_RESTORE_MIN_MS) {
+    return error(
+      `unavailable: less than ${BACKUP_RESTORE_MIN_MS / MINUTE_MS} minutes of the session are left for a backup round trip`,
+    );
+  }
   const lines = [];
   const list = listTransportsCommand(ctx);
   const before = await run(list.cmd, list.args, { timeoutMs: list.timeoutMs });
   const previous = ran(before) && before.code === 0 ? selectedTransport(before.stdout) : null;
   let failed = null;
+  let uninstallStarted = false;
+  let installed = false;
   try {
     const steps = probeCommands(step, ctx);
     for (const [i, c] of steps.entries()) {
       const inspection = c.label.startsWith("ls ");
+      const reinstalling = c.label === "uninstall" || c.label === "install -r";
+      if (c.label === "uninstall") uninstallStarted = true;
+      // The uninstall and the install run to their own timeouts, never the
+      // session's cap: cut short, they'd leave the device with no app.
+      const runner = reinstalling ? exec : run;
       const { r, text } = inspection
         ? await inspect(c, ctx, run)
-        : { r: await run(c.cmd, c.args, { timeoutMs: c.timeoutMs }), text: null };
+        : { r: await runner(c.cmd, c.args, { timeoutMs: c.timeoutMs }), text: null };
       const out = String(text ?? r?.stdout ?? "").trim();
       lines.push(`${c.label}: ${exitText(r)}`, ...(out ? [out] : []));
-      if (!inspection && (!ran(r) || r.code !== 0)) {
-        failed = `${c.label} ${exitText(r)}`;
+      let why = null;
+      if (!inspection && (!ran(r) || r.code !== 0)) why = `${c.label} ${exitText(r)}`;
+      else if (c.label.startsWith("bmgr ")) why = bmgrProblem(c.label, r?.stdout);
+      if (c.label === "install -r" && !why) installed = true;
+      if (why) {
+        failed = why;
         const left = steps.slice(i + 1).map((x) => x.label);
         if (left.length) lines.push(`not run: ${left.join(", ")}`);
         break;
       }
     }
+  } catch (err) {
+    // Caught here, not by runProbe: the result must still say whether the
+    // app is installed.
+    failed = `the probe failed (${String(err?.message ?? err).slice(0, 120)})`;
   } finally {
+    if (uninstallStarted && !installed) installed = await reinstall(ctx, exec, lines);
     if (previous && previous !== LOCAL_TRANSPORT) {
       const c = restoreTransportCommand(ctx, previous);
-      const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
-      lines.push(`${c.label}: ${exitText(r)}`);
+      try {
+        const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
+        lines.push(`${c.label}: ${exitText(r)}`);
+      } catch (err) {
+        lines.push(`${c.label}: failed (${String(err?.message ?? err).slice(0, 80)})`);
+      }
     } else if (!previous) {
       lines.push("the previous transport couldn't be read; left on the local transport");
     }
   }
-  if (failed) return error(failed, lines.join("\n"));
+  const extra = uninstallStarted && !installed ? { appMissing: true } : {};
+  if (extra.appMissing) {
+    failed = `${failed ?? "the reinstall failed"}; the app is no longer installed`;
+  }
+  if (failed) return error(failed, lines.join("\n"), extra);
   return done({ text: lines.join("\n"), count: null });
+}
+
+/**
+ * The lane's APK installed again after a failed or interrupted reinstall:
+ * one more `install -r`, to its own timeout. true when it worked. Never
+ * throws; adds its line to <lines>.
+ */
+export async function reinstall(ctx, exec, lines = []) {
+  const c = installCommand(ctx, "install -r (recovery)");
+  try {
+    const r = await exec(c.cmd, c.args, { timeoutMs: c.timeoutMs });
+    lines.push(`${c.label}: ${exitText(r)}`);
+    return ran(r) && r.code === 0;
+  } catch (err) {
+    lines.push(`${c.label}: failed (${String(err?.message ?? err).slice(0, 80)})`);
+    return false;
+  }
 }

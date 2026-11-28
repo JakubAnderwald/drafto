@@ -86,6 +86,8 @@ import {
   MEDIA_FIXTURE,
   Interrupt,
 } from "../lib/device-lane.mjs";
+import { parseAllDocuments } from "yaml";
+
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
 import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
@@ -3275,11 +3277,19 @@ describe("scenario sessions", () => {
       });
       const session = h.onRun;
       h.onRun = async (cmd, args, opts) => {
-        if (path.basename(cmd) === "adb" && args.includes("bmgr") && args.includes("list")) {
-          return { code: 0, stdout: "  * com.example/.Transport\n", timedOut: false };
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
         }
         if (path.basename(cmd) === "adb" && args.includes("run-as")) {
-          return { code: 0, stdout: "SQLite\n", timedOut: false };
+          return out("SQLite\n");
         }
         return session(cmd, args, opts);
       };
@@ -3318,6 +3328,28 @@ describe("scenario sessions", () => {
       assert.match(row.failure, /rejected by the validator/);
     });
 
+    /** Every Maestro command in a helper's command list, nested ones included. */
+    function commandsOf(yamlText) {
+      const docs = parseAllDocuments(yamlText);
+      assert.equal(docs.length, 2);
+      for (const d of docs) assert.deepEqual(d.errors, []);
+      const out = [];
+      const walk = (list) => {
+        for (const c of list) {
+          if (typeof c === "string") {
+            out.push({ name: c, arg: null });
+            continue;
+          }
+          for (const [name, arg] of Object.entries(c)) {
+            out.push({ name, arg });
+            if (arg && typeof arg === "object" && Array.isArray(arg.commands)) walk(arg.commands);
+          }
+        }
+      };
+      walk(docs[1].toJS());
+      return out;
+    }
+
     it("writes the keep-state sign-in, which a flow may runFlow, gated on Log In", async () => {
       const keep = GOOD_FLOW.replace(
         '- tapOn: "Notebooks"',
@@ -3340,18 +3372,236 @@ describe("scenario sessions", () => {
       assert.match(wrapper, /when:\n {6}visible: "Log In"\n {4}file: sign-in-keep-steps\.yaml/);
       assert.match(wrapper, /SIGN_IN_EMAIL: \$\{E2E_TEST_EMAIL\}/);
       const stepsText = readFileSync(path.join(helpers, "sign-in-keep-steps.yaml"), "utf8");
-      const noComments = (t) =>
-        t
-          .split("\n")
-          .filter((l) => !/^\s*#/.test(l))
-          .join("\n");
-      const code = noComments(stepsText);
-      for (const text of [noComments(wrapper), code]) {
-        assert.doesNotMatch(text, /clearState|clearKeychain/);
-      }
-      assert.doesNotMatch(code, /^- (stopApp|launchApp)\s*$/m);
-      assert.match(code, /inputText: \$\{SIGN_IN_PASSWORD\}/);
+      assert.equal(stepsText, dr.signInKeepStepsYaml());
       assert.match(h.session.input, /"signInKeep": "\.\.\/helpers\/sign-in-keep\.yaml"/);
+    });
+
+    it("the keep-state sign-in never clears, stops or restarts the app, at any depth", () => {
+      // Issue #867's "in the same app run": a restart (even the iOS
+      // save-password one sign-in-clean.yaml does) would set the flag anyway.
+      for (const text of [dr.signInKeepYaml(), dr.signInKeepStepsYaml()]) {
+        const cmds = commandsOf(text);
+        for (const c of cmds) {
+          assert.ok(
+            !["clearState", "clearKeychain", "stopApp", "killApp"].includes(c.name),
+            c.name,
+          );
+          if (c.name === "launchApp") assert.deepEqual(c.arg, { stopApp: false });
+          if (c.arg && typeof c.arg === "object") {
+            assert.ok(
+              !Object.hasOwn(c.arg, "clearState") && !Object.hasOwn(c.arg, "clearKeychain"),
+            );
+          }
+        }
+      }
+      assert.ok(!/^\s*- (stopApp|launchApp)\s*$/m.test(dr.signInKeepStepsYaml()));
+    });
+
+    it("the keep-state sign-in erases a form the flow prepared, hides the password, and erases it on failure", () => {
+      const cmds = commandsOf(dr.signInKeepStepsYaml());
+      const seq = cmds.map((c) =>
+        c.name === "tapOn" && c.arg?.id
+          ? `tapOn#${c.arg.id}`
+          : c.name === "inputText"
+            ? `inputText ${c.arg}`
+            : c.name,
+      );
+      const at = (x, from = 0) => seq.indexOf(x, from);
+      // The toggle is put back to hidden before anything is typed.
+      assert.ok(at("tapOn#password-input-toggle") !== -1);
+      assert.ok(at("tapOn#password-input-toggle") < at("inputText ${SIGN_IN_EMAIL}"));
+      const toggleWhen = cmds.find(
+        (c) => c.name === "runFlow" && c.arg?.when?.visible === "Hide password",
+      );
+      assert.ok(toggleWhen, "the toggle is tapped only while the password is shown");
+      // Each field is erased right before it is typed.
+      const email = at("tapOn#email-input");
+      assert.deepEqual(seq.slice(email, email + 3), [
+        "tapOn#email-input",
+        "eraseText",
+        "inputText ${SIGN_IN_EMAIL}",
+      ]);
+      const pw = at("tapOn#password-input");
+      assert.deepEqual(seq.slice(pw, pw + 3), [
+        "tapOn#password-input",
+        "eraseText",
+        "inputText ${SIGN_IN_PASSWORD}",
+      ]);
+      // Not on Notebooks after the sign-in: the password is erased, then it fails.
+      const cleanup = cmds.find(
+        (c) =>
+          c.name === "runFlow" && c.arg?.when?.notVisible === "Notebooks" && !c.arg.when.platform,
+      );
+      assert.ok(cleanup);
+      const inner = cleanup.arg.commands;
+      assert.deepEqual(inner.at(-1), { assertVisible: "Notebooks" });
+      assert.deepEqual(inner[0].runFlow.commands, [
+        { tapOn: { id: "password-input" } },
+        { eraseText: 100 },
+      ]);
+      // iOS's save-password sheet: background and back, never a restart.
+      const sheet = cmds.find((c) => c.name === "runFlow" && c.arg?.when?.platform === "iOS");
+      assert.deepEqual(sheet.arg.commands, [
+        { pressKey: "Home" },
+        { launchApp: { stopApp: false } },
+      ]);
+      assert.equal(sheet.arg.when.notVisible, "Notebooks");
+    });
+
+    it("the session's sign-in wrapper erases the password when the sign-in fails", () => {
+      const text = dr.signInWrapperYaml();
+      const docs = parseAllDocuments(text);
+      const body = docs[1].toJS();
+      assert.equal(body[0].runFlow.file, "sign-in-clean.yaml");
+      assert.equal(body[0].runFlow.optional, true);
+      assert.ok(body[0].runFlow.env.SIGN_IN_PASSWORD);
+      assert.equal(body[1].runFlow.when.notVisible, "Notebooks");
+      assert.deepEqual(body[1].runFlow.commands.at(-1), { assertVisible: "Notebooks" });
+    });
+
+    it("a PR head without sign-in-clean.yaml: sign-in.yaml isn't a runFlow target, sign-in-keep still is", async () => {
+      rmSync(
+        path.join(
+          deviceRootFor(h.knobs, "ios"),
+          "apps",
+          "mobile",
+          "e2e",
+          "helpers",
+          "sign-in-clean.yaml",
+        ),
+      );
+      const plain = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: ../helpers/sign-in.yaml");
+      const keep = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      fakeSession({
+        flows: {
+          "01-plain.yaml": `# device-lane: no-sign-in\n${plain}`,
+          "02-keep.yaml": `# device-lane: no-sign-in\n${keep}`,
+        },
+        requests: ["flows/01-plain.yaml", "flows/02-keep.yaml"],
+      });
+      const { runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /sign-in\.yaml.*isn't one of the files runFlow may use/);
+      assert.match(h.results[1].text, /PASS/);
+      const helpers = path.join(runDir, "scenario-ios", "helpers");
+      assert.ok(!existsSync(path.join(helpers, "sign-in.yaml")));
+      assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
+      assert.match(h.session.input, /"signIn": null/);
+    });
+
+    it("Android: a backup-restore that can't reinstall the app stops the runs; the final pass reinstalls first", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "4";
+      const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join(
+        "\n",
+      );
+      fakeSession({
+        flows: {
+          "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`,
+          "02-r.seq.yaml": seq,
+          "03-nb.yaml": GOOD_FLOW,
+        },
+        requests: ["flows/02-r.seq.yaml", "flows/03-nb.yaml"],
+      });
+      const session = h.onRun;
+      let installs = 0;
+      let installsBeforeEnd = 0;
+      h.onRun = async (cmd, args, opts) => {
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
+        }
+        if (path.basename(cmd) === "adb" && args[2] === "install") {
+          installs += 1;
+          // The lane's own install works; every reinstall in the session fails.
+          if (installs > 1 && !h.sessionEnded) {
+            installsBeforeEnd += 1;
+            return {
+              code: 1,
+              stdout: "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n",
+              timedOut: false,
+            };
+          }
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      assert.match(h.results[0].text, /request 1 \(flows\/02-r\.seq\.yaml\): ERROR/);
+      assert.match(h.results[0].text, /the app is no longer installed/);
+      // The next request isn't run: it would fail at the lane's reset.
+      assert.match(h.results[1].text, /REFUSED/);
+      assert.match(h.results[1].text, /no longer installed/);
+      assert.ok(!callsOf("maestro").some((c) => c.cwd?.includes(`${path.sep}req-2${path.sep}`)));
+      // The probe's install and its recovery, both failed.
+      assert.equal(installsBeforeEnd, 2);
+      // The final pass installed the app again before its first row, and ran.
+      const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+      assert.deepEqual(
+        rows.map((r) => [r.name, r.status]),
+        [
+          ["scenario: 02-r.seq.yaml", "PASS"],
+          ["scenario: 03-nb.yaml", "PASS"],
+        ],
+      );
+    });
+
+    it("Android: when the final pass can't reinstall the app either, its rows say so and run nothing", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join(
+        "\n",
+      );
+      fakeSession({
+        flows: {
+          "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`,
+          "02-r.seq.yaml": seq,
+          "03-nb.yaml": GOOD_FLOW,
+        },
+        requests: ["flows/02-r.seq.yaml"],
+      });
+      const session = h.onRun;
+      let installs = 0;
+      h.onRun = async (cmd, args, opts) => {
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
+        }
+        if (path.basename(cmd) === "adb" && args[2] === "install") {
+          installs += 1;
+          if (installs > 1) return { code: 1, stdout: "Failure\n", timedOut: false };
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+      assert.deepEqual(
+        rows.map((r) => r.status),
+        ["ERROR", "ERROR"],
+      );
+      for (const r of rows) assert.match(r.failure, /^not run: the app is no longer installed/);
+      // Probe install + recovery, then the final pass's two tries.
+      assert.equal(installs, 1 + 2 + 2);
+      assert.ok(!callsOf("maestro").some((c) => /final/.test(String(c.args[3]))));
     });
   });
 

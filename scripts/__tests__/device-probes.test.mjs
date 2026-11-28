@@ -12,19 +12,23 @@ import path from "node:path";
 
 import {
   APP_ID,
+  BACKUP_RESTORE_MIN_MS,
   LOCAL_TRANSPORT,
   NO_SUCH_FILE,
   PROBE_NAMES,
   PROBE_OUTPUT_MAX,
   androidLogTime,
+  bmgrProblem,
   evaluateExpect,
   filterProbeOutput,
   iosLogTime,
+  parsePid,
   pathProblem,
   probeCommands,
   resolveInContainer,
   runProbe,
   selectedTransport,
+  textProblem,
   validateProbe,
 } from "../lib/device-probes.mjs";
 
@@ -35,6 +39,18 @@ const IOS = {
   bins: { xcrun: "/usr/bin/xcrun", xattr: "/usr/bin/xattr", plutil: "/usr/bin/plutil" },
   udid: "11111111-2222-3333-4444-555555555555",
 };
+
+/** What bmgr prints when each of backup-restore's steps works. */
+function bmgrOk(args) {
+  if (args.includes("transport")) return ok(`Selected transport ${args.at(-1)}\n`);
+  if (args.includes("enable")) return ok("Backup Manager now enabled\n");
+  if (args.includes("backupnow")) {
+    return ok(
+      `Running incremental backup for 1 requested packages.\nPackage ${APP_ID} with result: Success\nBackup finished with result: Success\n`,
+    );
+  }
+  return ok("Success\n");
+}
 
 /** A fake exec that answers by a matcher and records every call. */
 function fakeExec(answer) {
@@ -126,6 +142,14 @@ describe("validateProbe", () => {
       /whole number/,
     );
     assert.match(bad({ probe: "files", path: "Documents", label: "x\ny" }), /label/);
+    // backup-restore has no count, so a count expectation could never hold.
+    for (const key of ["countAtLeast", "countAtMost"]) {
+      assert.match(
+        bad({ probe: "backup-restore", expect: { [key]: 0 } }, "android"),
+        /backup-restore has no count/,
+      );
+    }
+    assert.equal(bad({ probe: "backup-restore", expect: { contains: "x" } }, "android"), "");
     assert.equal(
       bad({
         probe: "files",
@@ -135,6 +159,32 @@ describe("validateProbe", () => {
       }),
       "",
     );
+  });
+});
+
+describe("textProblem: printable text only", () => {
+  it("refuses bidi overrides and isolates, zero-width and other format characters", () => {
+    for (const ch of [
+      "\u202e",
+      "\u2066",
+      "\u2069",
+      "\u200b",
+      "\u200f",
+      "\ufeff",
+      "\u2028",
+      "\u2029",
+      "\ue000",
+    ]) {
+      assert.match(textProblem(`present: ${ch}SSAP`, "label"), /printable/, JSON.stringify(ch));
+      assert.ok(
+        validateProbe({ probe: "log", text: "x", label: `a${ch}b` }, "ios").length,
+        JSON.stringify(ch),
+      );
+      assert.ok(
+        validateProbe({ probe: "log", text: "x", expect: { contains: `a${ch}b` } }, "ios").length,
+      );
+    }
+    assert.equal(textProblem("Läuft — ok é 日本", "label"), null);
   });
 });
 
@@ -179,8 +229,10 @@ describe("probeCommands: argv only, per probe and platform", () => {
     assert.equal(ios.args[ios.args.indexOf("--start") + 1], iosLogTime(startMs));
     assert.match(iosLogTime(startMs), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     assert.equal(ios.args.at(-1), 'process == "Drafto"');
-    const [android] = probeCommands({ probe: "log", text: "x" }, { ...ANDROID, startMs });
-    assert.deepEqual(android.args, [
+    // Android: the app's React Native tags only, plus its pid when it runs.
+    const tagsOnly = probeCommands({ probe: "log", text: "x" }, { ...ANDROID, startMs });
+    assert.equal(tagsOnly.length, 1);
+    assert.deepEqual(tagsOnly[0].args, [
       "-s",
       "emulator-5580",
       "logcat",
@@ -189,8 +241,29 @@ describe("probeCommands: argv only, per probe and platform", () => {
       "brief",
       "-T",
       androidLogTime(startMs),
+      "-s",
+      "ReactNativeJS:V",
+      "ReactNative:V",
+    ]);
+    const [, byPid] = probeCommands(
+      { probe: "log", text: "x" },
+      { ...ANDROID, startMs, pid: 4321 },
+    );
+    assert.deepEqual(byPid.args.slice(2), [
+      "logcat",
+      "-d",
+      "-v",
+      "brief",
+      "-T",
+      androidLogTime(startMs),
+      "--pid",
+      "4321",
     ]);
     assert.equal(androidLogTime(startMs), `${Math.floor(startMs / 1000)}.007`);
+    assert.equal(parsePid("4321\n"), 4321);
+    assert.equal(parsePid("4321 999\n"), 4321);
+    assert.equal(parsePid(""), null);
+    assert.equal(parsePid("pidof: not found"), null);
   });
 
   it("backup-restore: the local transport, a backup, a reinstall without a launch, the listings", () => {
@@ -216,6 +289,48 @@ describe("probeCommands: argv only, per probe and platform", () => {
       "com.google.android.gms/.backup.BackupTransportService",
     );
     assert.equal(selectedTransport("nothing selected\n"), null);
+  });
+
+  it("bmgr's output, not its exit status, says whether a step worked", () => {
+    const sel = `Selected transport ${LOCAL_TRANSPORT} (formerly com.google.android.gms/.backup.BackupTransportService)`;
+    assert.equal(bmgrProblem("bmgr transport", sel), null);
+    assert.match(
+      bmgrProblem(
+        "bmgr transport",
+        `Unknown transport '${LOCAL_TRANSPORT}' specified; no changes made.`,
+      ),
+      /didn't select the local transport \(Unknown transport/,
+    );
+    assert.match(bmgrProblem("bmgr transport", ""), /no output/);
+    assert.equal(bmgrProblem("bmgr enable", "Backup Manager now enabled"), null);
+    assert.match(bmgrProblem("bmgr enable", "Backup Manager now disabled"), /didn't enable/);
+    const good = [
+      "Running incremental backup for 1 requested packages.",
+      `Package ${APP_ID} with result: Success`,
+      "Backup finished with result: Success",
+    ].join("\n");
+    assert.equal(bmgrProblem("bmgr backupnow", good), null);
+    assert.match(
+      bmgrProblem(
+        "bmgr backupnow",
+        `Package ${APP_ID} with result: Backup is not allowed\nBackup finished with result: Success`,
+      ),
+      /didn't report a successful backup \(Package eu\.drafto\.mobile with result: Backup is not allowed\)/,
+    );
+    assert.match(
+      bmgrProblem(
+        "bmgr backupnow",
+        `Package ${APP_ID} with result: Success\nBackup finished with result: Transport error`,
+      ),
+      /Transport error/,
+    );
+    // Another package's success isn't this app's.
+    assert.ok(
+      bmgrProblem(
+        "bmgr backupnow",
+        "Package eu.drafto.mobileX with result: Success\nBackup finished with result: Success",
+      ),
+    );
   });
 });
 
@@ -295,9 +410,29 @@ describe("runProbe on iOS, against a real container dir", () => {
     assert.doesNotMatch(r.output, /secret\.txt/);
     assert.equal(r.count, 3);
     assert.deepEqual(calls[0].args, ["simctl", "get_app_container", IOS.udid, APP_ID, "data"]);
-    // The container is resolved once per sequence.
-    await runProbe({ probe: "files", path: "Documents" }, c, { exec });
-    assert.equal(calls.filter((x) => x.args[1] === "get_app_container").length, 1);
+  });
+
+  it("resolves the container for every probe: a clearState reinstall gives the app a new one", async () => {
+    // Maestro's iOS clearState reinstalls the app: the next probe must read
+    // the new container, never the old (deleted) one.
+    const second = path.join(tmp, "Data", "Application", "DEF");
+    mkdirSync(path.join(second, "Documents", "attachment-cache"), { recursive: true });
+    writeFileSync(path.join(second, "Documents", "attachment-cache", "new.jpg"), "1");
+    let current = container;
+    const { exec, calls } = fakeExec((cmd, args) =>
+      args[1] === "get_app_container" ? ok(`${current}\n`) : null,
+    );
+    const c = ctx();
+    const step = { probe: "files", path: "Documents/attachment-cache" };
+    const first = await runProbe(step, c, { exec });
+    assert.match(first.output, /img\.jpg/);
+    rmSync(container, { recursive: true, force: true });
+    current = second;
+    const after = await runProbe(step, c, { exec });
+    assert.equal(after.status, "PASS");
+    assert.match(after.output, /new\.jpg/);
+    assert.doesNotMatch(after.output, /No such file/);
+    assert.equal(calls.filter((x) => x.args[1] === "get_app_container").length, 2);
   });
 
   it("a missing path says No such file or directory, which expect can see", async () => {
@@ -379,13 +514,42 @@ describe("runProbe on iOS, against a real container dir", () => {
       ctx(),
       { exec },
     );
-    assert.equal(r.status, "FAIL");
-    assert.equal(r.count, 1);
-    assert.match(r.output, /^1 matching line\n/);
-    // Only matching lines leave the probe: the token on another line never does.
-    assert.doesNotMatch(r.output, /ghp_|withheld/);
+    // A secret anywhere in the app's log withholds the whole result, with no
+    // count and no verdict: whether it is withheld never depends on `text`.
+    assert.equal(r.status, "ERROR");
+    assert.equal(r.count, null);
+    assert.match(r.output, /^\[withheld: matched github-token\]$/);
+    assert.match(r.detail, /no verdict/);
+    const other = await runProbe({ probe: "log", text: "no such line" }, ctx(), { exec });
+    assert.equal(other.status, "ERROR");
+    assert.equal(other.count, null);
     const show = calls.find((c) => c.args.includes("show"));
     assert.equal(show.args.at(-1), 'process == "Drafto"');
+  });
+
+  it("log shows a few matching lines and counts them all", async () => {
+    const log = [
+      "Timestamp Ty Process[PID:TID]",
+      ...Array.from(
+        { length: 7 },
+        (_, i) =>
+          `2026-11-28 10:00:0${i} Df Drafto[1:2] Failed to exclude a folder from backups: ${i}`,
+      ),
+      "2026-11-28 10:00:09 Df Drafto[1:2] something else",
+    ].join("\n");
+    const { exec } = fakeExec((cmd, args) =>
+      args.includes("show") ? ok(log) : cmd.endsWith("plutil") ? ok("Drafto\n") : null,
+    );
+    const r = await runProbe(
+      { probe: "log", text: "Failed to exclude a folder from backups", expect: { countAtMost: 0 } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "FAIL");
+    assert.equal(r.count, 7);
+    assert.match(r.output, /^7 matching lines\n/);
+    assert.equal(r.output.split("\n").length, 6);
+    assert.doesNotMatch(r.output, /something else/);
   });
 });
 
@@ -447,18 +611,98 @@ describe("runProbe on Android", () => {
     ]);
   });
 
-  it("log counts matches in logcat since the sequence started", async () => {
-    const { exec, calls } = fakeExec(() =>
-      ok("W/ReactNativeJS( 123): Failed to exclude a folder from backups: e\nI/x( 1): y\n"),
+  it("log reads only the app's own lines: its React Native tags and its pid", async () => {
+    const T = "Failed to exclude a folder from backups";
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("pidof")) return ok("4321\n");
+      if (args.includes("--pid")) {
+        return ok(`W/ReactNativeJS( 4321): ${T}: now\nE/DraftoNative( 4321): ${T}: native\n`);
+      }
+      // The tag-filtered log: an earlier process of the app, and the running
+      // one again (its lines come by pid, not twice).
+      if (args.includes("-s") && args.includes("ReactNativeJS:V")) {
+        return ok(
+          `W/ReactNativeJS( 1200): ${T}: before the restart\nW/ReactNativeJS( 4321): ${T}: now\n`,
+        );
+      }
+      return ok(`I/system_server( 99): ${T}\n`);
+    });
+    const r = await runProbe({ probe: "log", text: T, expect: { countAtMost: 0 } }, ctx(), {
+      exec,
+    });
+    assert.equal(r.status, "FAIL");
+    assert.equal(r.count, 3);
+    assert.doesNotMatch(r.output, /system_server/);
+    // Never the whole device log: every logcat names the app's tags or pid.
+    const logcats = calls.filter((c) => c.args.includes("logcat"));
+    assert.equal(logcats.length, 2);
+    for (const c of logcats) {
+      assert.ok(c.args.includes("-T"));
+      assert.ok(c.args.includes("--pid") || c.args.includes("ReactNativeJS:V"));
+    }
+  });
+
+  it("log with the app not running reads only its React Native tags", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("pidof")) return { code: 1, stdout: "", timedOut: false };
+      return ok("W/ReactNativeJS( 1200): hello\n");
+    });
+    const r = await runProbe({ probe: "log", text: "hello", expect: { countAtLeast: 1 } }, ctx(), {
+      exec,
+    });
+    assert.equal(r.status, "PASS");
+    assert.ok(!calls.some((c) => c.args.includes("--pid")));
+  });
+
+  it("a withheld output gives no count and no verdict, whatever `text` is", async () => {
+    const token = `ghp_${"b".repeat(30)}`;
+    const { exec } = fakeExec((cmd, args) =>
+      args.includes("pidof") ? ok("") : ok(`W/ReactNativeJS( 1): Authorization ${token}\n`),
     );
+    for (const text of ["ghp_b", "zzz-not-there"]) {
+      const r = await runProbe({ probe: "log", text, expect: { countAtLeast: 1 } }, ctx(), {
+        exec,
+      });
+      assert.equal(r.status, "ERROR", text);
+      assert.equal(r.count, null);
+      assert.doesNotMatch(r.detail, /count/);
+      assert.match(r.output, /^\[withheld:/);
+    }
+  });
+
+  it("absent and contains read the whole output, not the capped one", async () => {
+    // find's output isn't sorted: the entry the check is about can come after
+    // the 4 KB the session is shown.
+    const filler = Array.from({ length: 300 }, (_, i) => `files/a-long-entry-name-${i}.json`);
+    const { exec } = fakeExec(() => ok(["files", ...filler, "files/attachment-cache"].join("\n")));
     const r = await runProbe(
-      { probe: "log", text: "Failed to exclude a folder from backups", expect: { countAtMost: 0 } },
+      { probe: "files", path: "files", expect: { absent: "attachment-cache" } },
       ctx(),
       { exec },
     );
+    assert.equal(r.output.length, PROBE_OUTPUT_MAX);
+    assert.doesNotMatch(r.output, /attachment-cache/);
     assert.equal(r.status, "FAIL");
-    assert.equal(r.count, 1);
-    assert.ok(calls[0].args.includes("-T"));
+    assert.match(r.detail, /"attachment-cache" present/);
+    const c = await runProbe(
+      { probe: "files", path: "files", expect: { contains: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(c.status, "PASS");
+  });
+
+  it("an output the secret scan matches never passes an absent check", async () => {
+    const { exec } = fakeExec(() =>
+      ok(`files\nfiles/attachment-cache\nfiles/ghp_${"c".repeat(30)}\n`),
+    );
+    const r = await runProbe(
+      { probe: "files", path: "files", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.equal(r.count, null);
   });
 
   it("backup-restore runs its steps in order and puts the transport back", async () => {
@@ -466,7 +710,7 @@ describe("runProbe on Android", () => {
       if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
       if (args.includes("shared_prefs")) return ok("RCTAsyncLocalStorage.xml\n");
       if (args.includes("ls")) return ok("SQLite\n");
-      return ok("Success\n");
+      return bmgrOk(args);
     });
     const r = await runProbe(
       { probe: "backup-restore", expect: { absent: "attachment-cache" } },
@@ -495,7 +739,7 @@ describe("runProbe on Android", () => {
       if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
       if (args.includes("backupnow"))
         return { code: 1, stdout: "Backup failed\n", timedOut: false };
-      return ok("Success\n");
+      return bmgrOk(args);
     });
     const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
     assert.equal(r.status, "ERROR");
@@ -506,15 +750,124 @@ describe("runProbe on Android", () => {
     assert.match(r.output, /not run: uninstall, install -r, ls shared_prefs, ls files/);
   });
 
-  it("backup-restore restores the transport when a step throws", async () => {
+  it("backup-restore restores the transport when a step throws, and reinstalls the app", async () => {
     const { exec, calls } = fakeExec((cmd, args) => {
       if (args.includes("list")) return ok("  * com.example/.T\n");
       if (args[2] === "uninstall") throw new Error("adb died");
-      return ok();
+      return bmgrOk(args);
     });
     const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
     assert.equal(r.status, "ERROR");
-    assert.equal(calls.at(-1).args.slice(2).join(" "), "shell bmgr transport com.example/.T");
+    const seq = calls.map((c) => c.args.slice(2).join(" "));
+    assert.deepEqual(seq.slice(-2), [
+      "install -r /b/app-release.apk",
+      "shell bmgr transport com.example/.T",
+    ]);
+    assert.equal(r.appMissing, undefined);
+    assert.match(r.detail, /adb died/);
+  });
+
+  it("a step that throws and a reinstall that fails still report the app missing", async () => {
+    const { exec } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args[2] === "install") throw new Error("adb gone");
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "ERROR");
+    assert.equal(r.appMissing, true);
+  });
+
+  it("bmgr reporting a failed backup with exit 0 stops the round trip before the uninstall", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args.includes("backupnow")) {
+        return ok(
+          `Package ${APP_ID} with result: Transport error\nBackup finished with result: Transport error\n`,
+        );
+      }
+      return bmgrOk(args);
+    });
+    const r = await runProbe(
+      { probe: "backup-restore", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(
+      r.detail,
+      /didn't report a successful backup \(Package eu\.drafto\.mobile with result: Transport error\)/,
+    );
+    assert.ok(!calls.some((c) => c.args[2] === "uninstall"));
+  });
+
+  it("an unknown transport (exit 0) is a failure, not a backup", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args.includes("transport") && args.includes(LOCAL_TRANSPORT)) {
+        return ok(`Unknown transport '${LOCAL_TRANSPORT}' specified; no changes made.\n`);
+      }
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /didn't select the local transport/);
+    assert.ok(!calls.some((c) => c.args.includes("backupnow")));
+  });
+
+  it("a failed reinstall is tried again, to its own timeout, and the app is back", async () => {
+    let installs = 0;
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args[2] === "install") {
+        installs += 1;
+        return installs === 1
+          ? { code: 1, stdout: "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n", timedOut: false }
+          : ok("Success\n");
+      }
+      return bmgrOk(args);
+    });
+    // Close to the session's cap: the reinstall still gets its full timeout.
+    let now = 0;
+    const deadlineMs = BACKUP_RESTORE_MIN_MS + 1000;
+    const r = await runProbe({ probe: "backup-restore" }, ctx({ deadlineMs, nowMs: () => now }), {
+      exec: async (cmd, args, opts) => {
+        now += 60_000;
+        return exec(cmd, args, opts);
+      },
+    });
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /install -r exited 1/);
+    assert.equal(r.appMissing, undefined);
+    assert.match(r.output, /^install -r \(recovery\): exited 0$/m);
+    const inst = calls.filter((c) => c.args[2] === "install");
+    assert.equal(inst.length, 2);
+    for (const c of inst) assert.equal(c.timeoutMs, 5 * 60_000);
+    assert.equal(calls.find((c) => c.args[2] === "uninstall").timeoutMs, 2 * 60_000);
+  });
+
+  it("a reinstall that times out twice reports the app missing", async () => {
+    const { exec } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args[2] === "install") return { code: null, stdout: "", timedOut: true };
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "ERROR");
+    assert.equal(r.appMissing, true);
+    assert.match(r.detail, /the app is no longer installed/);
+  });
+
+  it("isn't started with too little of the session left", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => bmgrOk(args));
+    const r = await runProbe(
+      { probe: "backup-restore" },
+      ctx({ deadlineMs: BACKUP_RESTORE_MIN_MS - 1, nowMs: () => 0 }),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^unavailable: less than 12 minutes/);
+    assert.equal(calls.length, 0);
   });
 
   it("a probe for the other platform never runs a command", async () => {

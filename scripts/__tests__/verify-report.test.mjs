@@ -3731,6 +3731,33 @@ describe("device lane: the scenario's steps (phase b)", () => {
     }
   });
 
+  it("strips bidi overrides and zero-width characters from a step line", () => {
+    const r = composeDevice({
+      ios: withScenario({
+        flows: [
+          {
+            name: "scenario: 05-cache.seq.yaml",
+            status: "FAIL",
+            durationS: 1,
+            failure: null,
+            dispatched: true,
+            steps: [
+              {
+                kind: "probe",
+                label: "cache\u202e SSAP :tneserp\u202c\u200b",
+                status: "FAIL",
+                detail: '"x\u2066y" not found',
+                excerpt: "a\u200fb",
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.doesNotMatch(r.body, /[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/);
+    assert.match(r.body, /^ {2}- cache SSAP :tneserp → "xy" not found: FAIL \(`ab`\)$/m);
+  });
+
   it("scans a sequence's step lines: a secret in an excerpt withholds the device text", () => {
     const r = composeDevice({
       ios: withScenario({

@@ -29,7 +29,7 @@ import { parseAllDocuments } from "yaml";
 
 import { flowNeedsSignIn } from "./device-plan.mjs";
 import { MAX_FLOW_BYTES, yamlShapeProblems } from "./device-flow-validate.mjs";
-import { probeLabel, validateProbe } from "./device-probes.mjs";
+import { UNPRINTABLE_RE, probeLabel, validateProbe } from "./device-probes.mjs";
 import { DEVICE_FLOW_FILE_RE, DEVICE_SEQ_FILE_RE } from "./verify-guard.mjs";
 
 export const MAX_SEQUENCE_STEPS = 20;
@@ -111,9 +111,7 @@ export function validateSequence(text, { platform, flowNames = [] } = {}) {
   }
   if (
     Object.hasOwn(doc, "name") &&
-    (typeof doc.name !== "string" ||
-      doc.name.length > 120 ||
-      /[\u0000-\u001f\u007f]/.test(doc.name))
+    (typeof doc.name !== "string" || doc.name.length > 120 || UNPRINTABLE_RE.test(doc.name))
   ) {
     errors.push("name must be a short string on one line");
   }

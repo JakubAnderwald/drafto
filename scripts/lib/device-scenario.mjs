@@ -52,14 +52,14 @@
 // on the same terms as the screenshots: captured by the supervisor, after the
 // session ended. helpers/sign-in-keep.yaml is the sign-in a sequence's flow
 // can use after signing out: it signs in only when the app shows Log In, and
-// clears nothing.
+// clears and restarts nothing (signInKeepStepsYaml). A backup-restore probe
+// that leaves the app uninstalled stops the session's runs, and the final
+// pass installs the app again before it runs anything (or reports why not).
 
 import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { parseAllDocuments } from "yaml";
 
 import {
   APP_ID,
@@ -85,7 +85,7 @@ import {
 } from "./device-lane.mjs";
 import { E2E_DIR, flowNeedsSignIn, MOBILE_HEADING, scenarioSectionsFor } from "./device-plan.mjs";
 import { MAX_FLOW_BYTES, normaliseRef, validateFlow } from "./device-flow-validate.mjs";
-import { filterLaneText, runProbe } from "./device-probes.mjs";
+import { filterLaneText, reinstall, runProbe } from "./device-probes.mjs";
 import { stepLabel, validateSequence } from "./device-sequence.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -145,12 +145,11 @@ export const SIGN_IN_HELPER = "helpers/sign-in-clean.yaml";
 // account to sign in with.
 export const SIGN_IN_WRAPPER = "helpers/sign-in.yaml";
 // The keep-state sign-in (signInKeepYaml): signs in only when the app is on
-// Log In, without the clean start. It runs sign-in-keep-steps.yaml, the vetted
-// helper less its clean start (signInKeepStepsYaml), which, like the helper,
-// isn't a runFlow target of its own.
+// Log In, without the clean start. It runs sign-in-keep-steps.yaml
+// (signInKeepStepsYaml), which, like the vetted helper, isn't a runFlow target
+// of its own. Both are written by the supervisor, whatever the PR head holds.
 export const SIGN_IN_KEEP = "helpers/sign-in-keep.yaml";
 export const SIGN_IN_KEEP_STEPS = "helpers/sign-in-keep-steps.yaml";
-const RUN_FLOW_HELPERS = Object.freeze([`../${SIGN_IN_WRAPPER}`, `../${SIGN_IN_KEEP}`]);
 // At most this many steps of a sequence's answer carry their full output.
 const STEP_LINES_MAX = 40;
 
@@ -186,80 +185,139 @@ export async function writeScenarioFile({ commentsText, sha, out, fs = nodeFs })
 
 // ── the session's directory ─────────────────────────────────────────────────
 
-/** The supervisor's wrapper around the vetted sign-in helper (helpers/sign-in.yaml). */
-export function signInWrapperYaml() {
-  // The prelude, pointed at the helper beside it: runFlow paths are relative
-  // to the file that names them.
-  return signInPreludeYaml().replace(
-    `file: ${SIGN_IN_HELPER}`,
-    `file: ${path.basename(SIGN_IN_HELPER)}`,
-  );
-}
-
-// The clean start at the top of sign-in-clean.yaml: its top-level commands
-// with no argument. The ones nested in its retry (iOS's restart that clears
-// the save-password sheet) are indented and stay.
-const CLEAN_START_LINE = /^- (?:clearKeychain|stopApp|clearState|launchApp)\s*$/;
-const CLEARING_KEYS = new Set(["clearKeychain", "clearState"]);
-
-// Whether parsed Maestro commands clear anything (a clearKeychain or
-// clearState command, or launchApp's option of the same name) or name a file.
-function clearsOrNamesFile(v) {
-  if (typeof v === "string") return CLEARING_KEYS.has(v);
-  if (Array.isArray(v)) return v.some(clearsOrNamesFile);
-  if (v !== null && typeof v === "object") {
-    return Object.entries(v).some(
-      ([k, x]) => CLEARING_KEYS.has(k) || k === "file" || clearsOrNamesFile(x),
-    );
-  }
-  return false;
-}
+// The login screen's test IDs (apps/mobile/app/(auth)/login.tsx and
+// PasswordInput's `${testID}-toggle`) and the toggle's label while the
+// password is shown (PASSWORD_VISIBILITY_LABELS.hide in @drafto/shared).
+const LOGIN_IDS = Object.freeze({
+  email: "email-input",
+  password: "password-input",
+  toggle: "password-input-toggle",
+  button: "login-button",
+});
+const PASSWORD_SHOWN_LABEL = "Hide password";
+// The login screen's heading: tapping it closes the keyboard (as
+// sign-in-clean.yaml does between the fields).
+const LOGIN_HEADING = "Sign in to your Drafto account";
+const ERASE_ALL = 100;
 
 /**
- * helpers/sign-in-keep-steps.yaml: the vetted sign-in-clean.yaml (the PR
- * head's) without its clean start, or null when what is left still clears
- * the app, names a file, or doesn't read SIGN_IN_EMAIL and SIGN_IN_PASSWORD
- * (its structure changed: no keep-state helper is written then).
+ * A sign-in that didn't reach Notebooks leaves the password in its field, and
+ * the field's show/hide toggle would put it on screen for a later screenshot
+ * (a flow can tap the toggle after an `optional` sign-in). So the password is
+ * erased, then the step fails. Maestro YAML, <pad> spaces in.
  */
-export function signInKeepStepsYaml(cleanText) {
-  const lines = String(cleanText ?? "").split("\n");
-  const kept = lines.filter((l) => !CLEAN_START_LINE.test(l));
-  if (kept.length === lines.length) return null;
-  // The helper's own header comment describes the clean start that is gone:
-  // it gives way to one saying what this file is.
-  const sep = kept.findIndex((l) => l.trim() === "---");
-  const firstCommand = kept.findIndex((l, i) => i > sep && /^- /.test(l));
-  if (sep === -1 || firstCommand === -1) return null;
-  const text = [
-    ...kept.slice(0, sep + 1),
-    "# Written by the factory's device lane (device-scenario.mjs): the PR head's",
-    "# helpers/sign-in-clean.yaml without its clean start. Run only through",
-    "# sign-in-keep.yaml, which enters it when the app shows Log In.",
-    ...kept.slice(firstCommand),
-  ].join("\n");
-  let docs;
-  try {
-    docs = parseAllDocuments(text, { uniqueKeys: true, merge: false });
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(docs) || docs.length !== 2 || docs.some((d) => d.errors.length)) return null;
-  let body;
-  try {
-    body = docs[1].toJS({ maxAliasCount: 0 });
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(body) || body.length === 0 || clearsOrNamesFile(body)) return null;
-  if (body.some((c) => c === "stopApp" || c === "launchApp")) return null;
-  if (!text.includes("${SIGN_IN_EMAIL}") || !text.includes("${SIGN_IN_PASSWORD}")) return null;
-  return text;
+function passwordCleanupYaml(pad) {
+  return [
+    "- runFlow:",
+    "    when:",
+    '      notVisible: "Notebooks"',
+    "    commands:",
+    "      - runFlow:",
+    "          when:",
+    "            visible:",
+    `              id: "${LOGIN_IDS.password}"`,
+    "          commands:",
+    "            - tapOn:",
+    `                id: "${LOGIN_IDS.password}"`,
+    `            - eraseText: ${ERASE_ALL}`,
+    '      - assertVisible: "Notebooks"',
+  ].map((l) => `${pad}${l}`);
 }
 
 /**
- * helpers/sign-in-keep.yaml: the app brought up without a restart, then the
- * stripped helper only when it shows Log In, with signInWrapperYaml's
- * account bindings. App data and the session's place in the app survive.
+ * The supervisor's wrapper around the vetted sign-in helper
+ * (helpers/sign-in.yaml): the lane's prelude, pointed at the helper beside it
+ * (runFlow paths are relative to the file that names them), then, when the
+ * sign-in didn't reach Notebooks, the password erased before the wrapper
+ * fails (passwordCleanupYaml).
+ */
+export function signInWrapperYaml() {
+  const lines = signInPreludeYaml()
+    .replace(`file: ${SIGN_IN_HELPER}`, `file: ${path.basename(SIGN_IN_HELPER)}`)
+    .split("\n");
+  const file = lines.findIndex((l) => l.trim() === `file: ${path.basename(SIGN_IN_HELPER)}`);
+  // The helper's failure is the cleanup's to report: it fails the wrapper.
+  lines.splice(file + 1, 0, "    optional: true");
+  while (lines.at(-1) === "") lines.pop();
+  return [...lines, ...passwordCleanupYaml(""), ""].join("\n");
+}
+
+/**
+ * helpers/sign-in-keep-steps.yaml: the lane's account signed in on the Log
+ * In screen the app shows now, without clearing or restarting anything.
+ * Written by the supervisor, not stripped from the PR head's
+ * sign-in-clean.yaml: that helper's retry restarts the app on iOS (stopApp,
+ * launchApp) to clear the save-password sheet, and a fresh start of the
+ * app's JavaScript would hide what issue #867's "in the same app run" checks.
+ * Here:
+ *   - the form may hold what a flow typed before: both fields are erased
+ *     first, and the password is hidden before it is typed;
+ *   - iOS's save-password sheet (drawn out of process, it hides the app from
+ *     Maestro) is cleared by sending the app to the background and bringing
+ *     it back (`launchApp: stopApp: false`), only when Notebooks isn't
+ *     visible: the process keeps running;
+ *   - a sign-in that doesn't reach Notebooks erases the password again and
+ *     fails (passwordCleanupYaml); the retry signs in again.
+ */
+export function signInKeepStepsYaml() {
+  const id = (k) => [`id: "${LOGIN_IDS[k]}"`];
+  return [
+    `appId: ${APP_ID}`,
+    "---",
+    "# Written by the factory's device lane (device-scenario.mjs): signs in as",
+    "# SIGN_IN_EMAIL / SIGN_IN_PASSWORD on the app's Log In screen, keeping the",
+    "# app's state and its process. Run only through sign-in-keep.yaml.",
+    "- retry:",
+    "    maxRetries: 2",
+    "    commands:",
+    "      - runFlow:",
+    "          when:",
+    '            visible: "Log In"',
+    "          commands:",
+    "            - runFlow:",
+    "                when:",
+    `                  visible: "${PASSWORD_SHOWN_LABEL}"`,
+    "                commands:",
+    "                  - tapOn:",
+    ...id("toggle").map((l) => `                      ${l}`),
+    "            - tapOn:",
+    ...id("email").map((l) => `                ${l}`),
+    `            - eraseText: ${ERASE_ALL}`,
+    "            - inputText: ${SIGN_IN_EMAIL}",
+    `            - tapOn: "${LOGIN_HEADING}"`,
+    "            - tapOn:",
+    ...id("password").map((l) => `                ${l}`),
+    `            - eraseText: ${ERASE_ALL}`,
+    "            - inputText: ${SIGN_IN_PASSWORD}",
+    `            - tapOn: "${LOGIN_HEADING}"`,
+    "            - tapOn:",
+    ...id("button").map((l) => `                ${l}`),
+    "      - extendedWaitUntil:",
+    '          visible: "Notebooks"',
+    "          timeout: 8000",
+    "          optional: true",
+    "      - runFlow:",
+    "          when:",
+    "            platform: iOS",
+    '            notVisible: "Notebooks"',
+    "          commands:",
+    "            - pressKey: Home",
+    "            - launchApp:",
+    "                stopApp: false",
+    "      - extendedWaitUntil:",
+    '          visible: "Notebooks"',
+    "          timeout: 30000",
+    "          optional: true",
+    ...passwordCleanupYaml("      "),
+    "",
+  ].join("\n");
+}
+
+/**
+ * helpers/sign-in-keep.yaml: the app brought up without a restart, then
+ * signInKeepStepsYaml only when it shows Log In, with signInWrapperYaml's
+ * account bindings. App data, the app's process and the session's place in
+ * the app survive.
  */
 export function signInKeepYaml() {
   const prelude = signInPreludeYaml().split("\n");
@@ -269,7 +327,7 @@ export function signInKeepYaml() {
     "---",
     "# Written by the factory's device lane (device-scenario.mjs): signs in as the",
     "# lane's account only when the app shows Log In, and keeps the app's state:",
-    "# no clearState, no clearKeychain, and a running app isn't stopped first.",
+    "# no clearState, no clearKeychain, and a running app isn't stopped.",
     "- launchApp:",
     "    stopApp: false",
     "- extendedWaitUntil:",
@@ -336,25 +394,30 @@ function copyIfFile(fs, from, to, maxBytes = MAX_FLOW_BYTES * 4) {
 }
 
 /**
- * The helpers a flow may runFlow, from the build root (the PR head), into
- * <dir>/helpers. Returns whether the keep-state sign-in was written.
+ * The helpers a flow may runFlow into <dir>/helpers: the vetted sign-in
+ * helper from the build root (the PR head) with the supervisor's wrapper
+ * around it, and the supervisor's keep-state sign-in. Returns the runFlow
+ * references (`../helpers/…`) of the ones written, which are the only
+ * helpers the validator lets a flow name: a PR head without
+ * sign-in-clean.yaml gets no sign-in.yaml.
  */
 function writeHelpers(fs, root, dir) {
   const helpers = path.join(dir, "helpers");
   fs.mkdirSync(helpers, { recursive: true, mode: 0o700 });
+  const written = [];
   const copied = copyIfFile(
     fs,
     path.join(root, E2E_DIR, SIGN_IN_HELPER),
     path.join(dir, SIGN_IN_HELPER),
   );
-  fs.writeFileSync(path.join(dir, SIGN_IN_WRAPPER), signInWrapperYaml(), { mode: 0o600 });
-  const steps = copied
-    ? signInKeepStepsYaml(readText(fs, path.join(dir, SIGN_IN_HELPER), MAX_FLOW_BYTES * 4))
-    : null;
-  if (!steps) return false;
-  fs.writeFileSync(path.join(dir, SIGN_IN_KEEP_STEPS), steps, { mode: 0o600 });
+  if (copied) {
+    fs.writeFileSync(path.join(dir, SIGN_IN_WRAPPER), signInWrapperYaml(), { mode: 0o600 });
+    written.push(`../${SIGN_IN_WRAPPER}`);
+  }
+  fs.writeFileSync(path.join(dir, SIGN_IN_KEEP_STEPS), signInKeepStepsYaml(), { mode: 0o600 });
   fs.writeFileSync(path.join(dir, SIGN_IN_KEEP), signInKeepYaml(), { mode: 0o600 });
-  return true;
+  written.push(`../${SIGN_IN_KEEP}`);
+  return written;
 }
 
 /** <runDir>/scenario-<platform>/ and the session's files outside it. */
@@ -396,21 +459,21 @@ export function prepareScenarioDir(ctx, platform, root) {
   const examples = EXAMPLE_FLOWS.filter((name) =>
     copyIfFile(fs, path.join(root, E2E_DIR, name), path.join(dirs.examples, name)),
   );
-  const keepSignIn = writeHelpers(fs, root, cwd);
+  const helperRefs = writeHelpers(fs, root, cwd);
   const timeoutSec = meta.knobs.flowTimeoutMin * 60 * 3;
   fs.writeFileSync(
     path.join(dirs.bin, DEVICE_RUN_BIN),
     deviceRunScript({ nodePath: meta.bins.node, dir: cwd, timeoutSec }),
     { mode: 0o700 },
   );
-  return { ...dirs, exampleNames: examples, keepSignIn };
+  return { ...dirs, exampleNames: examples, helperRefs };
 }
 
 // ── validation of a flow and what it runFlows ───────────────────────────────
 
-/** flows/ names a flow in flows/<from> may runFlow, relative to flows/. */
-function runFlowAllowFor(names, self) {
-  return [...names.filter((n) => n !== self), ...RUN_FLOW_HELPERS];
+/** flows/ names a flow in flows/<from> may runFlow, relative to flows/: the run's other flows and the helpers written. */
+function runFlowAllowFor(names, self, helperRefs) {
+  return [...names.filter((n) => n !== self), ...helperRefs];
 }
 
 function listFlowNames(fs, flowsDir, re = DEVICE_FLOW_FILE_RE) {
@@ -447,7 +510,7 @@ export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
   const snap = path.join(dirs.snapshots, tag);
   rmQuiet(fs, snap);
   fs.mkdirSync(path.join(snap, "flows"), { recursive: true, mode: 0o700 });
-  writeHelpers(fs, root, snap);
+  const helperRefs = writeHelpers(fs, root, snap);
   const names = listFlowNames(fs, dirs.flows);
   const errors = [];
   const texts = {};
@@ -477,7 +540,10 @@ export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
       );
       return;
     }
-    const v = validateFlow(text, { platform, runFlowAllow: runFlowAllowFor(names, n) });
+    const v = validateFlow(text, {
+      platform,
+      runFlowAllow: runFlowAllowFor(names, n, helperRefs),
+    });
     for (const e of v.errors) errors.push(`flows/${n}: ${e}`);
     for (const ref of v.runFlows) {
       const local = normaliseRef(ref);
@@ -731,6 +797,43 @@ async function runSnapshot(
 // The step statuses a sequence's result and row may carry.
 export const NOT_RUN = "NOT RUN";
 
+export const APP_MISSING =
+  "the app is no longer installed (a backup-restore probe couldn't reinstall it)";
+
+function markAppMissing(ctx, platform) {
+  ctx.appMissing = { ...(ctx.appMissing ?? {}), [platform]: true };
+  ctx.log(`scenario: ${platform}: ${APP_MISSING}`);
+}
+
+function appMissing(ctx, platform) {
+  return Boolean(ctx.appMissing?.[platform]);
+}
+
+/**
+ * The lane's APK installed again on Android after a backup-restore left the
+ * device without the app (device-probes.mjs reinstall, to its own timeout).
+ * true when the app is back. iOS never loses its app this way.
+ */
+async function reinstallAfterProbe(ctx, platform, { deviceId, root }) {
+  if (platform !== "android") return false;
+  const lines = [];
+  const ok = await reinstall(
+    { bins: { adb: ctx.bins?.adb }, serial: deviceId, apk: androidApkPath(root) },
+    (cmd, args, { timeoutMs }) =>
+      ctx.deps.run(cmd, args, {
+        cwd: ctx.cwd,
+        env: ctx.devEnv,
+        timeoutMs,
+        capture: true,
+        stderrFile: ctx.stepLog ?? null,
+      }),
+    lines,
+  );
+  ctx.log(`scenario: ${platform}: ${lines.join("; ")}`);
+  if (ok) ctx.appMissing = { ...(ctx.appMissing ?? {}), [platform]: false };
+  return ok;
+}
+
 function worstOf(statuses) {
   if (statuses.includes("FAIL")) return "FAIL";
   if (statuses.includes("ERROR")) return "ERROR";
@@ -740,7 +843,7 @@ function worstOf(statuses) {
 /**
  * The probes' context for one sequence: the device, the lane's built app,
  * the sequence's start (for `log`), and a cache that resolves the iOS
- * container and process name once.
+ * process name once (the data container is resolved for each probe).
  */
 function probeContext(ctx, { platform, deviceId, account, root, startMs, deadlineMs }) {
   const { deps } = ctx;
@@ -871,6 +974,9 @@ export async function runSequence(
       row.output = r.output;
       row.excerpt = r.excerpt;
       if (r.count != null) row.count = r.count;
+      // backup-restore couldn't put the app back: nothing more runs on the
+      // device until it is installed again (serveRequests, finalPass).
+      if (r.appMissing) markAppMissing(ctx, platform);
       ctx.log(`scenario: ${platform} ${label} step ${n}: ${r.status} (${r.detail})`);
     }
     if (row.status !== "PASS") {
@@ -1000,6 +1106,14 @@ export async function serveRequests(ctx, platform, loop, { dirs, deviceId, accou
       result = {
         status: "REJECTED",
         errors: ["name a flow as flows/NN-<slug>.yaml, or a sequence as flows/NN-<slug>.seq.yaml"],
+      };
+    } else if (appMissing(ctx, platform)) {
+      // Every run would fail at the lane's reset: none is started, and the
+      // session is told why, so it stops asking.
+      loop.capHitAt ??= deps.nowMs();
+      result = {
+        status: "REFUSED",
+        errors: [`${APP_MISSING}; no more runs: write your summary now`],
       };
     } else if (loop.runs >= meta.knobs.scenarioRuns) {
       loop.capHitAt ??= deps.nowMs();
@@ -1290,10 +1404,10 @@ async function runSession(
       runs: meta.knobs.scenarioRuns,
       minutes: Math.floor(capMs / MINUTE_MS),
       examples: dirs.exampleNames.map((n) => `examples/${n}`),
-      signIn: `../${SIGN_IN_WRAPPER}`,
-      // The keep-state sign-in for a sequence's flows; null when the PR
-      // head's sign-in helper couldn't be turned into one (writeHelpers).
-      signInKeep: dirs.keepSignIn ? `../${SIGN_IN_KEEP}` : null,
+      // The helpers a flow may runFlow; null when one wasn't written (a PR
+      // head without sign-in-clean.yaml has no sign-in.yaml).
+      signIn: dirs.helperRefs.includes(`../${SIGN_IN_WRAPPER}`) ? `../${SIGN_IN_WRAPPER}` : null,
+      signInKeep: dirs.helperRefs.includes(`../${SIGN_IN_KEEP}`) ? `../${SIGN_IN_KEEP}` : null,
       // Whether the supervisor put a photo in the device's library
       // (device-lane.mjs seedMedia): false when FACTORY_DEVICE_SEED_MEDIA=0
       // or the seeding failed, and the prompt says what to do then.
@@ -1430,6 +1544,9 @@ export async function finalPass(
   const fs = ctx.deps.fs;
   const rows = [];
   let index = startIndex;
+  // Reinstalls this pass tries after a backup-restore left no app (the
+  // session's, or one of this pass's own sequences'): at most two in all.
+  let reinstalls = 0;
   for (const name of listScenarioNames(fs, dirs.flows)) {
     // A flow the session retired: `# device-lane: skip` on its first line.
     if (isRetired(fs, path.join(dirs.flows, name))) {
@@ -1438,6 +1555,22 @@ export async function finalPass(
     }
     index += 1;
     const label = `scenario: ${name}`;
+    if (appMissing(ctx, platform) && reinstalls < 2) {
+      reinstalls += 1;
+      await reinstallAfterProbe(ctx, platform, { deviceId, root });
+    }
+    if (appMissing(ctx, platform)) {
+      // The lane's own failure, never the PR's: nothing ran.
+      const row = {
+        name: label,
+        status: "ERROR",
+        durationS: 0,
+        failure: `not run: ${APP_MISSING}`,
+      };
+      rows.push(row);
+      onRow?.(row);
+      continue;
+    }
     if (isSequenceName(name)) {
       const row = await finalSequenceRow(ctx, platform, {
         dirs,
