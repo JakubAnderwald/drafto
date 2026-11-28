@@ -115,6 +115,8 @@ Run these in order, on a workstation with `gh` authenticated as the project owne
    `=== factory-agent --plan run started (phase=A …) ===` followed by
    `=== factory-agent --plan completed in <N>s ===`. Subsequent ticks fire every 5 min.
 
+   Then install the stuck-tick watchdog, `eu.drafto.factory-watchdog`, which emails you when a tick hangs (see "Stuck-tick watchdog (alert only)" under "Kill switches").
+
 8. **(Optional) Install the CodeRabbit CLI for the gap-fill lane.**
 
    Only needed before turning on `FACTORY_CR_CLI=1` (see "CodeRabbit CLI gap-fill lane" below). On the Mac mini:
@@ -1400,6 +1402,7 @@ To stop the factory's own uploads, set `FACTORY_EVIDENCE_UPLOAD=0` in the plist 
 | Weekly usage readout misbehaving  | `FACTORY_USAGE_READOUT=0` in `eu.drafto.usage-readout.plist`, or `launchctl unload` it. `/admin/stats` keeps the last readings, marked stale after 8 days.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Stop all factory work             | `node scripts/lib/state-cli.mjs factory:pause` (Wave 2+). Manual pause never auto-expires. Resume with `factory:resume`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Stop the launchd job              | `launchctl unload ~/Library/LaunchAgents/eu.drafto.factory.plist`. Reload to resume. A detached implement run already started keeps going: stop it with `implement-lane.mjs kill` (see "Detached implement runs").                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Stuck-tick watchdog misbehaving   | Set `FACTORY_WATCHDOG=0` in `eu.drafto.factory-watchdog.plist` and reload it, or `launchctl unload` it. The factory itself is unaffected: the watchdog only reads the loop's lock and never kills a tick. A tick it reports as stuck is usually waiting on a macOS dialog: unlock the Mac mini and answer it. See "Stuck-tick watchdog (alert only)".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Active Claude session hangs       | `node scripts/lib/state-cli.mjs factory:slot-status` shows the PID + issue for each implement/watch slot; `kill -TERM <pid>`. The wall-time wrapper (`run-claude.mjs`) caps each invocation (`FACTORY_PLAN_TIMEOUT_SEC` — default 360 s — for `--plan`/replan, `FACTORY_IMPLEMENT_TIMEOUT_SEC`/`FACTORY_WATCH_TIMEOUT_SEC` for the engines — default 2700/1800 s) so a true hang is rare.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Worktree install hangs            | Each `pnpm install` is wrapped by `run-with-timeout.mjs` and capped at `FACTORY_INSTALL_TIMEOUT_SEC` (default 600 s); on cap, `--implement` releases the slot + worktree and bumps the card's attempt budget, while `--watch` logs a warning and proceeds. A cold install should take seconds (clonefile seed + offline reconcile), not minutes — see "Worktree installs & disk".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | A `gh` call hangs                 | Every `gh` call in `factory-agent.sh` and its node helpers (`factory-project`, `verify-lane`, `coderabbit-cli`) is capped at `FACTORY_GH_TIMEOUT_SEC` (default 120 s): bash through a `gh()` wrapper over `run-with-timeout.mjs`, node through `scripts/lib/gh-timeout.mjs`. At the cap `gh` is killed and the caller treats it as any other `gh` failure. A capped bash call logs `WARNING: gh <subcommand> timed out after <n>s` unless its stderr goes to `/dev/null`; a capped node call shows as that helper's usual failure. Before the cap, one idle `gh issue comment` on #748 held the loop lock for 2+ days. If a tick still looks stuck, `ps -ax -o pid,etime,command \| grep -E 'factory-agent\|gh '` shows what it waits on.                                                                                                                                       |
@@ -1458,6 +1461,92 @@ Known fault classes and fixes:
 | `timeout`              | A probe hung; look for a stuck process or a pending system dialog.                                                                 |
 
 Inspect with `node scripts/lib/state-cli.mjs factory:status` (pause) and `jq .toolchainIncident logs/factory-state.json` (incident). Dry-run the check by hand with `node scripts/lib/toolchain-health.mjs check --repo . --dry-run`. Set `FACTORY_HEALTHCHECK=0` in the plist to disable it.
+
+### Stuck-tick watchdog (alert only)
+
+On 2026-11-27 at 01:06 a tick logged `self-update: synced` and then sat for 34 hours before `--release run started`. It was blocked on a macOS approval dialog, and it carried on 19 seconds after the operator unlocked the Mac mini and answered it. Nothing alerted. While a tick runs, launchd starts no new `eu.drafto.factory` instance and the loop's lock (`/tmp/drafto-factory-agent.lock`) turns any other invocation away, so no check inside the loop can see the hang. Similar hangs on 2026-11-16 and 2026-11-25 were killed by hand.
+
+The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs `scripts/factory-watchdog.sh` every 10 minutes ([ADR-0108](../adr/0108-factory-tick-watchdog.md)). The wrapper takes its own lock (`/tmp/drafto-factory-watchdog.lock`) and runs `node scripts/lib/tick-watchdog.mjs check`, which:
+
+- reads the loop's lock: the pid in `<lock>/pid`, and the stage the loop last wrote to `<lock>/stage` (`self-update`, `health-check`, `release`, `watch`, `browser`, `implement` or `plan`, with the time it entered it),
+- asks `ps -o etime= -p <pid>` how long that pid has run. A pid ps doesn't list is dead. If `ps` itself fails or times out, the run changes nothing, so a flaky probe never sends a false "recovered" email,
+- when the pid is alive and has run longer than `FACTORY_WATCHDOG_STUCK_MIN` minutes (default 120), takes one `ps -ax` snapshot, builds the tick's process tree, appends it to `logs/factory/tick-watchdog.log` and emails the operator.
+
+**It never kills the tick.** Killing it could dismiss the very dialog it waits on, and the next tick would block on the same prompt. The watchdog never signals any process except its own: the node check's `ps` and `zoho-cli` children are capped by spawnSync timeouts, and the wrapper kills its own node child after 90 s (node itself may be blocked by a dialog), writing `tick-watchdog: node check did not finish in 90s and was killed` to the watchdog log.
+
+> **A macOS permission dialog needs someone at the screen.** No script can answer it, and the factory runs headless. When the alert arrives, unlock the Mac mini (in person or over Screen Sharing) and answer the dialog. The tick carries on by itself.
+
+**Reading the alert.** The subject is `[drafto factory] tick stuck: <stage>` (or the blocker's command name when there is no stage file), `tick STILL stuck: …` for the reminder sent every 24 h while the same tick is stuck, and `tick recovered` once that tick is gone. The body gives:
+
+- how long the tick has held the lock, and its pid,
+- `Stage:` the step the loop was in, and how long ago it entered it,
+- `Probable blocker:` the deepest process in the tick's tree, the oldest on a tie. That is usually the command waiting on the dialog (a `git` probe, `xcrun`, `security`, a build tool),
+- `macOS dialog process present:` whether `UserNotificationCenter`, `SecurityAgent`, `CoreServicesUIAgent`, `universalAccessAuthWarn` or a child of `tccd` is running. "no known dialog process" doesn't rule a dialog out: the tree and the blocker are the evidence then,
+- the process tree (`pid [elapsed stat] command`), commands truncated to 200 characters with anything after a secret flag, env assignment or auth header dropped,
+- the last 5 timestamped lines of `launchd-factory-stdout.log`.
+
+One email per stuck tick. The tick's signature is its pid plus the lock's start time, so a reused pid is a new tick. A failed send isn't recorded, so it is retried on the next run, the recovery email included. The incident is in `logs/factory/tick-watchdog.json`, never `factory-state.json`, because the watchdog runs outside the loop's mutex. `logs/factory/tick-watchdog.log` keeps every captured tree, so after an incident `grep -A40 'stuck tick' logs/factory/tick-watchdog.log | less` shows the tick's tree at each run, and with it the likely owner of the dialog.
+
+**Install.** On the Mac mini, write `~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist`. It runs from the factory checkout behind the same volume gate as `eu.drafto.factory`, and its own logs stay on the internal disk beside the factory's:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>eu.drafto.factory-watchdog</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <string>[ -d /Volumes/DraftoFactory/drafto-factory ] || { echo $(date) build volume not mounted, skipping; exit 0; }; exec /bin/bash /Volumes/DraftoFactory/drafto-factory/scripts/factory-watchdog.sh</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>600</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/jakub/code/drafto/logs/launchd-factory-watchdog-stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/jakub/code/drafto/logs/launchd-factory-watchdog-stderr.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/jakub/.rbenv/shims:/Users/jakub/.local/bin:/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
+        <key>HOME</key>
+        <string>/Users/jakub</string>
+    </dict>
+</dict>
+</plist>
+```
+
+Optional `EnvironmentVariables`: `FACTORY_WATCHDOG_STUCK_MIN` (default `120`), `FACTORY_WATCHDOG_TIMEOUT_SEC` (the wrapper's cap on the node check, default `90`), `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`) and `FACTORY_WATCHDOG=0` to switch it off. The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
+
+Load it and smoke-test it:
+
+```bash
+plutil -lint ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
+launchctl load -w ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
+launchctl kickstart -k "gui/$(id -u)/eu.drafto.factory-watchdog"
+tail -n 5 /Users/jakub/code/drafto/logs/launchd-factory-watchdog-stderr.log
+```
+
+The stderr log gets one JSON line per run, `{"stuck":false,…}` when no tick is stuck. To see what an alert would say without sending one, dry-run it against the live lock with a low threshold. `--dry-run` writes no state, appends nothing to the tree log and sends no email:
+
+```bash
+cd /Volumes/DraftoFactory/drafto-factory
+node scripts/lib/tick-watchdog.mjs check --stuck-min 1 --dry-run | jq .
+```
+
+While a tick has held the lock for over a minute, that prints `"stuck":true` with the stage, the blocker and the planned `log-tree` and `email` actions. The current stage is also just `cat /tmp/drafto-factory-agent.lock/stage`.
+
+**Uninstall.**
+
+```bash
+launchctl unload -w ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
+rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
+```
+
+`logs/factory/tick-watchdog.json` and `tick-watchdog.log` can stay or go; nothing else reads them.
 
 ### Red or cancelled CI on a factory PR (self-healing)
 
