@@ -104,6 +104,20 @@ describe("runProbes", () => {
     });
     assert.equal(r.failures[0].class, "not-found");
   });
+
+  it("times a probe out with SIGKILL, which a hung tool can't ignore", () => {
+    // spawnSync's timeout sends one signal and never escalates; the default
+    // SIGTERM left the check hanging behind a probe stuck on a macOS dialog.
+    const seen = [];
+    runProbes([["git", "git", ["--version"]]], {
+      spawn: (cmd, args, opts) => {
+        seen.push(opts);
+        return ok;
+      },
+    });
+    assert.equal(seen[0].killSignal, "SIGKILL");
+    assert.ok(seen[0].timeout > 0);
+  });
 });
 
 // Run decide() and treat every side effect as having succeeded.
@@ -256,6 +270,25 @@ describe("performActions", () => {
     assert.deepEqual(types(retry), ["resolve-issue"], "only the close is retried; no second email");
     assert.equal(retry[0].issueNumber, 700);
     assert.equal(s.toolchainIncident, null);
+  });
+
+  it("caps every gh and zoho-cli call with a SIGKILL timeout", () => {
+    const s = emptyFactoryState();
+    tick(s, broken, T0);
+    const actions = decide(s, broken, { now: T1 });
+    const seen = [];
+    const spawn = (cmd, args, opts) => {
+      seen.push(opts);
+      return cmd === "gh" && args[1] === "create"
+        ? { status: 0, stdout: "https://github.com/x/y/issues/9", stderr: "" }
+        : ok;
+    };
+    performActions(actions, { state: s, failures: [], to: "x@y", zohoCli: "z", now: T1, spawn });
+    assert.ok(seen.length >= 2, "an issue call and an email were made");
+    for (const opts of seen) {
+      assert.equal(opts.killSignal, "SIGKILL");
+      assert.ok(opts.timeout > 0);
+    }
   });
 });
 

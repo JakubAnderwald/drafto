@@ -123,7 +123,10 @@ export function runProbes(probes, { spawn = spawnSync, timeoutMs = PROBE_TIMEOUT
   for (const [tool, cmd, args] of probes) {
     // Once a tool has failed, its remaining probes would only repeat the error.
     if (failures.some((f) => f.tool === tool)) continue;
-    const res = spawn(cmd, args, { encoding: "utf8", timeout: timeoutMs });
+    // spawnSync's timeout sends one signal and never escalates, so a probe
+    // that ignores SIGTERM (the Nov 2026 hangs on a pending macOS dialog) would
+    // hang the check, and the whole tick, with it. SIGKILL can't be ignored.
+    const res = spawn(cmd, args, { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" });
     if (!res.error && res.status === 0) continue;
     const stderr = String(
       res.error ? (res.error.code ?? res.error.message) : res.stderr || res.stdout || "",
@@ -319,7 +322,7 @@ export function emailContent(kind, incident, failures, { owned = true } = {}) {
 // ── side effects ────────────────────────────────────────────────────────────
 
 function runCmd(cmd, args, spawn) {
-  const res = spawn(cmd, args, { encoding: "utf8", timeout: 60_000 });
+  const res = spawn(cmd, args, { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
   return {
     ok: !res.error && res.status === 0,
     stdout: String(res.stdout ?? ""),
