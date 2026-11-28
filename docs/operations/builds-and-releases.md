@@ -367,13 +367,17 @@ The lane refuses, and leaves the track as it was, when:
 - production already serves a newer version code (Play users can't downgrade, so the
   candidate is stale);
 - more than one production release holds the code (fix the track in the Play
-  Console).
+  Console);
+- the code is in a production draft that also holds other version codes. Play would
+  serve all of them, and only the requested code passed the tag guard, so an
+  untagged pre-merge build could reach production. Remove the other codes from the
+  draft in the Play Console, or discard the draft, then promote again.
 
 Promoting a code that is already on production changes nothing. The lane reports the
 release's current status, which can be `halted`, so a retried run is safe. A code
-that is only a draft on production is promoted. If production has an unfinished
-rollout (`inProgress` or `halted`) of an older code, the promote replaces it and lists
-that code in `superseded`.
+that is the only one in a production draft is promoted, keeping the draft's name and
+notes. If production has an unfinished rollout (`inProgress` or `halted`) of an older
+code, the promote replaces it and lists that code in `superseded`.
 
 The lane writes no release notes, pushes no tag and posts no "Now live" comment.
 Write the production "What's new" on the release in the Play Console, as for
@@ -410,12 +414,15 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
     instead);
   - a code that is not on production, or is only a draft there (promote it first);
   - a **halted** release, unless you pass `resume:true`. Someone halted it on purpose,
-    so resuming it has to be a deliberate step.
+    so resuming it has to be a deliberate step;
+  - a release that also holds other version codes. Raising or resuming it would give
+    those unchecked codes to more users too.
 - **`release:halt:android`** (`fastlane android halt`) halts the production release
   of a code. No new user gets it, and users who have it keep it. An `inProgress`
   release keeps its fraction, and a completed one can be halted too. Halting a halted
   release changes nothing. A code that is not on production, or is only a draft, is
-  refused.
+  refused. A release that holds other codes as well is halted whole, since stopping a
+  rollout gives nobody a build.
 
 `set_rollout` and `halt` also take `dry_run:true`, which validates without
 committing. All four lanes need the Play service account key

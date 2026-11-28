@@ -233,12 +233,33 @@ module PlayRelease
     matches.first
   end
 
+  # Refuses to write `release` when it holds version codes besides `code`.
+  # Play serves every code in a release, so writing it would ship (or widen)
+  # those codes too, while only `code` was checked: the promote lane's tag
+  # guard proves `code` alone is a build of merged main. A production draft can
+  # hold several codes (saved in the Play Console with two bundles, or left by
+  # `upload_to_play_store(release_status: "draft")`), and one of them can be an
+  # untagged pre-merge internal-track build. The lane cannot tell which codes
+  # the operator meant, so it changes nothing and names them. `halt` is exempt:
+  # stopping a rollout never gives anyone a build.
+  def self.refuse_other_codes!(release, code, consequence)
+    others = (Array(release.version_codes).map(&:to_i) - [code]).uniq.sort
+    return if others.empty?
+
+    listed = others.join(", ")
+    raise Refused, "The production #{release.status} release holding version code #{code} also holds #{listed}. " \
+                   "#{consequence} would ship #{listed} as well, and only #{code} was checked. Remove #{listed} " \
+                   "from that release in the Play Console (or discard the draft), then run the lane again"
+  end
+
   # Puts `version_code`, already uploaded, on production: a staged rollout at
   # `rollout` (inProgress), or everyone at 1 (completed). Returns the
   # DRAFTO_RESULT payload. Refuses a code Play holds no bundle for, and one
   # below a version code production already serves (users cannot downgrade).
   # Promoting a code production already has (not as a draft) changes nothing
-  # and reports its current state, so a retried promote is safe.
+  # and reports its current state, so a retried promote is safe. A draft of the
+  # code is reused (keeping its name and notes) only when it holds that code
+  # alone; see refuse_other_codes!.
   def self.promote(client:, package_name:, version_code:, rollout:, build_release:, build_track:, dry_run: false, log: nil)
     code = parse_version_code(version_code)
     fraction = parse_rollout(rollout)
@@ -258,6 +279,7 @@ module PlayRelease
         say(log, "Version code #{code} is already on production (#{existing.status}) — nothing to change")
         next result_for(code, existing, dry_run).merge("alreadyOnProduction" => true, "superseded" => [])
       end
+      refuse_other_codes!(existing, code, "Promoting it") if existing
 
       live = releases.reject { |release| release.equal?(existing) || release.status == DRAFT }
       newer = live.flat_map { |release| Array(release.version_codes).map(&:to_i) }.select { |other| other > code }
@@ -322,6 +344,7 @@ module PlayRelease
       else
         raise Refused, "Version code #{code} has an unknown production status #{release.status.inspect}"
       end
+      refuse_other_codes!(release, code, release.status == HALTED ? "Resuming it" : "Raising its rollout")
       if current && fraction < current - FRACTION_EPSILON
         raise Refused, "Play does not lower a staged rollout (#{current} → #{fraction}) — halt it instead"
       end
@@ -433,5 +456,5 @@ module PlayRelease
     log&.call(message)
   end
 
-  private_class_method :in_edit, :finish_edit, :apply_status, :write_track, :result_for, :say
+  private_class_method :refuse_other_codes!, :in_edit, :finish_edit, :apply_status, :write_track, :result_for, :say
 end

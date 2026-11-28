@@ -760,6 +760,37 @@ describe("PlayRelease.promote", { skip: !HAS_RUBY && "no ruby" }, () => {
     ]);
   });
 
+  it("refuses a production draft that holds other version codes besides the requested one", () => {
+    // Review finding: the draft was reused whole, so its untagged code 96 (a
+    // pre-merge internal-track build) went to 20% of production users behind the
+    // tag-checked 95, and DRAFTO_RESULT reported only 95.
+    for (const dryRun of ["", ", dry_run: true"]) {
+      const out = promote(
+        `FakePlay.new(bundles: [90, 95, 96], production: prod(rel(90, "completed"), rel([95, 96], "draft")))`,
+        `, version_code: 95, rollout: 0.2${dryRun}`,
+      );
+      assert.equal(out.result, null, dryRun);
+      assert.match(
+        out.error,
+        /^PlayRelease::Refused: The production draft release holding version code 95 also holds 96\. Promoting it would ship 96 as well, and only 95 was checked\. Remove 96 from that release in the Play Console/,
+        dryRun,
+      );
+      assert.equal(writes(out.calls).length, 0, dryRun);
+      assert.ok(!names(out.calls).includes("commit"), dryRun);
+      assert.ok(!names(out.calls).includes("validate"), dryRun);
+      assert.equal(names(out.calls).at(-1), "abort", dryRun);
+    }
+  });
+
+  it("names every other code in a multi-code draft, lowest first", () => {
+    const out = promote(
+      `FakePlay.new(bundles: [93, 95, 97], production: prod(rel([97, 95, 93, 97], "draft")))`,
+      `, version_code: 95, rollout: 0.2`,
+    );
+    assert.match(out.error, /also holds 93, 97\. Promoting it would ship 93, 97 as well/);
+    assert.equal(writes(out.calls).length, 0);
+  });
+
   it("replacing an unfinished rollout of an older code names it in superseded", () => {
     const out = promote(
       `FakePlay.new(bundles: [95, 97], production: prod(rel(94, "completed"), rel(95, "inProgress", 0.5)))`,
@@ -932,6 +963,35 @@ describe("PlayRelease.set_rollout", { skip: !HAS_RUBY && "no ruby" }, () => {
     );
   });
 
+  it("refuses to widen or resume a release that also holds other version codes", () => {
+    // Raising it would give the unchecked code to more users too.
+    const raised = setRollout(
+      `prod(rel(94, "completed"), rel([95, 96], "inProgress", 0.2))`,
+      `, version_code: 95, rollout: 0.5`,
+    );
+    assert.match(
+      raised.error,
+      /^PlayRelease::Refused: The production inProgress release holding version code 95 also holds 96\. Raising its rollout would ship 96 as well/,
+    );
+    assert.equal(writes(raised.calls).length, 0);
+    assert.equal(names(raised.calls).at(-1), "abort");
+
+    const resumed = setRollout(
+      `prod(rel([95, 96], "halted", 0.2))`,
+      `, version_code: 95, rollout: 0.5, resume: true`,
+    );
+    assert.match(
+      resumed.error,
+      /halted release holding version code 95 also holds 96\. Resuming it/,
+    );
+    assert.equal(writes(resumed.calls).length, 0);
+
+    // Nothing is written for a completed one at 1, so there is nothing to refuse.
+    const done = setRollout(`prod(rel([95, 96], "completed"))`, `, version_code: 95, rollout: 1`);
+    assert.equal(done.error, null);
+    assert.equal(done.result.changed, false);
+  });
+
   it("dry_run validates without committing", () => {
     const out = setRollout(STAGED, `, version_code: 95, rollout: 0.5, dry_run: true`);
     assert.equal(out.result.dryRun, true);
@@ -966,6 +1026,14 @@ describe("PlayRelease.halt and production_status", { skip: !HAS_RUBY && "no ruby
     const out = halt(`prod(rel(95, "completed"))`);
     assert.equal(out.result.status, "halted");
     assert.equal(out.result.rollout, null);
+  });
+
+  it("halts a release that also holds other codes: stopping a rollout gives nobody a build", () => {
+    const out = halt(`prod(rel([95, 96], "inProgress", 0.2))`);
+    assert.equal(out.error, null);
+    assert.deepEqual(writes(out.calls)[0][3], [
+      { version_codes: ["95", "96"], status: "halted", user_fraction: 0.2, name: null },
+    ]);
   });
 
   it("an already-halted release changes nothing", () => {
