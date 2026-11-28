@@ -1100,6 +1100,26 @@ The third lane ([ADR-0106](../adr/0106-factory-device-lane.md)), off by default.
 | `FACTORY_DEVICE_SCENARIO`          | `0`                                                     | `1` runs the scenario's iOS / Android steps after the repo flows (see "Scenario steps" below). Anything else: repo flows only.                                                                                                                                 |
 | `FACTORY_DEVICE_SCENARIO_RUNS`     | `6`                                                     | `device-run` calls a scenario session may make. A rejected flow doesn't count. The session is killed 2 minutes after its last run is answered, and any later call is refused.                                                                                  |
 | `FACTORY_DEVICE_SCENARIO_MIN`      | `30`                                                    | Cap per scenario session, cut to what the run has left minus 20 minutes for the final pass and 60 for each platform still to come (see "Scenario steps" below). Past it no run starts, a run still going is cut off and the session's process group is killed. |
+| `FACTORY_DEVICE_SEED_MEDIA`        | `1`                                                     | `0` skips the photo the supervisor puts in the device's library before the flows (see "Seeded photo and clean-up" below).                                                                                                                                      |
+| `FACTORY_DEVICE_CLEANUP`           | `1`                                                     | `0` skips the clean-up of the dedicated device account after a run (see "Seeded photo and clean-up" below).                                                                                                                                                    |
+
+#### Seeded photo and clean-up
+
+Both are the supervisor's own steps, on by default. The scenario session gains nothing from them: no new tool, file or variable.
+
+- **A seeded photo** (`FACTORY_DEVICE_SEED_MEDIA`). A fresh device's photo picker is empty ("No photos or videos"), and a flow can't fill it, because the validator denies Maestro's `addMedia`. So after the install and before the first flow, `seedMedia` puts the PR head's `apps/mobile/e2e/fixtures/attachment-photo.jpg` in the device's library. On iOS that's `simctl addmedia <udid> <file>`. The simulator is erased at every boot, so seeded photos don't pile up across runs. On Android it's `adb -s emulator-5580 push <file> /sdcard/Pictures/drafto-fixture.jpg`, then a MediaStore scan (`adb shell content call --uri content://media --method scan_volume --arg external_primary`), falling back to the `MEDIA_SCANNER_SCAN_FILE` broadcast. The emulator boots from its `clean` snapshot without saving, so the photo doesn't outlive the run. A step that fails (no fixture at the head, a non-zero exit, a timeout) is never a failure. It becomes a note on the platform's entry in `device-output.json` (`platforms.<p>.notes`), shown in the platform's row and details, and the flows run anyway.
+- **The clean-up** (`FACTORY_DEVICE_CLEANUP`). Device runs leave notebooks and notes in their dev account when a flow fails before its own clean-up, or when its clean-up only trashes a note. The web E2E purge signs in as the web E2E user, so it never cleaned this account. After a run in which a device booted, once the devices are down and before `exit.json`, the supervisor runs `device-cleanup.mjs`:
+  - **Dev only, as the device account.** It reads the Supabase URL and anon key from the build's dev `apps/mobile/.env`, refuses any URL but `https://huhzactreblzcogqkbsd.supabase.co` (and anything that names the prod ref or `drafto.eu`), signs in with a GoTrue password grant, and makes PostgREST calls with the account's own JWT, so RLS scopes every read and delete to that account. It never uses a service-role key. The password stays in-process, read from the account file; nothing prints it or the token.
+  - **What it removes.** This run's data: notebooks and notes named `<name> <10-digit epoch>` with the epoch between the first and last `RUN_ID` the run handed out (`runEpochs` in `device-output.json`). Stale data: names ending in a 10–13 digit timestamp that nothing touched for 24 hours. Trashed notes count. Matching on the suffix alone is safe only because the account is **dedicated to the device lane**. Don't point `FACTORY_DEVICE_ACCOUNT_FILE` at an account a person or another suite uses. Deleting a notebook takes its notes, and a note takes its attachment rows and content history (`on delete cascade`, as in the web purge). The web app's daily orphan sweep removes the attachments' files.
+  - **Bounded.** Pages of 1000 rows (at most 20 per table), deletes in chunks of 100, at most 500 rows per run (the rest are counted as `left` and wait for the next run), and a 2-minute cap.
+  - **Never part of the verdict.** Its result is `cleanup` in `device-output.json`: `{notebooks, notes, left, errors}`, or `{skipped: "off" | "nothing-ran" | "no-account"}`. Errors are fixed text and HTTP status codes. The follow-up comment and the verification report's device details show one line, such as "Cleanup: removed 3 notebooks and 4 notes from the dev device account.", or the error count.
+
+To clean the account by hand (only the stale set, with the same account file and `apps/mobile/.env` as `start`):
+
+```bash
+node scripts/lib/device-lane.mjs cleanup --stale --dry-run  # list what would go, by name
+node scripts/lib/device-lane.mjs cleanup --stale            # remove it
+```
 
 #### Scenario steps
 
@@ -1193,17 +1213,17 @@ To turn it off, set `FACTORY_VERIFY_DEVICE=0`. A run already going finishes (or 
 
 Each run has a directory, `logs/factory/device/runs/<issue>-<sha12>-<timestamp>/` (mode 700, reaped after 30 days):
 
-| File                                                                  | What it is                                                                                                             |
-| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `meta.json`                                                           | What `start` decided: platforms and flows, deadline, binaries, knobs, secret-file **paths** (never values)             |
-| `device-output.json`                                                  | The results, per platform: state, verdict, build (cached, duration) and each flow's status, duration and failure line  |
-| `supervisor.log`                                                      | The supervisor's log, including the filtered JUnit lines                                                               |
-| `device-<platform>/`                                                  | That platform's `prebuild.log` and `build.log`                                                                         |
-| `evidence/` (`shots.json`, `device-<platform>/`)                      | The screenshots the supervisor took after each flow, with their sha256 in `shots.json`. Only these are ever published  |
-| `exit.json`                                                           | How the supervisor ended                                                                                               |
-| `followup.md`, `followup-render.json`, `upload.json`, `followup.done` | The follow-up comment as composed, its render result, the screenshots' upload record, and the marker that it's settled |
-| `private/`                                                            | Raw JUnit and Maestro output, only while the run is live (or with `FACTORY_DEVICE_KEEP_RAW=1`)                         |
-| `scenario-<platform>/`                                                | A scenario session's directory: its `flows/`, `requests/` and answers, and its own `iter-shots/` (never published)     |
+| File                                                                  | What it is                                                                                                                                                            |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `meta.json`                                                           | What `start` decided: platforms and flows, deadline, binaries, knobs, secret-file **paths** (never values)                                                            |
+| `device-output.json`                                                  | The results, per platform: state, verdict, build (cached, duration), notes and each flow's status, duration and failure line; the run's `runEpochs` and its `cleanup` |
+| `supervisor.log`                                                      | The supervisor's log, including the filtered JUnit lines                                                                                                              |
+| `device-<platform>/`                                                  | That platform's `prebuild.log` and `build.log`                                                                                                                        |
+| `evidence/` (`shots.json`, `device-<platform>/`)                      | The screenshots the supervisor took after each flow, with their sha256 in `shots.json`. Only these are ever published                                                 |
+| `exit.json`                                                           | How the supervisor ended                                                                                                                                              |
+| `followup.md`, `followup-render.json`, `upload.json`, `followup.done` | The follow-up comment as composed, its render result, the screenshots' upload record, and the marker that it's settled                                                |
+| `private/`                                                            | Raw JUnit and Maestro output, only while the run is live (or with `FACTORY_DEVICE_KEEP_RAW=1`)                                                                        |
+| `scenario-<platform>/`                                                | A scenario session's directory: its `flows/`, `requests/` and answers, and its own `iter-shots/` (never published)                                                    |
 
 ```bash
 node scripts/lib/device-lane.mjs status                          # the ledger, the run in flight and its progress
