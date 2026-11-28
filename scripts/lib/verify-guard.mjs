@@ -145,13 +145,17 @@ export const DEVICE_SCENARIO_TOOLS = Object.freeze([...LANE_TOOLS, "Write"]);
 // The one command a scenario session runs that does anything: the run's
 // wrapper, which asks the supervisor to validate and run a flow.
 export const DEVICE_RUN_BIN = "device-run";
-// The only files a scenario session may write: flows/NN-<slug>.yaml.
+// The only files a scenario session may write: flows/NN-<slug>.yaml, and
+// sequences of those flows and the supervisor's probes,
+// flows/NN-<slug>.seq.yaml (device-sequence.mjs). A sequence is never a flow:
+// DEVICE_FLOW_FILE_RE doesn't match one, so no runFlow can name it.
 export const DEVICE_FLOW_FILE_RE = /^[0-9]{2}-[a-z0-9][a-z0-9-]{0,59}\.yaml$/;
+export const DEVICE_SEQ_FILE_RE = /^[0-9]{2}-[a-z0-9][a-z0-9-]{0,59}\.seq\.yaml$/;
 export const DEVICE_FLOW_MAX_BYTES = 20 * 1024;
 // The one Bash command a scenario session may run, matched against the raw
 // command text: no shell metacharacters, quotes or extra spaces at all.
 export const DEVICE_RUN_COMMAND_RE =
-  /^device-run (?:flows\/[0-9]{2}-[a-z0-9][a-z0-9-]{0,59}\.yaml|--wait [1-9][0-9]{0,3})$/;
+  /^device-run (?:flows\/[0-9]{2}-[a-z0-9][a-z0-9-]{0,59}(?:\.seq)?\.yaml|--wait [1-9][0-9]{0,3})$/;
 // The scenario directory's subdirectories a session may read (Read, Grep,
 // Glob). bin/ and requests/ are the supervisor's: device-run prints a
 // request's answer, so the session never needs to read them.
@@ -1638,12 +1642,13 @@ export function decidePre({ tool, input, config }) {
 // else. It writes Maestro YAML into flows/ and asks the supervisor to run a
 // flow with `device-run`; the supervisor validates the YAML and runs Maestro
 // outside the session. So, in this mode:
-//   - Bash runs only `device-run flows/NN-<slug>.yaml` or `device-run --wait
-//     <n>`, matched against the raw text (DEVICE_RUN_COMMAND_RE): no other
+//   - Bash runs only `device-run flows/NN-<slug>[.seq].yaml` or `device-run
+//     --wait <n>`, matched against the raw text (DEVICE_RUN_COMMAND_RE): no other
 //     command, no shell syntax of any kind. maestro, adb, xcrun, emulator,
 //     gradle, xcodebuild, curl and ps are all out (ps could show Maestro's
 //     environment, which holds the account's password).
-//   - Write only to flows/NN-<slug>.yaml directly under the directory (as
+//   - Write only to flows/NN-<slug>.yaml or flows/NN-<slug>.seq.yaml
+//     directly under the directory (as
 //     given, or its real path), never through a symlink, under
 //     DEVICE_FLOW_MAX_BYTES. Edit, NotebookEdit, WebFetch, WebSearch: denied.
 //   - Read, Grep and Glob only inside DEVICE_READ_DIRS, real paths too. No
@@ -1692,9 +1697,11 @@ function deviceWriteDecision(input, config) {
   const parent = path.dirname(abs);
   if (
     !roots.some((r) => parent === path.join(r, "flows")) ||
-    !DEVICE_FLOW_FILE_RE.test(path.basename(abs))
+    !(DEVICE_FLOW_FILE_RE.test(path.basename(abs)) || DEVICE_SEQ_FILE_RE.test(path.basename(abs)))
   ) {
-    return deny("Write may only create flows/NN-<slug>.yaml in this run's directory");
+    return deny(
+      "Write may only create flows/NN-<slug>.yaml or flows/NN-<slug>.seq.yaml in this run's directory",
+    );
   }
   // flows/ itself must be the real directory the supervisor made, and the
   // file, if it exists, a plain file: never a symlink to somewhere else.
@@ -1720,7 +1727,7 @@ function decideDevicePre({ tool, input, config }) {
   if (tool === "Bash") {
     if (typeof args.command !== "string" || !DEVICE_RUN_COMMAND_RE.test(args.command)) {
       return deny(
-        "Bash runs only `device-run flows/NN-<slug>.yaml` or `device-run --wait <n>`; read files with Read, Grep and Glob",
+        "Bash runs only `device-run flows/NN-<slug>.yaml`, `device-run flows/NN-<slug>.seq.yaml` or `device-run --wait <n>`; read files with Read, Grep and Glob",
       );
     }
     return allow("device-run");

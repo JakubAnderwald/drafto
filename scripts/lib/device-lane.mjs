@@ -68,7 +68,7 @@
 //                             → lists (dry run) or removes the dev device
 //                               account's stale test data (device-cleanup.mjs):
 //                               names and counts, never a secret.
-//   device-run --dir D --timeout-sec N -- <flows/x.yaml | --wait n>
+//   device-run --dir D --timeout-sec N -- <flows/x[.seq].yaml | --wait n>
 //                             (internal; a scenario session's bin/device-run)
 //   _supervise --run-dir D    (internal)
 

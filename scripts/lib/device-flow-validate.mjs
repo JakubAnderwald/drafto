@@ -231,7 +231,7 @@ class Checker {
     if (!ref || !this.allow.has(ref)) {
       return this.error(
         where,
-        `${JSON.stringify(file)} isn't one of the files runFlow may use (this run's flows/ files and ../helpers/sign-in.yaml)`,
+        `${JSON.stringify(file)} isn't one of the files runFlow may use (this run's flows/ files, ../helpers/sign-in.yaml and ../helpers/sign-in-keep.yaml)`,
       );
     }
     this.refs.push(ref);
@@ -462,7 +462,8 @@ export function normaliseRef(file) {
   return n === "." ? null : n;
 }
 
-function yamlShapeProblems(doc) {
+/** YAML errors, warnings, anchors, aliases and explicit tags in a parsed document. */
+export function yamlShapeProblems(doc) {
   const out = [];
   for (const e of doc.errors) out.push(`YAML error: ${e.code ?? e.message}`);
   for (const e of doc.warnings) out.push(`YAML warning: ${e.code ?? e.message}`);

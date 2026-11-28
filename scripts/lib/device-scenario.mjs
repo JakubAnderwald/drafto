@@ -37,18 +37,38 @@
 // flows as `scenario: <file>`; the session's own summary (secret-scanned,
 // capped) is platforms.<p>.scenarioSummary. A session that fails or times out
 // never touches phase (a)'s rows.
+//
+// Sequences (ADR-0106, update 2026-11-28): flows/NN-<slug>.seq.yaml lists
+// flows of the run and the supervisor's probes (device-sequence.mjs,
+// device-probes.mjs). The supervisor runs it with ONE reset and ONE sign-in
+// at its start, then its steps in order with no reset between them, so app
+// state carries from step to step; the first failing step ends it and the
+// rest are reported as not run. It counts as one of the session's runs. Each
+// flow step is snapshotted and validated like a plain flow. A probe is the
+// only host access a session gets: a fixed check (files, xattr, log,
+// backup-restore) with a validated path or text, run by the supervisor as
+// argv, its output filtered before anyone sees it. In the final pass a
+// sequence is one row, with a line per step; its probe outputs are evidence
+// on the same terms as the screenshots: captured by the supervisor, after the
+// session ended. helpers/sign-in-keep.yaml is the sign-in a sequence's flow
+// can use after signing out: it signs in only when the app shows Log In, and
+// clears nothing.
 
 import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { parseAllDocuments } from "yaml";
+
 import {
   APP_ID,
   Interrupt,
+  androidApkPath,
   captureShot,
   flowSlug,
   avdExists,
+  iosAppPath,
   capScenarioSections,
   groupAlive,
   isAdbDrop,
@@ -65,9 +85,12 @@ import {
 } from "./device-lane.mjs";
 import { E2E_DIR, flowNeedsSignIn, MOBILE_HEADING, scenarioSectionsFor } from "./device-plan.mjs";
 import { MAX_FLOW_BYTES, normaliseRef, validateFlow } from "./device-flow-validate.mjs";
+import { filterLaneText, runProbe } from "./device-probes.mjs";
+import { stepLabel, validateSequence } from "./device-sequence.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
   DEVICE_RUN_BIN,
+  DEVICE_SEQ_FILE_RE,
   DEVICE_SCENARIO_MODE,
   writeGuardFiles,
 } from "./verify-guard.mjs";
@@ -83,7 +106,6 @@ import {
   rmQuiet,
   writeJsonAtomic,
 } from "./verify-lane.mjs";
-import { scanLaneText } from "./verify-report.mjs";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LIB_DIR = path.dirname(THIS_FILE);
@@ -122,7 +144,15 @@ export const SIGN_IN_HELPER = "helpers/sign-in-clean.yaml";
 // itself isn't a runFlow target: without the wrapper's bindings it has no
 // account to sign in with.
 export const SIGN_IN_WRAPPER = "helpers/sign-in.yaml";
-const RUN_FLOW_HELPERS = Object.freeze([`../${SIGN_IN_WRAPPER}`]);
+// The keep-state sign-in (signInKeepYaml): signs in only when the app is on
+// Log In, without the clean start. It runs sign-in-keep-steps.yaml, the vetted
+// helper less its clean start (signInKeepStepsYaml), which, like the helper,
+// isn't a runFlow target of its own.
+export const SIGN_IN_KEEP = "helpers/sign-in-keep.yaml";
+export const SIGN_IN_KEEP_STEPS = "helpers/sign-in-keep-steps.yaml";
+const RUN_FLOW_HELPERS = Object.freeze([`../${SIGN_IN_WRAPPER}`, `../${SIGN_IN_KEEP}`]);
+// At most this many steps of a sequence's answer carry their full output.
+const STEP_LINES_MAX = 40;
 
 // ── scenario sections ───────────────────────────────────────────────────────
 
@@ -164,6 +194,95 @@ export function signInWrapperYaml() {
     `file: ${SIGN_IN_HELPER}`,
     `file: ${path.basename(SIGN_IN_HELPER)}`,
   );
+}
+
+// The clean start at the top of sign-in-clean.yaml: its top-level commands
+// with no argument. The ones nested in its retry (iOS's restart that clears
+// the save-password sheet) are indented and stay.
+const CLEAN_START_LINE = /^- (?:clearKeychain|stopApp|clearState|launchApp)\s*$/;
+const CLEARING_KEYS = new Set(["clearKeychain", "clearState"]);
+
+// Whether parsed Maestro commands clear anything (a clearKeychain or
+// clearState command, or launchApp's option of the same name) or name a file.
+function clearsOrNamesFile(v) {
+  if (typeof v === "string") return CLEARING_KEYS.has(v);
+  if (Array.isArray(v)) return v.some(clearsOrNamesFile);
+  if (v !== null && typeof v === "object") {
+    return Object.entries(v).some(
+      ([k, x]) => CLEARING_KEYS.has(k) || k === "file" || clearsOrNamesFile(x),
+    );
+  }
+  return false;
+}
+
+/**
+ * helpers/sign-in-keep-steps.yaml: the vetted sign-in-clean.yaml (the PR
+ * head's) without its clean start, or null when what is left still clears
+ * the app, names a file, or doesn't read SIGN_IN_EMAIL and SIGN_IN_PASSWORD
+ * (its structure changed: no keep-state helper is written then).
+ */
+export function signInKeepStepsYaml(cleanText) {
+  const lines = String(cleanText ?? "").split("\n");
+  const kept = lines.filter((l) => !CLEAN_START_LINE.test(l));
+  if (kept.length === lines.length) return null;
+  // The helper's own header comment describes the clean start that is gone:
+  // it gives way to one saying what this file is.
+  const sep = kept.findIndex((l) => l.trim() === "---");
+  const firstCommand = kept.findIndex((l, i) => i > sep && /^- /.test(l));
+  if (sep === -1 || firstCommand === -1) return null;
+  const text = [
+    ...kept.slice(0, sep + 1),
+    "# Written by the factory's device lane (device-scenario.mjs): the PR head's",
+    "# helpers/sign-in-clean.yaml without its clean start. Run only through",
+    "# sign-in-keep.yaml, which enters it when the app shows Log In.",
+    ...kept.slice(firstCommand),
+  ].join("\n");
+  let docs;
+  try {
+    docs = parseAllDocuments(text, { uniqueKeys: true, merge: false });
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(docs) || docs.length !== 2 || docs.some((d) => d.errors.length)) return null;
+  let body;
+  try {
+    body = docs[1].toJS({ maxAliasCount: 0 });
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(body) || body.length === 0 || clearsOrNamesFile(body)) return null;
+  if (body.some((c) => c === "stopApp" || c === "launchApp")) return null;
+  if (!text.includes("${SIGN_IN_EMAIL}") || !text.includes("${SIGN_IN_PASSWORD}")) return null;
+  return text;
+}
+
+/**
+ * helpers/sign-in-keep.yaml: the app brought up without a restart, then the
+ * stripped helper only when it shows Log In, with signInWrapperYaml's
+ * account bindings. App data and the session's place in the app survive.
+ */
+export function signInKeepYaml() {
+  const prelude = signInPreludeYaml().split("\n");
+  const env = prelude.slice(prelude.findIndex((l) => l.trim() === "env:")).filter(Boolean);
+  return [
+    `appId: ${APP_ID}`,
+    "---",
+    "# Written by the factory's device lane (device-scenario.mjs): signs in as the",
+    "# lane's account only when the app shows Log In, and keeps the app's state:",
+    "# no clearState, no clearKeychain, and a running app isn't stopped first.",
+    "- launchApp:",
+    "    stopApp: false",
+    "- extendedWaitUntil:",
+    '    visible: "Log In|Notebooks"',
+    "    timeout: 60000",
+    "    optional: true",
+    "- runFlow:",
+    "    when:",
+    '      visible: "Log In"',
+    `    file: ${path.basename(SIGN_IN_KEEP_STEPS)}`,
+    ...env,
+    "",
+  ].join("\n");
 }
 
 /**
@@ -216,12 +335,26 @@ function copyIfFile(fs, from, to, maxBytes = MAX_FLOW_BYTES * 4) {
   }
 }
 
-/** The helpers a flow may runFlow, from the build root (the PR head), into <dir>/helpers. */
+/**
+ * The helpers a flow may runFlow, from the build root (the PR head), into
+ * <dir>/helpers. Returns whether the keep-state sign-in was written.
+ */
 function writeHelpers(fs, root, dir) {
   const helpers = path.join(dir, "helpers");
   fs.mkdirSync(helpers, { recursive: true, mode: 0o700 });
-  copyIfFile(fs, path.join(root, E2E_DIR, SIGN_IN_HELPER), path.join(dir, SIGN_IN_HELPER));
+  const copied = copyIfFile(
+    fs,
+    path.join(root, E2E_DIR, SIGN_IN_HELPER),
+    path.join(dir, SIGN_IN_HELPER),
+  );
   fs.writeFileSync(path.join(dir, SIGN_IN_WRAPPER), signInWrapperYaml(), { mode: 0o600 });
+  const steps = copied
+    ? signInKeepStepsYaml(readText(fs, path.join(dir, SIGN_IN_HELPER), MAX_FLOW_BYTES * 4))
+    : null;
+  if (!steps) return false;
+  fs.writeFileSync(path.join(dir, SIGN_IN_KEEP_STEPS), steps, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, SIGN_IN_KEEP), signInKeepYaml(), { mode: 0o600 });
+  return true;
 }
 
 /** <runDir>/scenario-<platform>/ and the session's files outside it. */
@@ -263,14 +396,14 @@ export function prepareScenarioDir(ctx, platform, root) {
   const examples = EXAMPLE_FLOWS.filter((name) =>
     copyIfFile(fs, path.join(root, E2E_DIR, name), path.join(dirs.examples, name)),
   );
-  writeHelpers(fs, root, cwd);
+  const keepSignIn = writeHelpers(fs, root, cwd);
   const timeoutSec = meta.knobs.flowTimeoutMin * 60 * 3;
   fs.writeFileSync(
     path.join(dirs.bin, DEVICE_RUN_BIN),
     deviceRunScript({ nodePath: meta.bins.node, dir: cwd, timeoutSec }),
     { mode: 0o700 },
   );
-  return { ...dirs, exampleNames: examples };
+  return { ...dirs, exampleNames: examples, keepSignIn };
 }
 
 // ── validation of a flow and what it runFlows ───────────────────────────────
@@ -280,15 +413,27 @@ function runFlowAllowFor(names, self) {
   return [...names.filter((n) => n !== self), ...RUN_FLOW_HELPERS];
 }
 
-function listFlowNames(fs, flowsDir) {
+function listFlowNames(fs, flowsDir, re = DEVICE_FLOW_FILE_RE) {
   try {
     return fs
       .readdirSync(flowsDir)
-      .filter((n) => DEVICE_FLOW_FILE_RE.test(n))
+      .filter((n) => re.test(n))
       .sort();
   } catch {
     return [];
   }
+}
+
+/** flows/'s plain flows and sequences, in name order: what the final pass runs. */
+function listScenarioNames(fs, flowsDir) {
+  return [
+    ...listFlowNames(fs, flowsDir),
+    ...listFlowNames(fs, flowsDir, DEVICE_SEQ_FILE_RE),
+  ].sort();
+}
+
+function isSequenceName(name) {
+  return DEVICE_SEQ_FILE_RE.test(name);
 }
 
 /**
@@ -356,6 +501,61 @@ export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
   };
 }
 
+/**
+ * Validate flows/<name>, a sequence, and snapshot each flow step
+ * (snapshotFlow, so each is validated with what it runFlows). What runs is
+ * the snapshots, taken before anything runs. {ok, errors, dir, name,
+ * needsSignIn, steps}: each flow step carries its snapshot as `snap`.
+ */
+export function snapshotSequence(ctx, { platform, dirs, root, name, tag }) {
+  const fs = ctx.deps.fs;
+  const snap = path.join(dirs.snapshots, tag);
+  rmQuiet(fs, snap);
+  fs.mkdirSync(snap, { recursive: true, mode: 0o700 });
+  // The sign-in at the sequence's start runs from here.
+  writeHelpers(fs, root, snap);
+  const names = listFlowNames(fs, dirs.flows, DEVICE_SEQ_FILE_RE);
+  if (!isSequenceName(name) || !names.includes(name)) {
+    return { ok: false, errors: [`flows/${name} doesn't exist`], dir: snap };
+  }
+  let text;
+  try {
+    const st = fs.lstatSync(path.join(dirs.flows, name));
+    if (!st.isFile()) throw new Error("not a plain file");
+    if (st.size > MAX_FLOW_BYTES) throw new Error(`larger than ${MAX_FLOW_BYTES / 1024} KB`);
+    text = fs.readFileSync(path.join(dirs.flows, name), "utf8");
+  } catch (err) {
+    return { ok: false, errors: [`flows/${name}: can't be read (${err.message})`], dir: snap };
+  }
+  const v = validateSequence(text, { platform, flowNames: listFlowNames(fs, dirs.flows) });
+  if (!v.ok) return { ok: false, errors: v.errors.map((e) => `flows/${name}: ${e}`), dir: snap };
+  const errors = [];
+  const steps = v.steps.map((step, i) => {
+    if (step.kind !== "flow") return step;
+    const flowSnap = snapshotFlow(ctx, {
+      platform,
+      dirs,
+      root,
+      name: step.name,
+      tag: `${tag}-step-${i + 1}`,
+    });
+    if (!flowSnap.ok) {
+      for (const e of flowSnap.errors) errors.push(`flows/${name} step ${i + 1}: ${e}`);
+    }
+    return { ...step, snap: flowSnap };
+  });
+  if (errors.length) return { ok: false, errors: errors.slice(0, 20), dir: snap };
+  return {
+    ok: true,
+    errors: [],
+    dir: snap,
+    name: v.name,
+    needsSignIn: v.needsSignIn,
+    steps,
+    text,
+  };
+}
+
 // ── one scenario flow on the device ─────────────────────────────────────────
 
 /**
@@ -378,58 +578,36 @@ async function runStepFlow(ctx, { platform, maestro, file, junit, log, epoch }) 
 }
 
 /**
- * Reset the app, sign in when the flow needs it (the vetted helper, through
- * its wrapper in the snapshot), then run the snapshot's flow. An adb-drop
- * retry repeats all three, so it starts from the same app state as the first
- * attempt. Each Maestro call works in a directory of its own under
- * <snapshot>/out/ (reset-<attempt>, sign-in-<attempt>, flow-<attempt>): a
- * flow's screenshots are then only that attempt's. With <deadlineMs> (a
- * session's cap) no step starts after it and none runs past it. Returns
- * {status, failure, lines, durationS, resetFailed, shotsDir}. Throws
- * Interrupt.
+ * What a scenario run (a flow, or a sequence) is made of, in <dir>:
+ *   - maestroIn(sub): a Maestro runner working in <dir>/out/<sub> (cwd and
+ *     --test-output-dir both: Maestro 2.x writes takeScreenshot files under
+ *     the latter, older versions into the former), so each call's
+ *     screenshots are only its own;
+ *   - io(step): its JUnit and log paths under the platform's raw dir;
+ *   - late(): <deadlineMs> (a session's cap) has passed;
+ *   - setup(attempt): the reset, then the sign-in when <needsSignIn> (the
+ *     vetted helper through its wrapper in <dir>): null when both passed,
+ *     else the row's failure ({failure, resetFailed}).
  */
-async function runSnapshot(
+function scenarioKit(
   ctx,
-  { platform, deviceId, account, snap, label, tag, deadlineMs = null },
+  { platform, deviceId, account, dir, tag, label, needsSignIn, reset, epoch, deadlineMs },
 ) {
   const { deps } = ctx;
   const fs = deps.fs;
-  const secrets = account ? { password: account.password } : {};
   const maestroIn = (sub) => {
-    const dir = path.join(snap.dir, "out", sub);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    // cwd and --test-output-dir both: Maestro 2.x writes takeScreenshot files
-    // under the latter, older versions into the former.
+    const out = path.join(dir, "out", sub);
+    fs.mkdirSync(out, { recursive: true, mode: 0o700 });
     return {
-      dir,
-      run: makeMaestro(ctx, { deviceId, account, root: dir, rawDir: dir, deadlineMs }),
+      dir: out,
+      run: makeMaestro(ctx, { deviceId, account, root: out, rawDir: out, deadlineMs }),
     };
   };
-  const started = deps.nowMs();
-  const epoch = nextRunEpoch(ctx);
-  const elapsed = () => Math.round((deps.nowMs() - started) / 1000);
   const late = () => deadlineMs != null && deps.nowMs() >= deadlineMs;
-  const LATE = "the session's time ran out before this run finished";
   const io = (step) => [
     path.join(ctx.rawDir, `${tag}-${step}.junit.xml`),
     path.join(ctx.rawDir, `${tag}-${step}.log`),
   ];
-  const fail = (failure, extra = {}) => ({
-    status: "ERROR",
-    failure,
-    lines: [],
-    durationS: elapsed(),
-    shotsDir: null,
-    ...extra,
-  });
-  const needsSignIn = flowNeedsSignIn(snap.text);
-  if (needsSignIn && !account) return fail("needs a signed-in app, and the run has no account");
-  const reset = path.join(snap.dir, ".reset.yaml");
-  fs.writeFileSync(reset, scenarioResetYaml(platform, { stopAfter: needsSignIn }), {
-    mode: 0o600,
-  });
-  // The reset, then the sign-in when the flow needs it: null when both
-  // passed, else the row's failure ({failure, resetFailed}).
   const setup = async (attempt) => {
     const sfx = attempt === 1 ? "" : `-${attempt}`;
     if (late()) return { failure: LATE };
@@ -454,7 +632,7 @@ async function runSnapshot(
     const signedIn = await runStepFlow(ctx, {
       platform,
       maestro: maestroIn(`sign-in-${attempt}`).run,
-      file: path.join(snap.dir, SIGN_IN_WRAPPER),
+      file: path.join(dir, SIGN_IN_WRAPPER),
       junit: sj,
       log: sl,
       epoch,
@@ -462,9 +640,61 @@ async function runSnapshot(
     if (!signedIn) return { failure: late() ? LATE : "the lane's sign-in before this flow failed" };
     return null;
   };
-  const first = await setup(1);
+  return { maestroIn, io, late, setup };
+}
+
+const LATE = "the session's time ran out before this run finished";
+
+/**
+ * Reset the app, sign in when the flow needs it (the vetted helper, through
+ * its wrapper in the snapshot), then run the snapshot's flow. An adb-drop
+ * retry repeats all three, so it starts from the same app state as the first
+ * attempt. Each Maestro call works in a directory of its own under
+ * <snapshot>/out/ (reset-<attempt>, sign-in-<attempt>, flow-<attempt>): a
+ * flow's screenshots are then only that attempt's. With <deadlineMs> (a
+ * session's cap) no step starts after it and none runs past it. Returns
+ * {status, failure, lines, durationS, resetFailed, shotsDir}. Throws
+ * Interrupt.
+ */
+async function runSnapshot(
+  ctx,
+  { platform, deviceId, account, snap, label, tag, deadlineMs = null },
+) {
+  const { deps } = ctx;
+  const fs = deps.fs;
+  const secrets = account ? { password: account.password } : {};
+  const started = deps.nowMs();
+  const epoch = nextRunEpoch(ctx);
+  const elapsed = () => Math.round((deps.nowMs() - started) / 1000);
+  const fail = (failure, extra = {}) => ({
+    status: "ERROR",
+    failure,
+    lines: [],
+    durationS: elapsed(),
+    shotsDir: null,
+    ...extra,
+  });
+  const needsSignIn = flowNeedsSignIn(snap.text);
+  if (needsSignIn && !account) return fail("needs a signed-in app, and the run has no account");
+  const reset = path.join(snap.dir, ".reset.yaml");
+  fs.writeFileSync(reset, scenarioResetYaml(platform, { stopAfter: needsSignIn }), {
+    mode: 0o600,
+  });
+  const kit = scenarioKit(ctx, {
+    platform,
+    deviceId,
+    account,
+    dir: snap.dir,
+    tag,
+    label,
+    needsSignIn,
+    reset,
+    epoch,
+    deadlineMs,
+  });
+  const first = await kit.setup(1);
   if (first) return fail(first.failure, first.resetFailed ? { resetFailed: true } : {});
-  const [junit, log] = io("flow");
+  const [junit, log] = kit.io("flow");
   rmQuiet(fs, junit);
   // Each attempt (an adb-drop retry is a second one) has its own output dir
   // and draws its RUN_ID from the run's counter: the first one has <epoch>.
@@ -474,10 +704,10 @@ async function runSnapshot(
   const flowMaestro = async (file, j, l, e) => {
     attempt += 1;
     if (attempt > 1) {
-      retrySetup = await setup(attempt);
+      retrySetup = await kit.setup(attempt);
       if (retrySetup) return { code: 1, timedOut: false };
     }
-    const m = maestroIn(`flow-${attempt}`);
+    const m = kit.maestroIn(`flow-${attempt}`);
     shotsDir = m.dir;
     return m.run(file, j, l, e);
   };
@@ -494,8 +724,163 @@ async function runSnapshot(
   if (retrySetup) {
     return fail(`${retrySetup.failure} (before its retry for an adb drop)`, { lines: out.lines });
   }
-  const failure = out.status !== "PASS" && late() ? LATE : out.failure;
+  const failure = out.status !== "PASS" && kit.late() ? LATE : out.failure;
   return { ...out, failure, durationS: elapsed(), shotsDir };
+}
+
+// The step statuses a sequence's result and row may carry.
+export const NOT_RUN = "NOT RUN";
+
+function worstOf(statuses) {
+  if (statuses.includes("FAIL")) return "FAIL";
+  if (statuses.includes("ERROR")) return "ERROR";
+  return statuses.length && statuses.every((x) => x === "PASS") ? "PASS" : "ERROR";
+}
+
+/**
+ * The probes' context for one sequence: the device, the lane's built app,
+ * the sequence's start (for `log`), and a cache that resolves the iOS
+ * container and process name once.
+ */
+function probeContext(ctx, { platform, deviceId, account, root, startMs, deadlineMs }) {
+  const { deps } = ctx;
+  return {
+    platform,
+    bins: {
+      adb: ctx.bins?.adb,
+      xcrun: ctx.bins?.xcrun,
+      ...(deps.xattrPath ? { xattr: deps.xattrPath } : {}),
+      ...(deps.plutilPath ? { plutil: deps.plutilPath } : {}),
+    },
+    serial: deviceId,
+    udid: deviceId,
+    apk: androidApkPath(root),
+    app: iosAppPath(root),
+    startMs,
+    secrets: account ? { password: account.password } : {},
+    cache: {},
+    deadlineMs,
+    nowMs: deps.nowMs,
+  };
+}
+
+/**
+ * One sequence on the device: one reset and (unless it says no-sign-in) one
+ * sign-in, then each step in order with nothing reset between them. Every
+ * flow step shares the sequence's RUN_ID, since a later step finds what an
+ * earlier one made. A flow step gets runFlowOnce's adb-drop retry of that
+ * flow alone: the app's state is the one the step before left. The first step
+ * that doesn't pass ends the sequence; the rest are NOT RUN. Returns
+ * {status, failure, durationS, steps, lines, shotsDirs, resetFailed}. Throws
+ * Interrupt.
+ */
+export async function runSequence(
+  ctx,
+  { platform, deviceId, account, root, seq, label, tag, deadlineMs = null },
+) {
+  const { deps } = ctx;
+  const fs = deps.fs;
+  const secrets = account ? { password: account.password } : {};
+  const startMs = deps.nowMs();
+  const elapsed = () => Math.round((deps.nowMs() - startMs) / 1000);
+  const steps = seq.steps.map((step) => ({
+    kind: step.kind,
+    label: stepLabel(step),
+    status: NOT_RUN,
+  }));
+  const lines = [];
+  const shotsDirs = [];
+  const fail = (failure, extra = {}) => ({
+    status: "ERROR",
+    failure,
+    durationS: elapsed(),
+    steps,
+    lines,
+    shotsDirs,
+    ...extra,
+  });
+  if (seq.needsSignIn && !account) return fail("needs a signed-in app, and the run has no account");
+  const epoch = nextRunEpoch(ctx);
+  const reset = path.join(seq.dir, ".reset.yaml");
+  fs.writeFileSync(reset, scenarioResetYaml(platform, { stopAfter: seq.needsSignIn }), {
+    mode: 0o600,
+  });
+  const kit = scenarioKit(ctx, {
+    platform,
+    deviceId,
+    account,
+    dir: seq.dir,
+    tag,
+    label,
+    needsSignIn: seq.needsSignIn,
+    reset,
+    epoch,
+    deadlineMs,
+  });
+  const first = await kit.setup(1);
+  if (first) return fail(first.failure, first.resetFailed ? { resetFailed: true } : {});
+  const probes = probeContext(ctx, {
+    platform,
+    deviceId,
+    account,
+    root,
+    startMs,
+    deadlineMs,
+  });
+  const exec = (cmd, args, { timeoutMs }) =>
+    deps.run(cmd, args, {
+      cwd: ctx.cwd,
+      env: ctx.devEnv,
+      timeoutMs,
+      capture: true,
+      stderrFile: ctx.stepLog ?? null,
+    });
+  let failure = null;
+  for (const [i, step] of seq.steps.entries()) {
+    const row = steps[i];
+    const n = i + 1;
+    if (kit.late()) {
+      failure = LATE;
+      break;
+    }
+    await ctx.checkpoint();
+    if (step.kind === "flow") {
+      const m = kit.maestroIn(`step-${n}`);
+      shotsDirs.push(m.dir);
+      const [junit, log] = kit.io(`step-${n}`);
+      rmQuiet(fs, junit);
+      const out = await runFlowOnce(ctx, {
+        platform,
+        maestro: m.run,
+        flowPath: step.snap.file,
+        label: `${label} step ${n}: ${step.flow}`,
+        junit,
+        log,
+        epochFor: () => epoch,
+        secrets,
+      });
+      row.status = out.status;
+      if (out.failure) row.detail = out.failure;
+      lines.push(...out.lines.map((l) => `step ${n}: ${l}`));
+    } else {
+      ctx.log(`scenario: ${platform} ${label} step ${n}: ${row.label}`);
+      const { kind: _kind, ...probe } = step;
+      const r = await runProbe(probe, probes, { exec, fs });
+      row.status = r.status;
+      row.detail = r.detail;
+      row.output = r.output;
+      row.excerpt = r.excerpt;
+      if (r.count != null) row.count = r.count;
+      ctx.log(`scenario: ${platform} ${label} step ${n}: ${r.status} (${r.detail})`);
+    }
+    if (row.status !== "PASS") {
+      failure = sanitizeLine(`step ${n} (${row.label}): ${row.detail ?? row.status}`, secrets);
+      break;
+    }
+  }
+  const ran = steps.filter((x) => x.status !== NOT_RUN).map((x) => x.status);
+  const status = failure === LATE ? "ERROR" : worstOf(ran);
+  return { status, failure, durationS: elapsed(), steps, lines, shotsDirs };
 }
 
 /**
@@ -611,8 +996,11 @@ export async function serveRequests(ctx, platform, loop, { dirs, deviceId, accou
             : "this session's time is up; write your summary now",
         ],
       };
-    } else if (!DEVICE_FLOW_FILE_RE.test(name)) {
-      result = { status: "REJECTED", errors: ["name a flow as flows/NN-<slug>.yaml"] };
+    } else if (!DEVICE_FLOW_FILE_RE.test(name) && !isSequenceName(name)) {
+      result = {
+        status: "REJECTED",
+        errors: ["name a flow as flows/NN-<slug>.yaml, or a sequence as flows/NN-<slug>.seq.yaml"],
+      };
     } else if (loop.runs >= meta.knobs.scenarioRuns) {
       loop.capHitAt ??= deps.nowMs();
       result = {
@@ -621,6 +1009,8 @@ export async function serveRequests(ctx, platform, loop, { dirs, deviceId, accou
           `this session's ${meta.knobs.scenarioRuns} runs are used up; write your summary now`,
         ],
       };
+    } else if (isSequenceName(name)) {
+      result = await serveSequence(ctx, platform, loop, { dirs, deviceId, account, root, n, name });
     } else {
       const tag = `req-${n}`;
       const snap = snapshotFlow(ctx, { platform, dirs, root, name, tag });
@@ -675,6 +1065,70 @@ export async function serveRequests(ctx, platform, loop, { dirs, deviceId, accou
   }
 }
 
+/** A sequence's steps as a device-run answer or a row holds them. */
+function stepsForResult(steps, { output = true } = {}) {
+  return steps.slice(0, STEP_LINES_MAX).map((x) => ({
+    kind: x.kind,
+    label: x.label,
+    status: x.status,
+    ...(x.detail ? { detail: x.detail } : {}),
+    ...(x.excerpt ? { excerpt: x.excerpt } : {}),
+    ...(output && x.output ? { output: x.output } : {}),
+    ...(Number.isInteger(x.count) ? { count: x.count } : {}),
+  }));
+}
+
+/** One device-run request of a sequence: snapshot, validate, run, answer. */
+async function serveSequence(ctx, platform, loop, { dirs, deviceId, account, root, n, name }) {
+  const tag = `req-${n}`;
+  const seq = snapshotSequence(ctx, { platform, dirs, root, name, tag });
+  if (!seq.ok) {
+    ctx.log(`scenario: ${platform} request ${n} (${name}) rejected by the validator`);
+    return { status: "REJECTED", errors: seq.errors };
+  }
+  // One sequence is one run, however many steps it has.
+  loop.runs += 1;
+  const out = await runSequence(ctx, {
+    platform,
+    deviceId,
+    account,
+    root,
+    seq,
+    label: `scenario try ${n}: ${name}`,
+    tag: `scenario-${tag}`,
+    deadlineMs: loop.deadlineMs,
+  });
+  if (out.resetFailed) loop.runs -= 1;
+  const prefix = `${n}-${flowSlug(name)}`;
+  const shots = [];
+  const skipped = [];
+  const offer = async (file, shotName) => {
+    const r = await offerShot(ctx, file, dirs.iterShots, shotName);
+    if (r.name) shots.push(r.name);
+    else skipped.push(r.skipped);
+  };
+  const screen = path.join(seq.dir, "out", "screen.png");
+  if (await screencapTo(ctx, { platform, deviceId, file: screen })) {
+    await offer(screen, `${prefix}.png`);
+  }
+  // Each flow step's own screenshots, ten at most across the sequence.
+  let left = 10;
+  for (const [i, d] of out.shotsDirs.entries()) {
+    for (const shot of maestroShots(ctx.deps.fs, d, `${prefix}-s${i + 1}`).slice(0, left)) {
+      await offer(shot.file, shot.name);
+      left -= 1;
+    }
+  }
+  return {
+    status: out.status,
+    failure: out.failure ?? null,
+    steps: stepsForResult(out.steps),
+    junit: out.lines ?? [],
+    screenshots: shots.map((x) => `iter-shots/${x}`),
+    ...(skipped.length ? { screenshotsSkipped: skipped } : {}),
+  };
+}
+
 // ── the session ─────────────────────────────────────────────────────────────
 
 /** The session's prompt: the instructions, then this platform's sections as data. */
@@ -698,16 +1152,7 @@ export function composeScenarioInput({ promptText, platform, sections, envelope,
 
 /** The session's summary as device-output.json may hold it: scanned, capped. */
 export function sanitizeSummary(text, secrets = {}) {
-  let t = String(text ?? "")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ")
-    .trim();
-  const pw = secrets.password;
-  const hits = scanLaneText(t, { devicePassword: typeof pw === "string" ? pw : "" });
-  if (typeof pw === "string" && pw.length >= 4 && t.includes(pw)) hits.push("password");
-  if (hits.length) return `[withheld: matched ${[...new Set(hits)].join(", ")}]`;
-  if (t.length > SUMMARY_MAX) t = `${t.slice(0, SUMMARY_MAX - 1)}…`;
-  return t;
+  return filterLaneText(text, secrets, SUMMARY_MAX);
 }
 
 /**
@@ -846,6 +1291,9 @@ async function runSession(
       minutes: Math.floor(capMs / MINUTE_MS),
       examples: dirs.exampleNames.map((n) => `examples/${n}`),
       signIn: `../${SIGN_IN_WRAPPER}`,
+      // The keep-state sign-in for a sequence's flows; null when the PR
+      // head's sign-in helper couldn't be turned into one (writeHelpers).
+      signInKeep: dirs.keepSignIn ? `../${SIGN_IN_KEEP}` : null,
       // Whether the supervisor put a photo in the device's library
       // (device-lane.mjs seedMedia): false when FACTORY_DEVICE_SEED_MEDIA=0
       // or the seeding failed, and the prompt says what to do then.
@@ -982,7 +1430,7 @@ export async function finalPass(
   const fs = ctx.deps.fs;
   const rows = [];
   let index = startIndex;
-  for (const name of listFlowNames(fs, dirs.flows)) {
+  for (const name of listScenarioNames(fs, dirs.flows)) {
     // A flow the session retired: `# device-lane: skip` on its first line.
     if (isRetired(fs, path.join(dirs.flows, name))) {
       ctx.log(`scenario: ${platform}: ${name} is marked skip; not run`);
@@ -990,6 +1438,20 @@ export async function finalPass(
     }
     index += 1;
     const label = `scenario: ${name}`;
+    if (isSequenceName(name)) {
+      const row = await finalSequenceRow(ctx, platform, {
+        dirs,
+        deviceId,
+        account,
+        root,
+        name,
+        index,
+        label,
+      });
+      rows.push(row);
+      onRow?.(row);
+      continue;
+    }
     const snap = snapshotFlow(ctx, { platform, dirs, root, name, tag: `final-${name}` });
     let row;
     if (!snap.ok) {
@@ -1029,6 +1491,45 @@ export async function finalPass(
   return rows;
 }
 
+/**
+ * One sequence in the final pass: one row, with a line per step. Its probe
+ * outputs (filtered, as the session saw them) are on the row: captured by
+ * the supervisor in this pass, with no session alive.
+ */
+async function finalSequenceRow(
+  ctx,
+  platform,
+  { dirs, deviceId, account, root, name, index, label },
+) {
+  const seq = snapshotSequence(ctx, { platform, dirs, root, name, tag: `final-${name}` });
+  if (!seq.ok) {
+    return {
+      name: label,
+      status: "ERROR",
+      durationS: 0,
+      failure: sanitizeLine(`rejected by the validator: ${seq.errors[0] ?? "invalid"}`),
+    };
+  }
+  const out = await runSequence(ctx, {
+    platform,
+    deviceId,
+    account,
+    root,
+    seq,
+    label,
+    tag: `scenario-final-${String(index).padStart(2, "0")}`,
+  });
+  await captureShot(ctx, { platform, deviceId, index, flow: `scenario-${name}` });
+  return {
+    name: label,
+    status: out.status,
+    durationS: out.durationS ?? 0,
+    failure: out.failure ?? null,
+    dispatched: true,
+    steps: stepsForResult(out.steps),
+  };
+}
+
 export const SKIP_MARK = /^#\s*device-lane:\s*skip\s*$/;
 
 function isRetiredText(text) {
@@ -1054,6 +1555,19 @@ function formatResult(n, r) {
   if (Array.isArray(r.errors) && r.errors.length) {
     lines.push("errors:", ...r.errors.map((e) => `- ${e}`));
   }
+  if (Array.isArray(r.steps) && r.steps.length) {
+    lines.push("steps:");
+    r.steps.forEach((st, i) => {
+      const detail = st.detail ? ` — ${st.detail}` : "";
+      lines.push(`${i + 1}. ${st.status} ${st.label}${detail}`);
+      if (st.output)
+        lines.push(
+          ...String(st.output)
+            .split("\n")
+            .map((l) => `   | ${l}`),
+        );
+    });
+  }
   if (Array.isArray(r.junit) && r.junit.length) lines.push("junit:", ...r.junit);
   if (Array.isArray(r.screenshots) && r.screenshots.length) {
     lines.push(
@@ -1069,7 +1583,7 @@ function formatResult(n, r) {
 }
 
 /**
- * `device-lane.mjs device-run --dir D --timeout-sec N -- <flows/x.yaml | --wait n>`:
+ * `device-lane.mjs device-run --dir D --timeout-sec N -- <flows/x[.seq].yaml | --wait n>`:
  * drop a request, wait for its result, print it. Runs nothing itself.
  */
 export async function deviceRunMain(
@@ -1091,7 +1605,7 @@ export async function deviceRunMain(
   const dir = opt("--dir");
   const timeoutSec = Number(opt("--timeout-sec"));
   const usage = {
-    text: "usage: device-run flows/NN-<slug>.yaml | device-run --wait <n>\n",
+    text: "usage: device-run flows/NN-<slug>.yaml | device-run flows/NN-<slug>.seq.yaml | device-run --wait <n>\n",
     exitCode: 2,
   };
   if (!dir || !path.isAbsolute(dir) || !Number.isInteger(timeoutSec) || timeoutSec <= 0)
@@ -1105,7 +1619,12 @@ export async function deviceRunMain(
     }
   } else if (rest.length === 1) {
     const flow = rest[0].replace(/^\.\//, "");
-    if (!/^flows\/[^/]+$/.test(flow) || !DEVICE_FLOW_FILE_RE.test(flow.slice(6))) return usage;
+    if (
+      !/^flows\/[^/]+$/.test(flow) ||
+      !(DEVICE_FLOW_FILE_RE.test(flow.slice(6)) || isSequenceName(flow.slice(6)))
+    ) {
+      return usage;
+    }
     if (!fs.existsSync(path.join(dir, flow))) {
       return { text: `device-run: ${flow} doesn't exist; Write it first\n`, exitCode: 2 };
     }

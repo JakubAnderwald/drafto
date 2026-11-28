@@ -884,7 +884,38 @@ function shapeDeviceFlow(raw) {
     dispatched: f.dispatched === true,
     // A scenario final-pass row, run or rejected (device-scenario.mjs).
     scenario: f.scenario === true,
+    // A sequence's steps (device-scenario.mjs runSequence): a flow or a
+    // probe each, with its status, the expectation's result and a short
+    // excerpt of the filtered output. The full output stays in the file.
+    steps: Array.isArray(f.steps) ? f.steps.slice(0, DEVICE_STEPS_MAX).map(shapeDeviceStep) : [],
   };
+}
+
+const DEVICE_STEPS_MAX = 20;
+const DEVICE_STEP_STATUSES = new Set(["PASS", "FAIL", "ERROR", "NOT RUN"]);
+
+function shapeDeviceStep(raw) {
+  const st = raw !== null && typeof raw === "object" ? raw : {};
+  const text = (v, max) =>
+    typeof v === "string" && v.trim() ? capText(firstLine(v).trim(), max) : null;
+  return {
+    kind: st.kind === "probe" ? "probe" : "flow",
+    label: text(st.label, 160) ?? "(unnamed step)",
+    status: DEVICE_STEP_STATUSES.has(st.status) ? st.status : "ERROR",
+    detail: text(st.detail, 200),
+    excerpt: st.kind === "probe" ? text(st.excerpt, 200) : null,
+  };
+}
+
+// One step line under a sequence's row: "probe xattr Documents/x → "y"
+// present: PASS", then the excerpt. Untrusted text: inline() defangs it.
+// Backticks are dropped from all three, so the excerpt's code span can't be
+// opened early or left open.
+function deviceStepLine(st) {
+  const plain = (t, max) => inline(t, max).replace(/`/g, "");
+  const detail = st.detail ? ` → ${plain(st.detail, 200)}` : "";
+  const excerpt = st.excerpt ? ` (\`${plain(st.excerpt, 200)}\`)` : "";
+  return `  - ${plain(st.label, 160)}${detail}: ${st.status}${excerpt}`;
 }
 
 // Whether a platform is in its scenario session (phase b): device-lane.mjs
@@ -1091,6 +1122,9 @@ function buildDeviceLane(input, secrets, sha) {
         .flatMap(([p, v]) => [
           `${p} ${v.kind}:${v.detail}`,
           ...v.flows.map((f) => `${f.name} ${f.status} ${f.failure ?? ""}`),
+          ...v.flows.flatMap((f) =>
+            f.steps.map((st) => `${st.label} ${st.detail ?? ""} ${st.excerpt ?? ""}`),
+          ),
           ...v.notes,
           ...(v.scenario?.summary ? [v.scenario.summary] : []),
         ])
@@ -1235,6 +1269,7 @@ function deviceDetailsText(lane) {
       const secs = f.durationS == null ? "" : ` (${f.durationS} s)`;
       const why = f.failure ? `: ${inline(firstLine(f.failure), 300)}` : "";
       lines.push(`- ${f.status} \`${inline(f.name, 120).replace(/`/g, "")}\`${secs}${why}`);
+      for (const st of f.steps) lines.push(deviceStepLine(st));
     }
     if (v.flows.length > shown.length) lines.push(`- …and ${v.flows.length - shown.length} more.`);
     if (!v.flows.length) lines.push("_No flow ran._");
@@ -1253,6 +1288,10 @@ function deviceDetailsText(lane) {
             : rerun
               ? "the supervisor validated them and ran the valid ones again after the session ended."
               : "none passed the supervisor's validation, so none ran.";
+      }
+      if (rows.some((f) => f.steps.some((st) => st.kind === "probe"))) {
+        text +=
+          " Probe results were captured by the supervisor in that run, as the screenshots were.";
       }
       lines.push("", `${text}_`);
       if (v.scenario.summary) lines.push("", closeFences(defang(v.scenario.summary)));
