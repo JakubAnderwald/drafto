@@ -888,6 +888,14 @@ function shapeDevicePlatform(v) {
         }
       : null,
     flows: Array.isArray(v.flows) ? v.flows.map(shapeDeviceFlow) : [],
+    // The supervisor's own short notes on the platform, such as a photo it
+    // couldn't seed (device-lane.mjs seedMedia).
+    notes: Array.isArray(v.notes)
+      ? v.notes
+          .filter((n) => typeof n === "string" && n.trim())
+          .slice(0, DEVICE_NOTES_MAX)
+          .map((n) => capText(firstLine(n).trim(), 200))
+      : [],
     // Phase (b), the scenario's steps (device-scenario.mjs): the session's
     // state and its summary. Its flows are in `flows`, named `scenario: …`.
     scenario:
@@ -905,6 +913,39 @@ function shapeDevicePlatform(v) {
 }
 
 const DEVICE_SUMMARY_MAX = 4096;
+const DEVICE_NOTES_MAX = 5;
+
+const nonNegative = (n) => (Number.isInteger(n) && n >= 0 ? n : 0);
+
+// device-output.json's `cleanup` (device-lane.mjs cleanUpRunData): counts and
+// how many errors, never their text. null when it was skipped or is missing.
+function shapeDeviceCleanup(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw.skipped) return null;
+  return {
+    notebooks: nonNegative(raw.notebooks),
+    notes: nonNegative(raw.notes),
+    left: nonNegative(raw.left),
+    errors: Array.isArray(raw.errors) ? raw.errors.length : 0,
+  };
+}
+
+function countText(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** The one clean-up line under the device results, or null. */
+export function deviceCleanupLine(cleanup) {
+  if (!cleanup) return null;
+  const { notebooks, notes, left, errors } = cleanup;
+  const removed =
+    notebooks || notes
+      ? `removed ${countText(notebooks, "notebook", "notebooks")} and ${countText(notes, "note", "notes")} from the dev device account`
+      : "nothing to remove from the dev device account";
+  const extra = [];
+  if (left) extra.push(`${countText(left, "row", "rows")} left for the next run`);
+  if (errors) extra.push(`${countText(errors, "error", "errors")} (see device-output.json)`);
+  return `Cleanup: ${removed}${extra.length ? `; ${extra.join("; ")}` : ""}.`;
+}
 const DEVICE_SCENARIO_STATES = {
   running: "still running",
   done: "done",
@@ -951,6 +992,7 @@ function buildDeviceLane(input, secrets, sha) {
         .flatMap(([p, v]) => [
           `${p} ${v.kind}:${v.detail}`,
           ...v.flows.map((f) => `${f.name} ${f.status} ${f.failure ?? ""}`),
+          ...v.notes,
           ...(v.scenario?.summary ? [v.scenario.summary] : []),
         ])
         .join("\n")
@@ -995,6 +1037,8 @@ function buildDeviceLane(input, secrets, sha) {
     partial: Object.values(platforms).some((v) => v.kind !== "done"),
     effective: worst(verdicts),
     gaps,
+    // Shown only with platform results; never part of the verdict.
+    cleanup: covered ? shapeDeviceCleanup(output?.cleanup) : null,
   };
 }
 
@@ -1027,6 +1071,7 @@ function deviceNote(lane, v, runningNote) {
     parts.push("no flow ran");
   }
   if (v.build) parts.push(nativeText(v.build));
+  parts.push(...v.notes);
   return parts.join("; ");
 }
 
@@ -1058,6 +1103,7 @@ function deviceDetailsText(lane) {
       if (v.build.durationS != null) head.push(`build ${v.build.durationS} s`);
       head.push(nativeText(v.build));
     }
+    for (const n of v.notes) head.push(inline(n, 200));
     lines.push(head.join(" · "), "");
     const shown = v.flows.slice(0, DEVICE_FLOWS_MAX);
     for (const f of shown) {
@@ -1088,6 +1134,8 @@ function deviceDetailsText(lane) {
     }
     lines.push("");
   }
+  const cleanup = deviceCleanupLine(lane.cleanup);
+  if (cleanup) lines.push(`_${cleanup}_`);
   return closeFences(lines.join("\n").trimEnd());
 }
 

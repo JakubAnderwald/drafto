@@ -80,8 +80,11 @@ import {
   guardedRun,
   mutateLedger,
   runSimUdid,
+  ANDROID_MEDIA_PATH,
+  MEDIA_FIXTURE,
 } from "../lib/device-lane.mjs";
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
+import { fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
@@ -207,9 +210,17 @@ function makeHarness() {
     clock: Date.now(),
   };
   const ok = (stdout = "") => ({ code: 0, stdout, timedOut: false });
+  // The dev device account, behind the clean-up's injected fetch. `at` is how
+  // many execs had run when the request went out, for ordering checks.
+  state.supabase = fakeSupabase({ email: EMAIL, password: PASSWORD });
+  state.fetches = [];
   const deps = {
     env,
     fs: nodeFs,
+    fetch: (url, init) => {
+      state.fetches.push({ url: String(url), at: state.calls.length });
+      return state.supabase.fetch(url, init);
+    },
     pid: TICK_PID,
     now: () => new Date(state.clock).toISOString(),
     nowMs: () => state.clock,
@@ -671,11 +682,13 @@ describe("supervisor", () => {
     const disk = readJson(path.join(runDir, OUTPUT_FILE));
     assert.deepEqual(disk, output);
     assert.deepEqual(Object.keys(disk).sort(), [
+      "cleanup",
       "finishedAt",
       "issue",
       "mode",
       "platforms",
       "pr",
+      "runEpochs",
       "runId",
       "sha",
       "startedAt",
@@ -3146,5 +3159,345 @@ describe("scenario sessions", () => {
     );
     assert.equal(waited.exitCode, 1);
     assert.match(waited.text, /request 4 \(flows\/01-a\.yaml\): FAIL\nfailure: x\nruns left: 2/);
+  });
+});
+
+describe("media seeding", () => {
+  const isAdb = (c, word) => path.basename(c.cmd) === "adb" && c.args.includes(word);
+  const isXcrun = (c, word) => path.basename(c.cmd) === "xcrun" && c.args.includes(word);
+  const indexOf = (pred) => h.calls.findIndex(pred);
+  const SCAN = [
+    "shell",
+    "content",
+    "call",
+    "--uri",
+    "content://media",
+    "--method",
+    "scan_volume",
+    "--arg",
+    "external_primary",
+  ];
+
+  it("Android: pushes the fixture into Pictures and scans it, after the install, before the flows", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    const { output } = await startAndSupervise();
+    const root = deviceRootFor(h.knobs, "android");
+    const push = indexOf((c) => isAdb(c, "push"));
+    const scan = indexOf((c) => isAdb(c, "scan_volume"));
+    assert.deepEqual(h.calls[push].args, [
+      "-s",
+      EMULATOR_SERIAL,
+      "push",
+      path.join(root, MEDIA_FIXTURE),
+      ANDROID_MEDIA_PATH,
+    ]);
+    assert.equal(MEDIA_FIXTURE, "apps/mobile/e2e/fixtures/attachment-photo.jpg");
+    assert.equal(ANDROID_MEDIA_PATH, "/sdcard/Pictures/drafto-fixture.jpg");
+    assert.deepEqual(h.calls[scan].args, ["-s", EMULATOR_SERIAL, ...SCAN]);
+    const install = indexOf((c) => isAdb(c, "install"));
+    const maestro = indexOf((c) => path.basename(c.cmd) === "maestro");
+    assert.ok(
+      install < push && push < scan && scan < maestro,
+      `${install} ${push} ${scan} ${maestro}`,
+    );
+    assert.equal(
+      indexOf((c) => isAdb(c, "broadcast")),
+      -1,
+      "no fallback after a good scan",
+    );
+    assert.equal(output.platforms.android.notes, undefined);
+  });
+
+  it("Android: a failed MediaStore scan falls back to the scan broadcast", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    h.onRun = (cmd, args) =>
+      path.basename(cmd) === "adb" && args.includes("scan_volume")
+        ? { code: 0, stdout: "Error while accessing provider:media", timedOut: false }
+        : null;
+    const { output } = await startAndSupervise();
+    const cast = h.calls.find((c) => isAdb(c, "broadcast"));
+    assert.deepEqual(cast.args, [
+      "-s",
+      EMULATOR_SERIAL,
+      "shell",
+      "am",
+      "broadcast",
+      "-a",
+      "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+      "-d",
+      `file://${ANDROID_MEDIA_PATH}`,
+    ]);
+    assert.equal(output.platforms.android.notes, undefined);
+    assert.equal(output.platforms.android.verdict, "PASS");
+  });
+
+  it("iOS: simctl addmedia on the run's simulator, after the install, before the flows", async () => {
+    const { output } = await startAndSupervise();
+    const root = deviceRootFor(h.knobs, "ios");
+    const add = indexOf((c) => isXcrun(c, "addmedia"));
+    assert.deepEqual(h.calls[add].args, [
+      "simctl",
+      "addmedia",
+      h.udid,
+      path.join(root, MEDIA_FIXTURE),
+    ]);
+    const install = indexOf((c) => isXcrun(c, "install"));
+    const erase = indexOf((c) => isXcrun(c, "erase"));
+    const maestro = indexOf((c) => path.basename(c.cmd) === "maestro");
+    assert.ok(erase < install && install < add && add < maestro);
+    assert.equal(output.platforms.ios.notes, undefined);
+  });
+
+  it("a failure is a note on the platform, never a failure, and the report shows it", async () => {
+    h.onRun = (cmd, args) =>
+      path.basename(cmd) === "xcrun" && args.includes("addmedia")
+        ? { code: 2, stdout: "", timedOut: false }
+        : null;
+    const { output, runDir } = await startAndSupervise();
+    const ios = output.platforms.ios;
+    assert.deepEqual(ios.notes, ["photo not seeded: simctl addmedia exited 2"]);
+    assert.equal(ios.state, "done");
+    assert.equal(ios.verdict, "PASS");
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(classifyDeviceRun({ exit, output }).state, "done:PASS");
+    const text = renderOutput(output, { runDir, secrets: { devicePassword: PASSWORD } });
+    assert.ok(text.includes("photo not seeded: simctl addmedia exited 2"), text);
+  });
+
+  it("Android: a push that fails, or a scan and broadcast that both fail, is a note", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    h.onRun = (cmd, args) =>
+      path.basename(cmd) === "adb" && (args.includes("scan_volume") || args.includes("broadcast"))
+        ? { code: 1, stdout: "", timedOut: false }
+        : null;
+    const { output } = await startAndSupervise();
+    assert.deepEqual(output.platforms.android.notes, [
+      "photo pushed but not scanned into the gallery: the broadcast exited 1",
+    ]);
+    assert.equal(output.platforms.android.verdict, "PASS");
+  });
+
+  it("a PR head without the fixture: a note, and nothing is pushed", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    rmSync(path.join(deviceRootFor(h.knobs, "android"), MEDIA_FIXTURE));
+    const { output } = await startAndSupervise();
+    assert.deepEqual(output.platforms.android.notes, [
+      "photo not seeded: the PR head has no fixture photo",
+    ]);
+    assert.equal(
+      indexOf((c) => isAdb(c, "push")),
+      -1,
+    );
+    assert.equal(output.platforms.android.state, "done");
+  });
+
+  it("FACTORY_DEVICE_SEED_MEDIA=0 seeds nothing", async () => {
+    h.env.FACTORY_DEVICE_SEED_MEDIA = "0";
+    h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
+    const { output } = await startAndSupervise();
+    assert.equal(
+      indexOf((c) => isAdb(c, "push") || isXcrun(c, "addmedia")),
+      -1,
+    );
+    assert.equal(output.platforms.android.state, "done");
+    assert.equal(readDeviceKnobs({ FACTORY_DEVICE_SEED_MEDIA: "0" }).seedMedia, false);
+    assert.equal(readDeviceKnobs({}).seedMedia, true);
+  });
+});
+
+describe("dev account clean-up after the run", () => {
+  const hoursAgo = (n) => new Date(h.clock - n * 3_600_000).toISOString();
+  function seedAccount(extra = {}) {
+    const first = Math.floor(h.clock / 1000);
+    const run = { id: uuidFor(101), name: `NB ${first}`, updated_at: hoursAgo(0) };
+    const later = { id: uuidFor(102), name: `NB ${first + 1}`, updated_at: hoursAgo(0) };
+    const earlier = { id: uuidFor(103), name: `NB ${first - 600}`, updated_at: hoursAgo(1) };
+    const stale = { id: uuidFor(104), name: "NB 1764000000", updated_at: hoursAgo(30) };
+    h.supabase = fakeSupabase({
+      email: EMAIL,
+      password: PASSWORD,
+      notebooks: [run, later, earlier, stale],
+      notes: [
+        { id: uuidFor(201), notebook_id: run.id, title: "Untitled", updated_at: hoursAgo(0) },
+        {
+          id: uuidFor(202),
+          notebook_id: earlier.id,
+          title: `Note ${first + 1}`,
+          updated_at: hoursAgo(0),
+          is_trashed: true,
+        },
+      ],
+      ...extra,
+    });
+    return { first, run, later, earlier, stale };
+  }
+
+  it("runs once the devices are down, removes the run's and stale data, records its epochs", async () => {
+    const seeded = seedAccount();
+    h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
+    const { output, runDir } = await startAndSupervise();
+    // The RUN_IDs Maestro got are exactly the range recorded.
+    const ids = callsOf("maestro").map((c) => Number(/^RUN_ID=(\d+)$/.exec(c.args.at(-3))?.[1]));
+    assert.ok(ids.every(Number.isInteger), JSON.stringify(ids));
+    assert.deepEqual(output.runEpochs, { first: Math.min(...ids), last: Math.max(...ids) });
+    assert.equal(output.runEpochs.first, seeded.first);
+    // `run` and `later` (this run's epochs), `stale` (30 h); `earlier` stays,
+    // but this run's (trashed) note in it goes.
+    assert.deepEqual(output.cleanup, { notebooks: 3, notes: 2, left: 0, errors: [] });
+    assert.deepEqual(
+      h.supabase.db.notebooks.map((n) => n.id),
+      [seeded.earlier.id],
+    );
+    assert.equal(h.supabase.db.notes.length, 0);
+    // Every request went out after the last device was stopped.
+    const lastStop = h.calls.findLastIndex(
+      (c) =>
+        (path.basename(c.cmd) === "adb" && c.args.includes("emu")) ||
+        (path.basename(c.cmd) === "xcrun" && c.args.includes("shutdown")),
+    );
+    assert.ok(h.fetches.length > 0);
+    assert.ok(
+      h.fetches.every((f) => f.at > lastStop),
+      `${lastStop} ${JSON.stringify(h.fetches)}`,
+    );
+    assert.ok(h.fetches.every((f) => f.url.startsWith(`https://${DEV_REF}.supabase.co/`)));
+    assert.deepEqual(readJson(path.join(runDir, OUTPUT_FILE)).cleanup, output.cleanup);
+    const log = readFileSync(path.join(runDir, "supervisor.log"), "utf8");
+    assert.match(log, /cleanup: removed 3 notebooks and 2 notes/);
+    for (const f of ["supervisor.log", OUTPUT_FILE]) {
+      assert.ok(!readFileSync(path.join(runDir, f), "utf8").includes(PASSWORD), f);
+    }
+    const text = renderOutput(output, { runDir, secrets: { devicePassword: PASSWORD } });
+    assert.ok(
+      text.includes("_Cleanup: removed 3 notebooks and 2 notes from the dev device account._"),
+      text,
+    );
+  });
+
+  it("errors never change the run's verdict", async () => {
+    seedAccount({ password: "not-the-account's" });
+    const { output, runDir } = await startAndSupervise();
+    assert.deepEqual(output.cleanup, {
+      notebooks: 0,
+      notes: 0,
+      left: 0,
+      errors: ["sign-in: HTTP 400"],
+    });
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(exit.error, null);
+    assert.equal(classifyDeviceRun({ exit, output }).state, "done:PASS");
+    // A fetch that throws outright is collected the same way.
+    h.deps.fetch = async () => {
+      throw new Error("boom");
+    };
+    h.calls = [];
+    rmSync(ledgerPath(h.repoRoot), { force: true });
+    const again = await startAndSupervise();
+    assert.deepEqual(again.output.cleanup.errors, ["sign-in: network error"]);
+    assert.equal(again.output.platforms.ios.verdict, "PASS");
+  });
+
+  it("FACTORY_DEVICE_CLEANUP=0 sends nothing", async () => {
+    seedAccount();
+    h.env.FACTORY_DEVICE_CLEANUP = "0";
+    const { output } = await startAndSupervise();
+    assert.deepEqual(output.cleanup, { skipped: "off" });
+    assert.equal(h.fetches.length, 0);
+    assert.equal(h.supabase.db.notebooks.length, 4);
+    assert.equal(readDeviceKnobs({}).cleanup, true);
+  });
+
+  it("no device booted: nothing to clean, nothing sent", async () => {
+    seedAccount();
+    h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
+    rmSync(h.knobs.keystore);
+    writeFileSync(path.join(h.repoRoot, "logs", "factory", "device-config.json"), "{}");
+    const { output } = await startAndSupervise();
+    assert.deepEqual(output.cleanup, { skipped: "nothing-ran" });
+    assert.equal(output.runEpochs, null);
+    assert.equal(h.fetches.length, 0);
+  });
+
+  it("a stopped run is still cleaned", async () => {
+    seedAccount();
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd) => {
+      if (path.basename(cmd) === "maestro" && runDir) {
+        writeFileSync(
+          path.join(runDir, STOP_REQUEST_FILE),
+          JSON.stringify({ reason: "head-moved" }),
+        );
+        process.emit("SIGTERM");
+      }
+      return null;
+    };
+    const r = await start();
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:head-moved");
+    assert.equal(output.cleanup.notebooks, 2, JSON.stringify(output.cleanup));
+  });
+});
+
+describe("cleanup CLI", () => {
+  const old = () => new Date(h.clock - 30 * 3_600_000).toISOString();
+  function seedStale() {
+    const stale = { id: uuidFor(301), name: "Attach NB 1764000000", updated_at: old() };
+    const fresh = { id: uuidFor(302), name: `NB ${Math.floor(h.clock / 1000)}`, updated_at: old() };
+    fresh.updated_at = new Date(h.clock).toISOString();
+    h.supabase = fakeSupabase({
+      email: EMAIL,
+      password: PASSWORD,
+      notebooks: [stale, fresh],
+      notes: [
+        { id: uuidFor(303), notebook_id: stale.id, title: "Attach 1764000000", updated_at: old() },
+      ],
+    });
+  }
+
+  it("--dry-run lists the stale set by name and deletes nothing", async () => {
+    seedStale();
+    const out = await main(["cleanup", "--stale", "--dry-run", "--repo-root", h.repoRoot], h.deps);
+    assert.equal(out.exitCode, 0);
+    assert.equal(
+      out.text,
+      [
+        "Dry run: 1 notebook and 1 note would be removed from the dev device account (stale: untouched for 24 h).",
+        "notebook  Attach NB 1764000000",
+        "note      Attach 1764000000",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(h.supabase.requests.filter((q) => q.method === "DELETE").length, 0);
+    assert.equal(h.supabase.db.notebooks.length, 2);
+  });
+
+  it("without --dry-run removes only the stale set; never prints a secret", async () => {
+    seedStale();
+    const out = await main(["cleanup", "--stale", "--repo-root", h.repoRoot], h.deps);
+    assert.match(out.text, /^Removed 1 notebook and 1 note from the dev device account/);
+    assert.ok(!out.text.includes(PASSWORD));
+    assert.ok(!out.text.includes(EMAIL));
+    assert.deepEqual(
+      h.supabase.db.notebooks.map((n) => n.id),
+      [uuidFor(302)],
+    );
+  });
+
+  it("needs --stale, and names an account problem without a request", async () => {
+    await assert.rejects(main(["cleanup", "--repo-root", h.repoRoot], h.deps), /needs --stale/);
+    chmodSync(h.account, 0o644);
+    const out = await main(["cleanup", "--stale", "--repo-root", h.repoRoot], h.deps);
+    assert.deepEqual(out, { text: "device account file: mode\n", exitCode: 2 });
+    assert.equal(h.fetches.length, 0);
+  });
+
+  it("parseArgv: a bare --dry-run is a switch, --dry-run 1 still a value", () => {
+    assert.equal(parseArgv(["--stale", "--dry-run"])["dry-run"], true);
+    assert.equal(parseArgv(["--dry-run", "--stale"])["dry-run"], true);
+    assert.equal(parseArgv(["--dry-run", "1"])["dry-run"], "1");
+    assert.equal(parseArgv(["--stale"]).stale, true);
   });
 });

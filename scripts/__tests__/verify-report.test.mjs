@@ -15,6 +15,7 @@ import {
   VERIFY_REPORT_MARKER,
   composeDeviceReport,
   composeVerifyReport,
+  deviceCleanupLine,
   deviceShaMarker,
   deviceStateNote,
   parseLaneState,
@@ -3101,5 +3102,90 @@ describe("device lane: the scenario's steps (phase b)", () => {
       0,
       "no second device marker",
     );
+  });
+});
+
+describe("device lane: the supervisor's notes and its clean-up line", () => {
+  function follow(platforms, over = {}) {
+    return composeDeviceReport({
+      sha: SHA,
+      pr: 701,
+      output: deviceOutput(platforms, over),
+      dir: "/runs/dev",
+      secrets: { devicePassword: DEVICE_PASSWORD },
+    });
+  }
+
+  it("renders one clean-up line in the follow-up and in the verification report's details", () => {
+    const cleanup = { notebooks: 3, notes: 4, left: 0, errors: [] };
+    const r = follow({ android: devicePlatform() }, { cleanup });
+    const line = "_Cleanup: removed 3 notebooks and 4 notes from the dev device account._";
+    assert.ok(r.body.includes(line), r.body);
+    assert.equal(r.body.split(line).length, 2, "once");
+    const v = compose({
+      device: { output: deviceOutput({ android: devicePlatform() }, { cleanup }), dir: "/x" },
+      secrets: DEVICE_SECRETS,
+    });
+    assert.ok(deviceLane(v.body).includes(line), deviceLane(v.body));
+    // It never touches the verdict.
+    assert.equal(r.verdict, follow({ android: devicePlatform() }).verdict);
+  });
+
+  it("singulars, nothing removed, rows left and errors (counted, never quoted)", () => {
+    assert.equal(
+      deviceCleanupLine({ notebooks: 1, notes: 1, left: 0, errors: 0 }),
+      "Cleanup: removed 1 notebook and 1 note from the dev device account.",
+    );
+    assert.equal(
+      deviceCleanupLine({ notebooks: 0, notes: 0, left: 0, errors: 0 }),
+      "Cleanup: nothing to remove from the dev device account.",
+    );
+    const r = follow(
+      { ios: devicePlatform() },
+      { cleanup: { notebooks: 0, notes: 2, left: 7, errors: ["delete notes: HTTP 500", "x"] } },
+    );
+    assert.ok(
+      r.body.includes(
+        "_Cleanup: removed 0 notebooks and 2 notes from the dev device account; 7 rows left for the next run; 2 errors (see device-output.json)._",
+      ),
+      r.body,
+    );
+    assert.ok(!r.body.includes("HTTP 500"));
+  });
+
+  it("a skipped or missing clean-up, or garbage, shows no line", () => {
+    for (const cleanup of [
+      undefined,
+      null,
+      { skipped: "off" },
+      { skipped: "nothing-ran" },
+      [],
+      "x",
+    ]) {
+      const r = follow({ android: devicePlatform() }, { cleanup });
+      assert.ok(!r.body.includes("Cleanup:"), JSON.stringify(cleanup));
+    }
+    const odd = follow(
+      { android: devicePlatform() },
+      { cleanup: { notebooks: -1, notes: "5", errors: "no" } },
+    );
+    assert.ok(odd.body.includes("_Cleanup: nothing to remove from the dev device account._"));
+  });
+
+  it("a platform note shows in its row and its details, and is scanned", () => {
+    const note = "photo not seeded: simctl addmedia exited 2";
+    const r = follow({ ios: devicePlatform("done", { notes: [note] }) });
+    assert.equal(
+      tableRow(r.body, "iOS (simulator)"),
+      `| iOS (simulator) | ran | PASS | 2/2 flows passed; native project reused; ${note} |`,
+    );
+    assert.ok(
+      r.body.includes(
+        `**iOS (simulator)** · ran · PASS · build 312 s · native project reused · ${note}`,
+      ),
+    );
+    const leaked = follow({ ios: devicePlatform("done", { notes: [`x ${DEVICE_PASSWORD}`] }) });
+    assert.deepEqual(leaked.withheld, { device: true });
+    assert.ok(!leaked.body.includes(DEVICE_PASSWORD));
   });
 });

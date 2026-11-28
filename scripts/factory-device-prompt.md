@@ -22,6 +22,9 @@ find. See [ADR-0106](../docs/adr/0106-factory-device-lane.md).
   rules below), such as the password variables.
 - `helpers/sign-in.yaml` signs the device in to the lane's dev account from a
   clean start. You never see or type the account's e-mail or password.
+- The device's photo library holds a photo the supervisor put there before
+  any flow ran, so a step that picks an image from the gallery has one to
+  pick. A flow can't add another.
 - You have five tools: **Read**, **Grep**, **Glob**, **Write** and **Bash**. A
   guard hook checks every call:
   - **Bash** runs only `device-run flows/NN-<slug>.yaml` and
@@ -109,7 +112,10 @@ appId: eu.drafto.mobile
 - **Variables:** only `${RUN_ID}`. No other `${…}`: no JavaScript and no
   account variables. Name everything you create with `${RUN_ID}` in it, such as
   `NB ${RUN_ID}`, and delete what you create at the end of the flow when the
-  scenario doesn't need it kept.
+  scenario doesn't need it kept. After the run, the supervisor also removes
+  the notebooks and notes named with this run's `${RUN_ID}`s from the dev
+  account. That's a safety net for a flow that fails part-way, so a flow still
+  deletes what it creates.
 - **Not allowed:** `runScript`, `evalScript`, `clearKeychain` and `clearState`
   as commands of their own, `addMedia`, `startRecording`, `stopRecording`,
   `travel`, `setLocation`, YAML anchors, aliases and tags, and any command not
