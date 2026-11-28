@@ -18,7 +18,12 @@
 //     (into a note, say, that a screenshot would then show);
 //   - no YAML anchors, aliases or explicit tags, and no duplicate keys, so
 //     Maestro's parser can't read the file differently from this one;
-//   - at most MAX_FLOW_BYTES and MAX_COMMANDS commands, nested ones included.
+//   - at most MAX_FLOW_BYTES and MAX_COMMANDS commands, nested ones included;
+//   - with <keepApp> (a flow step of a sequence, and what it runFlows),
+//     nothing that restarts, stops or clears the app: a sequence exists so
+//     that one app run carries across its steps (issue #867's "set again
+//     after signing back in, in the same app run"), and a restart would start
+//     the app's JavaScript afresh and hide what the check is about.
 //
 // The vetted sign-in helper is reviewed in the repo, not validated here: it
 // is the one YAML that reads the credential variables.
@@ -36,6 +41,11 @@ export const MAX_TIMEOUT_MS = 120_000;
 export const MAX_ERASE = 100;
 export const SCREENSHOT_NAME_RE = /^[a-z0-9-]{1,40}$/;
 const TAG_RE = /^[A-Za-z0-9._-]{1,40}$/;
+// The clean sign-in (its wrapper): it clears the app's state.
+export const CLEAN_SIGN_IN_REF = "../helpers/sign-in.yaml";
+// Why a keepApp flow can't hold a command, with what to use instead.
+export const KEEP_APP_REASON =
+  "restarts or clears the app, which a sequence's flow steps may not do (bring it up with `launchApp: {stopApp: false}`, sign in with ../helpers/sign-in-keep.yaml, or mark the sequence `# device-lane: restarts-app` when the check is about a restart)";
 const MAX_ERRORS = 20;
 
 // Named so a session learns why, not just "unknown".
@@ -101,8 +111,9 @@ export function variableProblem(s) {
 }
 
 class Checker {
-  constructor({ platform, runFlowAllow }) {
+  constructor({ platform, runFlowAllow, keepApp = false }) {
     this.platform = platform;
+    this.keepApp = keepApp === true;
     this.allow = new Set((runFlowAllow ?? []).map((f) => normaliseRef(f)).filter(Boolean));
     this.errors = [];
     this.commands = 0;
@@ -228,6 +239,9 @@ class Checker {
   runFlowRef(where, file) {
     if (typeof file !== "string" || file === "") return this.error(where, "must be a file name");
     const ref = normaliseRef(file);
+    if (this.keepApp && ref === CLEAN_SIGN_IN_REF) {
+      return this.error(where, `${JSON.stringify(file)} ${KEEP_APP_REASON}`);
+    }
     if (!ref || !this.allow.has(ref)) {
       return this.error(
         where,
@@ -268,6 +282,16 @@ const COMMON = { label: "string", optional: "boolean" };
 // name → (where, arg, depth). `this` is the Checker.
 const COMMANDS = {
   launchApp(w, a) {
+    // Maestro's launchApp stops a running app first unless `stopApp: false`.
+    if (
+      this.keepApp &&
+      (!isPlainObject(a) ||
+        a.stopApp !== false ||
+        a.clearState === true ||
+        a.clearKeychain === true)
+    ) {
+      this.error(w, KEEP_APP_REASON);
+    }
     if (a === null) return undefined;
     if (typeof a === "string") return this.appOnly(w, a);
     return this.mapping(w, a, {
@@ -279,9 +303,11 @@ const COMMANDS = {
     });
   },
   stopApp(w, a) {
+    if (this.keepApp) this.error(w, KEEP_APP_REASON);
     return this.appOnly(w, a);
   },
   killApp(w, a) {
+    if (this.keepApp) this.error(w, KEEP_APP_REASON);
     return this.appOnly(w, a);
   },
   tapOn(w, a) {
@@ -501,11 +527,13 @@ function checkStrings(checker, where, v) {
  * @param {"android"|"ios"} opts.platform
  * @param {string[]} [opts.runFlowAllow] runFlow targets this flow may use,
  *   relative to the flow's own directory
+ * @param {boolean} [opts.keepApp] a sequence's flow step: nothing may
+ *   restart, stop or clear the app (nor runFlow the clean sign-in)
  * @returns {{ok: boolean, errors: string[], runFlows: string[], commands: number}}
  *   runFlows: the normalised runFlow targets it uses (the caller validates
  *   the ones that are flows of the run too)
  */
-export function validateFlow(text, { platform, runFlowAllow = [] } = {}) {
+export function validateFlow(text, { platform, runFlowAllow = [], keepApp = false } = {}) {
   const fail = (errors) => ({ ok: false, errors, runFlows: [], commands: 0 });
   if (typeof text !== "string") return fail(["the flow isn't text"]);
   if (Buffer.byteLength(text, "utf8") > MAX_FLOW_BYTES) {
@@ -533,7 +561,7 @@ export function validateFlow(text, { platform, runFlowAllow = [] } = {}) {
   } catch (err) {
     return fail([`YAML can't be read: ${err.message}`]);
   }
-  const c = new Checker({ platform, runFlowAllow });
+  const c = new Checker({ platform, runFlowAllow, keepApp });
   checkStrings(c, "header", header);
   if (!isPlainObject(header)) {
     c.error("header", "must be a mapping");

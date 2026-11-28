@@ -3328,6 +3328,49 @@ describe("scenario sessions", () => {
       assert.match(row.failure, /rejected by the validator/);
     });
 
+    it("a sequence's flow step may not restart the app, even in a flow it runFlows", async () => {
+      // examples/ flows start with `- launchApp`, which stops the app first:
+      // inside a sequence that would hide a broken "same app run" re-flag.
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "3";
+      const restart = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- launchApp");
+      const viaRef = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: 04-restart.yaml");
+      const keepUp = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- launchApp:\n    stopApp: false\n- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      const seq = (step) => `steps:\n  - flow: flows/01-a.yaml\n  - flow: flows/${step}\n`;
+      fakeSession({
+        flows: {
+          "01-a.yaml": GOOD_FLOW,
+          "02-restart.yaml": restart,
+          "03-via.yaml": viaRef,
+          "04-restart.yaml": restart,
+          "05-up.yaml": keepUp,
+          "06-a.seq.yaml": seq("02-restart.yaml"),
+          "07-b.seq.yaml": seq("03-via.yaml"),
+          "08-c.seq.yaml": `# device-lane: restarts-app\n${seq("02-restart.yaml")}`,
+          "09-d.seq.yaml": seq("05-up.yaml"),
+        },
+        requests: [
+          "flows/06-a.seq.yaml",
+          "flows/07-b.seq.yaml",
+          "flows/08-c.seq.yaml",
+          "flows/09-d.seq.yaml",
+          "flows/02-restart.yaml",
+        ],
+      });
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /02-restart\.yaml.*restarts or clears the app/);
+      assert.match(h.results[1].text, /REJECTED/);
+      assert.match(h.results[1].text, /04-restart\.yaml.*restarts or clears the app/);
+      // Rejected sequences use no run; the marked one and the keep-up one run.
+      assert.match(h.results[2].text, /request 3 \(flows\/08-c\.seq\.yaml\): PASS/);
+      assert.match(h.results[3].text, /request 4 \(flows\/09-d\.seq\.yaml\): PASS/);
+      // The same flow on its own is a plain flow, and may restart the app.
+      assert.match(h.results[4].text, /request 5 \(flows\/02-restart\.yaml\): PASS/);
+    });
+
     /** Every Maestro command in a helper's command list, nested ones included. */
     function commandsOf(yamlText) {
       const docs = parseAllDocuments(yamlText);
@@ -3414,31 +3457,47 @@ describe("scenario sessions", () => {
         (c) => c.name === "runFlow" && c.arg?.when?.visible === "Hide password",
       );
       assert.ok(toggleWhen, "the toggle is tapped only while the password is shown");
-      // Each field is erased right before it is typed.
+      // Each field is emptied right before it is typed: a tap leaves the
+      // cursor mid-text, so each round erases, moves to the end on Android
+      // and erases again.
+      const round = (id) => [`tapOn#${id}`, "eraseText", "runFlow", "pressKey", "eraseText"];
       const email = at("tapOn#email-input");
-      assert.deepEqual(seq.slice(email, email + 3), [
-        "tapOn#email-input",
-        "eraseText",
+      assert.deepEqual(seq.slice(email, email + 11), [
+        ...round("email-input"),
+        ...round("email-input"),
         "inputText ${SIGN_IN_EMAIL}",
       ]);
       const pw = at("tapOn#password-input");
-      assert.deepEqual(seq.slice(pw, pw + 3), [
-        "tapOn#password-input",
-        "eraseText",
+      assert.deepEqual(seq.slice(pw, pw + 12), [
+        ...round("password-input"),
+        ...round("password-input"),
+        "assertNotVisible",
         "inputText ${SIGN_IN_PASSWORD}",
       ]);
-      // Not on Notebooks after the sign-in: the password is erased, then it fails.
-      const cleanup = cmds.find(
-        (c) =>
-          c.name === "runFlow" && c.arg?.when?.notVisible === "Notebooks" && !c.arg.when.platform,
-      );
-      assert.ok(cleanup);
-      const inner = cleanup.arg.commands;
+      // The password is typed only into a field that shows no dots: never
+      // beside text a flow left there.
+      const empty =
+        cmds[cmds.findIndex((c) => c.name === "inputText" && /PASSWORD/.test(c.arg)) - 1];
+      assert.deepEqual(empty.arg, { id: "password-input", text: ".*\u2022.*" });
+      const dpad = cmds.find((c) => c.name === "runFlow" && c.arg?.when?.platform === "Android");
+      assert.deepEqual(dpad.arg.commands, [{ pressKey: "Remote Dpad Down" }, { eraseText: 100 }]);
+      // Each attempt is optional, so the cleanup after it runs whatever
+      // command of it failed.
+      const retry = parseAllDocuments(dr.signInKeepStepsYaml())[1].toJS()[0].retry.commands;
+      assert.equal(retry.length, 2);
+      assert.equal(retry[0].runFlow.optional, true);
+      // Not on Notebooks after the sign-in: the password is hidden and erased, then it fails.
+      const cleanup = retry[1];
+      assert.equal(cleanup.runFlow.when.notVisible, "Notebooks");
+      const inner = cleanup.runFlow.commands;
       assert.deepEqual(inner.at(-1), { assertVisible: "Notebooks" });
-      assert.deepEqual(inner[0].runFlow.commands, [
-        { tapOn: { id: "password-input" } },
-        { eraseText: 100 },
-      ]);
+      const erase = inner[0].runFlow.commands;
+      assert.equal(inner[0].runFlow.when.visible.id, "password-input");
+      assert.equal(erase[0].runFlow.when.visible, "Hide password");
+      assert.deepEqual(
+        erase.slice(1).map((c) => Object.keys(c)[0]),
+        ["tapOn", "eraseText", "runFlow", "tapOn", "eraseText", "runFlow"],
+      );
       // iOS's save-password sheet: background and back, never a restart.
       const sheet = cmds.find((c) => c.name === "runFlow" && c.arg?.when?.platform === "iOS");
       assert.deepEqual(sheet.arg.commands, [
@@ -3446,6 +3505,18 @@ describe("scenario sessions", () => {
         { launchApp: { stopApp: false } },
       ]);
       assert.equal(sheet.arg.when.notVisible, "Notebooks");
+    });
+
+    it("sign-in-keep.yaml runs its steps optional, then erases the password if Log In is still up", () => {
+      const body = parseAllDocuments(dr.signInKeepYaml())[1].toJS();
+      const steps = body.find((c) => c.runFlow?.file === "sign-in-keep-steps.yaml");
+      assert.equal(steps.runFlow.optional, true);
+      assert.equal(steps.runFlow.when.visible, "Log In");
+      const last = body.at(-1).runFlow;
+      assert.equal(last.when.visible.id, "password-input");
+      assert.equal(last.commands[0].runFlow.when.visible, "Hide password");
+      assert.deepEqual(last.commands.at(-1), { assertVisible: "Notebooks" });
+      assert.ok(last.commands.some((c) => c.eraseText === 100));
     });
 
     it("the session's sign-in wrapper erases the password when the sign-in fails", () => {

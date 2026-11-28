@@ -16,12 +16,14 @@ import {
   LOCAL_TRANSPORT,
   NO_SUCH_FILE,
   PROBE_NAMES,
+  MAX_WALK_ENTRIES,
   PROBE_OUTPUT_MAX,
   androidLogTime,
   bmgrProblem,
   evaluateExpect,
   filterProbeOutput,
   iosLogTime,
+  listInside,
   parsePid,
   pathProblem,
   probeCommands,
@@ -412,6 +414,39 @@ describe("runProbe on iOS, against a real container dir", () => {
     assert.deepEqual(calls[0].args, ["simctl", "get_app_container", IOS.udid, APP_ID, "data"]);
   });
 
+  it("files: expect and the count read every entry, not only the 200 shown", async () => {
+    const big = path.join(container, "Documents", "attachment-cache", "many");
+    mkdirSync(big);
+    for (let i = 0; i < 250; i += 1)
+      writeFileSync(path.join(big, `f${String(i).padStart(3, "0")}`), "");
+    const { exec } = fakeExec(simctl);
+    const run = (expect) =>
+      runProbe({ probe: "files", path: "Documents/attachment-cache", expect }, ctx(), { exec });
+    // Sorted, f249 is well past the 200th entry.
+    const absent = await run({ absent: "many/f249" });
+    assert.equal(absent.status, "FAIL", absent.detail);
+    assert.doesNotMatch(absent.output, /f249/);
+    assert.match(absent.output, /first 200 of 254 entries shown/);
+    assert.equal((await run({ contains: "many/f249" })).status, "PASS");
+    const count = await run({ countAtMost: 200 });
+    assert.equal(count.status, "FAIL");
+    assert.equal(count.count, 254);
+  });
+
+  it("files: a tree past the walk limit gives no verdict", async () => {
+    const r = listInside(
+      {
+        lstatSync: () => ({ isSymbolicLink: () => false, isDirectory: () => true, size: 0 }),
+        readdirSync: () => Array.from({ length: 30 }, (_, i) => `d${i}`),
+      },
+      "/c",
+      "/c/Documents",
+    );
+    assert.equal(r.tooMany, true);
+    assert.equal(r.count, null);
+    assert.ok(MAX_WALK_ENTRIES < 30 ** 3);
+  });
+
   it("resolves the container for every probe: a clearState reinstall gives the app a new one", async () => {
     // Maestro's iOS clearState reinstalls the app: the next probe must read
     // the new container, never the old (deleted) one.
@@ -587,28 +622,109 @@ describe("runProbe on Android", () => {
     assert.equal(r2.count, 2);
   });
 
+  // A release build: run-as refuses, and root resolves the path first.
+  const DATA = "/data/data/eu.drafto.mobile";
+  const notDebuggable = ok("run-as: package not debuggable: eu.drafto.mobile\n");
+  /** An exec for the su fallback: <real> maps a readlink -f argument to its real path. */
+  const suExec = (real, listing = "") =>
+    fakeExec((cmd, args) => {
+      if (args.includes("run-as")) return notDebuggable;
+      if (args.includes("readlink")) {
+        const p = args.at(-1);
+        return Object.hasOwn(real, p)
+          ? real[p] === null
+            ? { code: 1, stdout: "", timedOut: false }
+            : ok(`${real[p]}\n`)
+          : ok(`${p}\n`);
+      }
+      if (args.includes("su")) return ok(listing);
+      return null;
+    });
+
   it("falls back to su on the app's data dir when run-as refuses a release build", async () => {
-    const { exec, calls } = fakeExec((cmd, args) =>
-      args.includes("run-as")
-        ? ok("run-as: package not debuggable: eu.drafto.mobile\n")
-        : args.includes("su")
-          ? ok("/data/data/eu.drafto.mobile/files\n/data/data/eu.drafto.mobile/files/x.db\n")
-          : null,
-    );
+    const { exec, calls } = suExec({}, `${DATA}/files\n${DATA}/files/x.db\n`);
     const r = await runProbe({ probe: "files", path: "files" }, ctx(), { exec });
-    assert.equal(r.status, "PASS");
+    assert.equal(r.status, "PASS", r.detail);
     assert.equal(r.output, "files\nfiles/x.db");
     assert.equal(r.count, 1);
-    assert.deepEqual(calls[1].args.slice(2), [
-      "shell",
-      "su",
-      "0",
-      "find",
-      "/data/data/eu.drafto.mobile/files",
-      "-maxdepth",
-      "3",
-      "2>&1",
-    ]);
+    // The data dir and the path resolved as root, then find on the real path.
+    assert.deepEqual(
+      calls.slice(1).map((c) => c.args.slice(2)),
+      [
+        ["shell", "su", "0", "readlink", "-f", DATA],
+        ["shell", "su", "0", "readlink", "-f", `${DATA}/files`],
+        ["shell", "su", "0", "find", `${DATA}/files`, "-maxdepth", "3", "2>&1"],
+      ],
+    );
+  });
+
+  it("su: a path through a symlink, or out of the data dir, is refused before anything lists it", async () => {
+    // files/attachment-cache/x -> /data: root would list /data/system.
+    for (const real of ["/data/system", `${DATA}/files/elsewhere`]) {
+      const { exec, calls } = suExec({ [`${DATA}/files/attachment-cache/x/system`]: real });
+      const r = await runProbe(
+        { probe: "files", path: "files/attachment-cache/x/system", expect: { absent: "y" } },
+        ctx(),
+        { exec },
+      );
+      assert.equal(r.status, "ERROR");
+      assert.match(r.detail, /leads through a symlink or out of the app's data dir/);
+      assert.ok(!calls.some((c) => c.args.includes("find") && c.args.includes("su")));
+    }
+  });
+
+  it("su: a resolved data dir (a /data/user/0 link) is compared real path to real path", async () => {
+    const U = "/data/user/0/eu.drafto.mobile";
+    const { exec, calls } = suExec(
+      { [DATA]: U, [`${DATA}/files`]: `${U}/files` },
+      `${U}/files\n${U}/files/a.jpg\n`,
+    );
+    const r = await runProbe({ probe: "files", path: "files" }, ctx(), { exec });
+    assert.equal(r.status, "PASS", r.detail);
+    assert.equal(r.output, "files\nfiles/a.jpg");
+    assert.ok(calls.at(-1).args.includes(`${U}/files`));
+  });
+
+  it("su: a missing parent reads No such file; su that can't resolve the data dir is unavailable", async () => {
+    const missing = suExec({ [`${DATA}/files/gone/deeper`]: null });
+    const r = await runProbe(
+      { probe: "files", path: "files/gone/deeper", expect: { contains: NO_SUCH_FILE } },
+      ctx(),
+      { exec: missing.exec },
+    );
+    assert.equal(r.status, "PASS", r.detail);
+    assert.equal(r.count, 0);
+    // No su at all: never an `absent` pass on an empty output.
+    const noSu = suExec({ [DATA]: null });
+    const r2 = await runProbe(
+      { probe: "files", path: "files", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec: noSu.exec },
+    );
+    assert.equal(r2.status, "ERROR");
+    assert.match(r2.detail, /^unavailable: su couldn't resolve the app's data dir/);
+  });
+
+  it("backup-restore's listings go through the same su containment", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
+      if (args.includes("run-as")) return notDebuggable;
+      if (args.includes("readlink")) {
+        // files is a link to /data.
+        return ok(args.at(-1) === `${DATA}/files` ? "/data\n" : `${args.at(-1)}\n`);
+      }
+      if (args.includes("su")) return ok("WebViewChromiumPrefs.xml\n");
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "PASS", r.detail);
+    assert.match(r.output, /WebViewChromiumPrefs\.xml/);
+    assert.match(r.output, /files leads through a symlink/);
+    const su = calls.filter((c) => c.args.includes("su") && c.args.includes("ls"));
+    assert.deepEqual(
+      su.map((c) => c.args.slice(-2)),
+      [[`${DATA}/shared_prefs`, "2>&1"]],
+    );
   });
 
   it("log reads only the app's own lines: its React Native tags and its pid", async () => {

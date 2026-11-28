@@ -91,3 +91,14 @@ Issue #867's scenario session had to SKIP the checks that mattered. On iOS: the 
 **Provenance (amends decision 8).** Probe output is evidence on the same terms as a device screenshot. Only the final pass is published: after the session's process group is gone, every sequence is validated again and run again by the supervisor, and its row (`scenario: NN-<slug>.seq.yaml`) carries a line per step with the expectation's result and a short excerpt of the filtered output. The session's own tries are never published. The session still never runs a host command; it names a probe, and the supervisor decides whether and how it runs.
 
 iOS Airplane Mode stays SKIP: the simulator has none, and no probe adds one. **Privacy policy: no change.** The probes read the dev-backed app's own data on the lane's devices, on the Mac mini.
+
+## Update 2026-11-28 (review): one app run, a password that can't be left behind, root held to the app's data
+
+Review of the sequences above found four gaps, fixed in the same PR:
+
+- **A sequence's steps keep the app running.** A flow step was validated as a plain flow, so a bare `launchApp` (which Maestro runs as stop-then-start), `stopApp`, `killApp` or a clear could restart the app between steps, and the repo's example flows all start with `- launchApp`. A fresh start sets the backup flag anyway, so #867's "same app run" check would pass on a broken build. `validateFlow` now has a `keepApp` mode for a sequence's flow steps and the flows they `runFlow`: none of those, and not the clean `../helpers/sign-in.yaml` either. A sequence whose check is itself about a restart opts out with `# device-lane: restarts-app`.
+- **The keep-state sign-in can't leave the password where a flow can reveal it.** `eraseText` deletes backwards from the cursor, and a tap leaves the cursor where it tapped, so text a flow typed into the password field first could survive the erase and end up around the password. The keep-state steps now empty each field in rounds that also move the cursor to the end on Android, type the password only into a field that shows no dots, run each attempt `optional` so the cleanup after it always runs, and `sign-in-keep.yaml` adds the same cleanup when the login form is still up.
+- **Root is held to the app's data dir.** The lane installs a release build, so every Android inspection goes through the `su` fallback, which runs as root and follows symlinks. It now resolves the path with `su 0 readlink -f` first and lists it only when its real path is exactly the app's real data dir joined with it.
+- **An iOS listing's verdict reads every entry,** not just the 200 shown (up to 20000 entries; past that, no verdict).
+
+The Android worked example in the session's prompt now matches Drafto's backup rules: `expo-secure-store`'s rules back up only the shared-prefs domain, without SecureStore's file, so `files/` is never backed up or restored, and a control that expected files back failed on a correct build.

@@ -25,8 +25,9 @@ find. See [ADR-0106](../docs/adr/0106-factory-device-lane.md).
 - `helpers/sign-in-keep.yaml` signs in too, but keeps the app's state: it
   brings the app up without clearing, stopping or restarting it, and signs in
   only if the app shows Log In. Use it in a sequence's flow after a sign-out
-  (see below). It erases both fields of the login form before it types, and
-  the password again if the sign-in doesn't reach Notebooks. On iOS it clears
+  (see below). It empties both fields of the login form before it types,
+  types the password only into an empty field, and hides and erases the
+  password again if the sign-in doesn't reach Notebooks. On iOS it clears
   the save-password sheet by sending the app to the background and bringing
   it back, never by restarting it, so the app's JavaScript keeps running.
 - The run-time facts' `signIn` and `signInKeep` name the two helpers. One
@@ -137,6 +138,22 @@ saw in a run's output).
   step is checked against the flow rules below, like any flow. The first step
   that doesn't pass ends the sequence; the steps after it are reported
   `NOT RUN`. A sequence counts as **one** of your runs.
+- **Keep the app running:** a sequence's flow steps, and the flows they
+  `runFlow`, may not restart, stop or clear the app. A restart starts the
+  app's JavaScript afresh, so a check about "the same app run" would pass
+  whatever the build does. So in a step there's no bare `- launchApp`
+  (Maestro stops a running app first unless it says `stopApp: false`), no
+  `stopApp`, no `killApp`, no `clearState: true` or `clearKeychain: true`, and
+  no `../helpers/sign-in.yaml` (it starts clean): sign back in with
+  `../helpers/sign-in-keep.yaml`. The supervisor's sign-in has already started
+  the app, so a step doesn't need `launchApp` at all; to bring the app to the
+  front (after `backup-restore`, say) write `- launchApp:` with
+  `stopApp: false` under it. The flows in `examples/` start with `- launchApp`:
+  don't copy that line into a step. The supervisor refuses a step that breaks
+  this. Only when the check is itself about a restart (a cold start after an
+  upgrade, say) put `# device-lane: restarts-app` on a line of its own in the
+  sequence: its steps may then restart the app. Never use it for a check about
+  the same app run.
 - **The answer** lists each step's status, what its expectation found and the
   probe's output, already filtered (e-mail addresses and anything that looks
   like a secret are removed, at most 4 KB per probe).
@@ -182,9 +199,9 @@ Worked example on iOS, the checks of issue #867 (an image's cache must be
 excluded from iCloud backup, be gone after a sign-out, and be excluded again
 after signing back in). Flow 01 creates a note with an image, named with
 `${RUN_ID}`, and opens it; flow 02 signs out; flow 03 starts with
-`- runFlow: ../helpers/sign-in-keep.yaml`, then opens the same note's image.
-Mark 02 and 03 `# device-lane: skip`, since they only make sense inside the
-sequence:
+`- runFlow: ../helpers/sign-in-keep.yaml` (no `launchApp` before it), then
+opens the same note's image. None of them restarts the app. Mark 02 and 03
+`# device-lane: skip`, since they only make sense inside the sequence:
 
 ```yaml
 name: attachment cache excluded from backups (iOS)
@@ -213,10 +230,15 @@ steps:
       countAtMost: 0
 ```
 
-On Android, the same cache must stay out of Auto Backup. `absent` alone
-also passes when nothing was restored at all, so the sequence lists `files`
-before the round trip and checks that the restore brought some of it back (a
-positive control) before it checks the cache isn't among it:
+On Android, the same cache must stay out of Auto Backup. The app's backup
+rules come from `expo-secure-store` (applied by the build): they back up the
+shared-prefs domain only, without SecureStore's own file. So `files/` is
+never backed up, and after the round trip `files` usually reads
+`No such file or directory`: don't expect anything back there. What a
+correct build restores is `shared_prefs` (other than `SecureStore.xml`), and
+often nothing at all, since the app keeps its own settings in SecureStore.
+The round trip itself is proven by `backup-restore` passing (it fails unless
+`bmgr` reports the backup succeeded):
 
 ```yaml
 name: attachment cache left out of Auto Backup (Android)
@@ -228,23 +250,26 @@ steps:
       countAtLeast: 1
     label: the image is cached
   - probe: files
-    path: files
-    label: the app's files before the backup
+    path: shared_prefs
+    label: the app's shared prefs before the backup
   - probe: backup-restore
-  - probe: files
-    path: files
-    expect:
-      countAtLeast: 1
-    label: the restore brought the app's files back
   - probe: files
     path: files
     expect:
       absent: attachment-cache
     label: the cache wasn't restored
+  - probe: files
+    path: shared_prefs
+    expect:
+      absent: SecureStore
+    label: SecureStore's prefs weren't restored
 ```
 
-If the positive control fails, nothing was restored and the sequence shows
-nothing about the cache: say so in that step's line.
+When the listing before the backup shows a prefs file other than
+`SecureStore.xml` (`WebViewChromiumPrefs.xml`, say), add a step after the
+round trip that expects it back with `contains:`: a positive control that
+the restore ran. Without one, an `absent` check shows only that the file
+isn't there, so say in its line that nothing else was restored.
 
 ## Flow rules
 
@@ -263,7 +288,9 @@ appId: eu.drafto.mobile
 - **Header:** `appId: eu.drafto.mobile`, and optionally `name` and `tags`.
   Nothing else: no `env`, `onFlowStart` or `onFlowComplete`.
 - **Commands you may use:** `launchApp` (this app only; `clearState: true` and
-  `clearKeychain: true` are allowed), `stopApp`, `killApp` (this app),
+  `clearKeychain: true` are allowed), `stopApp`, `killApp` (this app; none of
+  these three restarting or clearing the app in a sequence's steps, see
+  above),
   `tapOn`, `doubleTapOn`, `longPressOn`, `inputText` (a plain string),
   `inputRandomText`, `eraseText`, `assertVisible`, `assertNotVisible`,
   `extendedWaitUntil` (timeouts up to 120000 ms), `waitForAnimationToEnd`,

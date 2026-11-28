@@ -24,6 +24,15 @@
 // this run, never a sequence (no nesting) and never a file outside flows/;
 // the supervisor snapshots and validates each one as it does a plain flow.
 // `# device-lane: no-sign-in` on a line of its own skips the sign-in.
+//
+// A sequence's flow steps (and what they runFlow) are validated with
+// validateFlow's keepApp: no bare `launchApp` (Maestro stops the app first),
+// no `stopApp` / `killApp`, no clearState / clearKeychain and no clean
+// sign-in. Otherwise a step copied from the repo's flows, which start with
+// `- launchApp`, would restart the app's JavaScript between steps and make a
+// "same app run" check pass whatever the build does. A sequence whose check
+// is about a restart says `# device-lane: restarts-app` on a line of its own,
+// which lifts that rule for its steps (restartsApp).
 
 import { parseAllDocuments } from "yaml";
 
@@ -33,6 +42,7 @@ import { UNPRINTABLE_RE, probeLabel, validateProbe } from "./device-probes.mjs";
 import { DEVICE_FLOW_FILE_RE, DEVICE_SEQ_FILE_RE } from "./verify-guard.mjs";
 
 export const MAX_SEQUENCE_STEPS = 20;
+const RESTARTS_MARK = /^\s*#\s*device-lane:\s*restarts-app\s*$/m;
 const MAX_ERRORS = 20;
 
 function isPlainObject(v) {
@@ -69,7 +79,7 @@ export function stepLabel(step) {
  * @param {"android"|"ios"} opts.platform
  * @param {string[]} opts.flowNames this run's plain flows (names under flows/)
  * @returns {{ok: boolean, errors: string[], name: string|null, needsSignIn: boolean,
- *   steps: Array<{kind: "flow", flow: string, name: string} | ({kind: "probe"} & object)>}}
+ *   restartsApp: boolean, steps: Array<{kind: "flow", flow: string, name: string} | ({kind: "probe"} & object)>}}
  */
 export function validateSequence(text, { platform, flowNames = [] } = {}) {
   const fail = (errors) => ({
@@ -77,6 +87,7 @@ export function validateSequence(text, { platform, flowNames = [] } = {}) {
     errors: errors.slice(0, MAX_ERRORS),
     name: null,
     needsSignIn: true,
+    restartsApp: false,
     steps: [],
   });
   if (typeof text !== "string") return fail(["the sequence isn't text"]);
@@ -157,6 +168,7 @@ export function validateSequence(text, { platform, flowNames = [] } = {}) {
     errors: [],
     name: typeof doc.name === "string" ? doc.name : null,
     needsSignIn: flowNeedsSignIn(text),
+    restartsApp: RESTARTS_MARK.test(text),
     steps,
   };
 }

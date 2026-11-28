@@ -199,12 +199,66 @@ const PASSWORD_SHOWN_LABEL = "Hide password";
 // sign-in-clean.yaml does between the fields).
 const LOGIN_HEADING = "Sign in to your Drafto account";
 const ERASE_ALL = 100;
+// Rounds of clearFieldYaml: each one takes up to 2 × ERASE_ALL characters.
+const CLEAR_ROUNDS = 2;
+// A password field that holds anything shows it as these dots (iOS's secure
+// text field and Android's PasswordTransformationMethod alike); an empty one
+// shows its placeholder ("Your password").
+const PASSWORD_DOTS = ".*\u2022.*";
+
+/**
+ * Maestro YAML (<pad> spaces in) that empties the login form's <key> field.
+ * eraseText deletes backwards from the cursor, and a tap puts the cursor
+ * where the field was tapped (its centre), not at the end of the text. So
+ * each round taps, erases, and on Android moves the cursor to the end
+ * (`Remote Dpad Down` is KEYCODE_DPAD_DOWN, which in a one-line EditText
+ * moves the cursor to the end of the text) and erases again. iOS clears a
+ * secure field whole on the first delete after it gains focus.
+ */
+function clearFieldYaml(key, pad) {
+  const round = [
+    "- tapOn:",
+    `    id: "${LOGIN_IDS[key]}"`,
+    `- eraseText: ${ERASE_ALL}`,
+    "- runFlow:",
+    "    when:",
+    "      platform: Android",
+    "    commands:",
+    "      - pressKey: Remote Dpad Down",
+    `      - eraseText: ${ERASE_ALL}`,
+  ];
+  return Array.from({ length: CLEAR_ROUNDS }, () => round)
+    .flat()
+    .map((l) => `${pad}${l}`);
+}
+
+/** The password hidden again when the field's toggle shows it (Maestro YAML, <pad> in). */
+function hidePasswordYaml(pad) {
+  return [
+    "- runFlow:",
+    "    when:",
+    `      visible: "${PASSWORD_SHOWN_LABEL}"`,
+    "    commands:",
+    "      - tapOn:",
+    `          id: "${LOGIN_IDS.toggle}"`,
+  ].map((l) => `${pad}${l}`);
+}
+
+/**
+ * The login form's password hidden and erased (Maestro YAML, <pad> in): what
+ * is left after a sign-in that didn't reach Notebooks, so a later flow that
+ * taps the show/hide toggle has nothing to put on a screenshot.
+ */
+function erasePasswordYaml(pad) {
+  return [...hidePasswordYaml(pad), ...clearFieldYaml("password", pad)];
+}
 
 /**
  * A sign-in that didn't reach Notebooks leaves the password in its field, and
  * the field's show/hide toggle would put it on screen for a later screenshot
  * (a flow can tap the toggle after an `optional` sign-in). So the password is
- * erased, then the step fails. Maestro YAML, <pad> spaces in.
+ * hidden and erased (erasePasswordYaml), then the step fails. Maestro YAML,
+ * <pad> spaces in.
  */
 function passwordCleanupYaml(pad) {
   return [
@@ -217,9 +271,7 @@ function passwordCleanupYaml(pad) {
     "            visible:",
     `              id: "${LOGIN_IDS.password}"`,
     "          commands:",
-    "            - tapOn:",
-    `                id: "${LOGIN_IDS.password}"`,
-    `            - eraseText: ${ERASE_ALL}`,
+    ...erasePasswordYaml("            "),
     '      - assertVisible: "Notebooks"',
   ].map((l) => `${pad}${l}`);
 }
@@ -250,14 +302,18 @@ export function signInWrapperYaml() {
  * launchApp) to clear the save-password sheet, and a fresh start of the
  * app's JavaScript would hide what issue #867's "in the same app run" checks.
  * Here:
- *   - the form may hold what a flow typed before: both fields are erased
- *     first, and the password is hidden before it is typed;
+ *   - the form may hold what a flow typed before: the password is hidden,
+ *     both fields are emptied (clearFieldYaml), and the password is typed
+ *     only once its field shows no dots, so it never lands beside text a
+ *     flow left there;
  *   - iOS's save-password sheet (drawn out of process, it hides the app from
  *     Maestro) is cleared by sending the app to the background and bringing
  *     it back (`launchApp: stopApp: false`), only when Notebooks isn't
  *     visible: the process keeps running;
- *   - a sign-in that doesn't reach Notebooks erases the password again and
- *     fails (passwordCleanupYaml); the retry signs in again.
+ *   - each attempt is an `optional` runFlow, so whatever command of it
+ *     fails, the cleanup after it runs: a sign-in that doesn't reach
+ *     Notebooks hides and erases the password, then fails
+ *     (passwordCleanupYaml), and the retry signs in again.
  */
 export function signInKeepStepsYaml() {
   const id = (k) => [`id: "${LOGIN_IDS[k]}"`];
@@ -271,43 +327,40 @@ export function signInKeepStepsYaml() {
     "    maxRetries: 2",
     "    commands:",
     "      - runFlow:",
-    "          when:",
-    '            visible: "Log In"',
+    "          optional: true",
     "          commands:",
     "            - runFlow:",
     "                when:",
-    `                  visible: "${PASSWORD_SHOWN_LABEL}"`,
+    '                  visible: "Log In"',
     "                commands:",
+    ...hidePasswordYaml("                  "),
+    ...clearFieldYaml("email", "                  "),
+    "                  - inputText: ${SIGN_IN_EMAIL}",
+    `                  - tapOn: "${LOGIN_HEADING}"`,
+    ...clearFieldYaml("password", "                  "),
+    "                  - assertNotVisible:",
+    ...id("password").map((l) => `                      ${l}`),
+    `                      text: "${PASSWORD_DOTS}"`,
+    "                  - inputText: ${SIGN_IN_PASSWORD}",
+    `                  - tapOn: "${LOGIN_HEADING}"`,
     "                  - tapOn:",
-    ...id("toggle").map((l) => `                      ${l}`),
-    "            - tapOn:",
-    ...id("email").map((l) => `                ${l}`),
-    `            - eraseText: ${ERASE_ALL}`,
-    "            - inputText: ${SIGN_IN_EMAIL}",
-    `            - tapOn: "${LOGIN_HEADING}"`,
-    "            - tapOn:",
-    ...id("password").map((l) => `                ${l}`),
-    `            - eraseText: ${ERASE_ALL}`,
-    "            - inputText: ${SIGN_IN_PASSWORD}",
-    `            - tapOn: "${LOGIN_HEADING}"`,
-    "            - tapOn:",
-    ...id("button").map((l) => `                ${l}`),
-    "      - extendedWaitUntil:",
-    '          visible: "Notebooks"',
-    "          timeout: 8000",
-    "          optional: true",
-    "      - runFlow:",
-    "          when:",
-    "            platform: iOS",
-    '            notVisible: "Notebooks"',
-    "          commands:",
-    "            - pressKey: Home",
-    "            - launchApp:",
-    "                stopApp: false",
-    "      - extendedWaitUntil:",
-    '          visible: "Notebooks"',
-    "          timeout: 30000",
-    "          optional: true",
+    ...id("button").map((l) => `                      ${l}`),
+    "            - extendedWaitUntil:",
+    '                visible: "Notebooks"',
+    "                timeout: 8000",
+    "                optional: true",
+    "            - runFlow:",
+    "                when:",
+    "                  platform: iOS",
+    '                  notVisible: "Notebooks"',
+    "                commands:",
+    "                  - pressKey: Home",
+    "                  - launchApp:",
+    "                      stopApp: false",
+    "            - extendedWaitUntil:",
+    '                visible: "Notebooks"',
+    "                timeout: 30000",
+    "                optional: true",
     ...passwordCleanupYaml("      "),
     "",
   ].join("\n");
@@ -317,7 +370,9 @@ export function signInKeepStepsYaml() {
  * helpers/sign-in-keep.yaml: the app brought up without a restart, then
  * signInKeepStepsYaml only when it shows Log In, with signInWrapperYaml's
  * account bindings. App data, the app's process and the session's place in
- * the app survive.
+ * the app survive. The steps run `optional`, and when the login form is
+ * still showing after them the password is hidden and erased, then the
+ * helper fails: the steps' own cleanup is not the only one.
  */
 export function signInKeepYaml() {
   const prelude = signInPreludeYaml().split("\n");
@@ -338,7 +393,17 @@ export function signInKeepYaml() {
     "    when:",
     '      visible: "Log In"',
     `    file: ${path.basename(SIGN_IN_KEEP_STEPS)}`,
+    "    optional: true",
     ...env,
+    // Still on the login form: whatever failed, the password is erased
+    // before this helper fails (a flow may have run it `optional`).
+    "- runFlow:",
+    "    when:",
+    "      visible:",
+    `        id: "${LOGIN_IDS.password}"`,
+    "    commands:",
+    ...erasePasswordYaml("      "),
+    '      - assertVisible: "Notebooks"',
     "",
   ].join("\n");
 }
@@ -503,9 +568,11 @@ function isSequenceName(name) {
  * Copy flows/<name>, and every run-local flow it runFlows, into a fresh
  * snapshot dir beside a copy of the helpers, validating each copy. What runs
  * is the snapshot: the session can't change a file between the check and the
- * run. {ok, errors, dir, file, text}.
+ * run. With <keepApp> (a sequence's flow step) neither the flow nor what it
+ * runFlows may restart, stop or clear the app (validateFlow's keepApp).
+ * {ok, errors, dir, file, text}.
  */
-export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
+export function snapshotFlow(ctx, { platform, dirs, root, name, tag, keepApp = false }) {
   const fs = ctx.deps.fs;
   const snap = path.join(dirs.snapshots, tag);
   rmQuiet(fs, snap);
@@ -543,6 +610,7 @@ export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
     const v = validateFlow(text, {
       platform,
       runFlowAllow: runFlowAllowFor(names, n, helperRefs),
+      keepApp,
     });
     for (const e of v.errors) errors.push(`flows/${n}: ${e}`);
     for (const ref of v.runFlows) {
@@ -570,8 +638,10 @@ export function snapshotFlow(ctx, { platform, dirs, root, name, tag }) {
 /**
  * Validate flows/<name>, a sequence, and snapshot each flow step
  * (snapshotFlow, so each is validated with what it runFlows). What runs is
- * the snapshots, taken before anything runs. {ok, errors, dir, name,
- * needsSignIn, steps}: each flow step carries its snapshot as `snap`.
+ * the snapshots, taken before anything runs. The flow steps keep the app
+ * running (keepApp) unless the sequence says `# device-lane: restarts-app`.
+ * {ok, errors, dir, name, needsSignIn, restartsApp, steps}: each flow step
+ * carries its snapshot as `snap`.
  */
 export function snapshotSequence(ctx, { platform, dirs, root, name, tag }) {
   const fs = ctx.deps.fs;
@@ -604,6 +674,7 @@ export function snapshotSequence(ctx, { platform, dirs, root, name, tag }) {
       root,
       name: step.name,
       tag: `${tag}-step-${i + 1}`,
+      keepApp: !v.restartsApp,
     });
     if (!flowSnap.ok) {
       for (const e of flowSnap.errors) errors.push(`flows/${name} step ${i + 1}: ${e}`);
@@ -617,6 +688,7 @@ export function snapshotSequence(ctx, { platform, dirs, root, name, tag }) {
     dir: snap,
     name: v.name,
     needsSignIn: v.needsSignIn,
+    restartsApp: v.restartsApp,
     steps,
     text,
   };

@@ -11,7 +11,10 @@
 //   - only the four probes below exist, and none takes a command;
 //   - a path is a short relative path under the app's own data roots, matched
 //     against PROBE_PATH_RE, with no `..` segment, and on iOS it is resolved
-//     inside the app's data container and realpath-checked to stay there;
+//     inside the app's data container and realpath-checked to stay there. On
+//     Android `run-as` holds it to the app's uid; the `su` fallback a
+//     release build needs is used only on a path whose real path is exactly
+//     the app's data dir joined with it (suTarget: no symlink on the way);
 //   - every command is an argv array (never a host shell string). Android's
 //     `adb shell` joins its words for the device's sh, which is why a path
 //     may only hold characters that sh treats as plain text;
@@ -54,6 +57,8 @@ export const XATTR_BIN = "/usr/bin/xattr";
 export const PLUTIL_BIN = "/usr/bin/plutil";
 const MAX_LIST_DEPTH = 3;
 const MAX_LIST_ENTRIES = 200;
+// An iOS listing walks at most this many entries; past it there's no verdict.
+export const MAX_WALK_ENTRIES = 20_000;
 const MAX_LOG_LINES = 5;
 const MAX_COUNT = 100_000;
 const QUICK_MS = 30_000;
@@ -407,27 +412,60 @@ export function restoreTransportCommand(ctx, transport) {
 
 // A release build isn't debuggable, and `run-as` refuses it. The lane's AVD
 // is a google_apis image, whose `su` runs a command as root: the same fixed
-// inspection, on the app's own data dir.
+// inspection, on the app's own data dir. Root isn't held to the app's uid the
+// way run-as is, and the kernel follows a symlink anywhere in a path, so the
+// path is first resolved as root (`readlink -f`) and used only when its real
+// path is exactly the app's (real) data dir joined with it: no component of
+// it is a symlink, and it can't lead out (suTarget).
 function isNotDebuggable(text) {
   return /not debuggable/i.test(String(text ?? ""));
 }
 
-function suFallback(command, ctx) {
+/** The inspection's words (after `run-as <app>`, before `2>&1`) and their one path's index. */
+function suWords(command) {
   const i = command.args.indexOf("run-as");
   if (i === -1) return null;
   const words = command.args.slice(i + 2, -1);
-  // The words' one path ("files/x", "shared_prefs"), under the data dir.
-  const pathAt = words[0] === "find" ? 1 : words[0] === "ls" ? 1 : -1;
-  if (pathAt === -1) return null;
-  const abs = [...words];
-  abs[pathAt] = `${ANDROID_DATA_DIR}/${words[pathAt]}`;
-  return adb(ctx, ["shell", "su", "0", ...abs, "2>&1"], command.timeoutMs, `${command.label} (su)`);
+  const pathAt = words[0] === "find" || words[0] === "ls" ? 1 : -1;
+  return pathAt === -1 ? null : { words, pathAt };
 }
 
-function stripDataDir(text) {
-  return String(text ?? "")
-    .split(`${ANDROID_DATA_DIR}/`)
-    .join("");
+/** `adb shell su 0 readlink -f <abs>`: <abs>'s real path on the device, as root. */
+export function suRealpathCommand(ctx, abs) {
+  return adb(ctx, ["shell", "su", "0", "readlink", "-f", abs], QUICK_MS, "readlink -f (su)");
+}
+
+async function suRealpath(ctx, exec, abs) {
+  const c = suRealpathCommand(ctx, abs);
+  const r = await exec(c.cmd, c.args, { timeoutMs: c.timeoutMs });
+  const out = String(r?.stdout ?? "").trim();
+  if (!ran(r) || r.code !== 0 || !out.startsWith("/") || /[\r\n]/.test(out)) return null;
+  return out;
+}
+
+/**
+ * Where root may look for <rel> (a validated probe path): {dataDir, real}
+ * when <rel>'s real path is exactly <dataDir>/<rel>; {missing} when a parent
+ * of it doesn't exist (readlink -f fails, the data dir resolving fine);
+ * {refused} when it leads through a symlink or out of the data dir;
+ * {unavailable} when su can't resolve the data dir at all.
+ */
+export async function suTarget(ctx, exec, rel) {
+  const dataDir = await suRealpath(ctx, exec, ANDROID_DATA_DIR);
+  if (!dataDir) return { unavailable: "su couldn't resolve the app's data dir" };
+  const expected = `${dataDir}/${rel}`;
+  const real = await suRealpath(ctx, exec, `${ANDROID_DATA_DIR}/${rel}`);
+  if (real === null) return { missing: true };
+  if (real !== expected) {
+    return { refused: `${rel} leads through a symlink or out of the app's data dir; not listed` };
+  }
+  return { dataDir, real };
+}
+
+function stripDataDir(text, dataDir = ANDROID_DATA_DIR) {
+  let t = String(text ?? "");
+  for (const d of new Set([dataDir, ANDROID_DATA_DIR])) t = t.split(`${d}/`).join("");
+  return t;
 }
 
 // ── the iOS container ───────────────────────────────────────────────────────
@@ -468,11 +506,15 @@ export function resolveInContainer(fs, container, rel) {
 /**
  * The entries under <real> (depth ≤ 3), as paths relative to <container>:
  * `name/` for a directory, `name <bytes>` for a file, `name -> (link)` for a
- * symlink (never followed). {text, count}: count is the entries under it.
+ * symlink (never followed). {text, count, verdictText}: <text> shows the
+ * first MAX_LIST_ENTRIES entries, while <count> and <verdictText> (what
+ * `expect` reads) hold every one, as Android's uncapped `find` does. A tree
+ * of more than MAX_WALK_ENTRIES entries isn't walked to the end: {tooMany}.
  */
 export function listInside(fs, container, real) {
   const lines = [];
   let count = 0;
+  let tooMany = false;
   const rel = (p) => path.relative(container, p) || ".";
   const describe = (p, st) => {
     if (st.isSymbolicLink()) return `${rel(p)} -> (link)`;
@@ -489,7 +531,7 @@ export function listInside(fs, container, real) {
       return;
     }
     for (const n of names) {
-      if (count >= MAX_LIST_ENTRIES) return;
+      if (tooMany) return;
       const p = path.join(dir, n);
       let st;
       try {
@@ -497,14 +539,23 @@ export function listInside(fs, container, real) {
       } catch {
         continue;
       }
+      if (count >= MAX_WALK_ENTRIES) {
+        tooMany = true;
+        return;
+      }
       count += 1;
       lines.push(describe(p, st));
       if (st.isDirectory() && depth < MAX_LIST_DEPTH) walk(p, depth + 1);
     }
   };
   if (top.isDirectory()) walk(real, 1);
-  if (count >= MAX_LIST_ENTRIES) lines.push(`… (first ${MAX_LIST_ENTRIES} entries)`);
-  return { text: lines.join("\n"), count };
+  if (tooMany) return { tooMany: true, count: null, text: "", verdictText: "" };
+  const shown = lines.slice(0, MAX_LIST_ENTRIES + 1);
+  // Second, so the 4 KB cap never cuts it off.
+  if (count > MAX_LIST_ENTRIES) {
+    shown.splice(1, 0, `… (first ${MAX_LIST_ENTRIES} of ${count} entries shown)`);
+  }
+  return { text: shown.join("\n"), count, verdictText: lines.join("\n") };
 }
 
 // ── output ──────────────────────────────────────────────────────────────────
@@ -652,17 +703,35 @@ async function iosProcessName(ctx, { exec }) {
   return name;
 }
 
-/** One inspection command, with the `su` fallback for a non-debuggable app. */
+/**
+ * One inspection command, with the `su` fallback for a non-debuggable app:
+ * {r, text}, plus {refused} or {unavailable} when root may not, or can't,
+ * look (suTarget). A path whose parent is missing reads as `find`'s
+ * "No such file or directory".
+ */
 async function inspect(command, ctx, exec) {
   let r = await exec(command.cmd, command.args, { timeoutMs: command.timeoutMs });
   let text = String(r?.stdout ?? "");
-  if (ran(r) && isNotDebuggable(text)) {
-    const su = suFallback(command, ctx);
-    if (su) {
-      r = await exec(su.cmd, su.args, { timeoutMs: su.timeoutMs });
-      text = stripDataDir(r?.stdout ?? "");
-    }
+  if (!ran(r) || !isNotDebuggable(text)) return { r, text };
+  const sw = suWords(command);
+  if (!sw) return { r, text };
+  const rel = sw.words[sw.pathAt];
+  const at = await suTarget(ctx, exec, rel);
+  if (at.unavailable) return { r, text, unavailable: at.unavailable };
+  if (at.refused) return { r, text, refused: at.refused };
+  if (at.missing) {
+    return { r: { code: 1, stdout: "" }, text: `${sw.words[0]}: ${rel}: ${NO_SUCH_FILE}` };
   }
+  const words = [...sw.words];
+  words[sw.pathAt] = at.real;
+  const su = adb(
+    ctx,
+    ["shell", "su", "0", ...words, "2>&1"],
+    command.timeoutMs,
+    `${command.label} (su)`,
+  );
+  r = await exec(su.cmd, su.args, { timeoutMs: su.timeoutMs });
+  text = stripDataDir(r?.stdout ?? "", at.dataDir);
   return { r, text };
 }
 
@@ -745,7 +814,14 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
         const at = resolveInContainer(fs, container, step.path);
         if (at.escape) return error(`${step.path} leads out of the app's data container`);
         if (at.missing) return done({ text: `${step.path}: ${NO_SUCH_FILE}`, count: 0 });
-        if (step.probe === "files") return done(listInside(fs, container, at.real));
+        if (step.probe === "files") {
+          const list = listInside(fs, container, at.real);
+          if (list.tooMany) {
+            return error(`more than ${MAX_WALK_ENTRIES} entries under ${step.path}; no verdict`);
+          }
+          // Every entry is secret-scanned, not only the ones shown.
+          return done({ ...list, scan: list.verdictText });
+        }
         const [c] = probeCommands(step, { ...ctx, target: at.real });
         const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
         if (!ran(r) || r.code !== 0) return error(`xattr ${exitText(r)}`, r?.stdout);
@@ -756,7 +832,9 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
         return done({ text: names.join("\n") || "(no attributes)", count: names.length });
       }
       const [c] = probeCommands(step, ctx);
-      const { r, text } = await inspect(c, ctx, run);
+      const { r, text, refused, unavailable } = await inspect(c, ctx, run);
+      if (refused) return error(refused);
+      if (unavailable) return error(`unavailable: ${unavailable}`, text);
       if (!ran(r)) return error(`find ${exitText(r)}`, text);
       return done({ text: text.trim() || "(empty)", count: findCount(text, step.path) });
     }
@@ -860,10 +938,12 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
       // The uninstall and the install run to their own timeouts, never the
       // session's cap: cut short, they'd leave the device with no app.
       const runner = reinstalling ? exec : run;
-      const { r, text } = inspection
+      const { r, text, refused, unavailable } = inspection
         ? await inspect(c, ctx, run)
         : { r: await runner(c.cmd, c.args, { timeoutMs: c.timeoutMs }), text: null };
-      const out = String(text ?? r?.stdout ?? "").trim();
+      const out = String(
+        refused ?? (unavailable ? `unavailable: ${unavailable}` : (text ?? r?.stdout ?? "")),
+      ).trim();
       lines.push(`${c.label}: ${exitText(r)}`, ...(out ? [out] : []));
       let why = null;
       if (!inspection && (!ran(r) || r.code !== 0)) why = `${c.label} ${exitText(r)}`;

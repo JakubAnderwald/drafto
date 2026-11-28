@@ -85,6 +85,18 @@ describe("validateSequence", () => {
     assert.equal(r.needsSignIn, false);
   });
 
+  it("restarts-app on a line of its own lifts the keep-the-app rule for its flow steps", () => {
+    assert.equal(v(IOS_867).restartsApp, false);
+    const r = v(`# device-lane: restarts-app\n${IOS_867}`);
+    assert.equal(r.ok, true, r.errors.join("\n"));
+    assert.equal(r.restartsApp, true);
+    assert.equal(
+      v(`name: x # device-lane: restarts-app\nsteps:\n  - flow: flows/01-open-image.yaml\n`)
+        .restartsApp,
+      false,
+    );
+  });
+
   it("needs 1 to 20 steps", () => {
     assert.match(errs("steps: []\n"), /1 to 20 steps/);
     assert.match(errs("name: x\n"), /1 to 20 steps/);
@@ -215,6 +227,11 @@ describe("the scenario prompt's sequences and probes hold", () => {
     assert.match(prompt, /never by restarting it/);
     assert.match(prompt, /with no verdict and no count/);
     assert.match(prompt, /a positive control/);
+    // A sequence's flow steps keep the app running (#867's "same app run").
+    assert.match(prompt, /may not restart, stop or clear the app/);
+    assert.match(prompt, /`# device-lane: restarts-app`/);
+    // Drafto's Auto Backup rules back up shared prefs only: never files/.
+    assert.match(prompt, /`files\/` is never backed up/);
     assert.match(prompt, /Only that last pass is published/);
   });
 });
