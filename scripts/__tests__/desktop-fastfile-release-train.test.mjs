@@ -341,6 +341,8 @@ class FakeApp
 
   def get_review_submissions(filter:, includes:)
     $calls << ["get_review_submissions", filter]
+    raise $submissions_error if $submissions_error
+
     $submissions
   end
 end
@@ -662,6 +664,20 @@ $upload_error = RuntimeError.new("deliver blew up")`);
         assert.equal(r.outcome, "error");
         assert.match(r.error, /deliver blew up/);
         assert.equal(drafto(r.stdout), null);
+      });
+
+      it('reports submitted:"unverified", not true, when the submission lookup fails', () => {
+        const r =
+          run(`$lane = :promote; $options = { build_number: "112", require_tag: true, submit: true }
+$submissions_error = RuntimeError.new("ASC 503")`);
+        // deliver returned cleanly, so the lane still succeeds and warns.
+        assert.equal(r.outcome, "returned", r.error);
+        assert.equal(called(r.calls, "get_review_submissions").length, 4, "polls before giving up");
+        assert.ok(
+          r.log.some(([k, m]) => k === "important" && /Could not verify .*ASC 503/.test(m)),
+        );
+        assert.match(r.stdout.at(-1), /^DRAFTO_RESULT /);
+        assert.equal(drafto(r.stdout).submitted, "unverified");
       });
 
       it("prints no DRAFTO_RESULT when App Store Connect shows no submission", () => {

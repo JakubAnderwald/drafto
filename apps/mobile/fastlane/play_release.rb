@@ -134,6 +134,20 @@ module PlayRelease
   # rollout, and the one supply itself sends: Play keeps the previous completed
   # release serving every user outside the rollout fraction.
   #
+  # Commit policy. Play commits the whole app, not one edit: "Committing an edit
+  # will send all changes for review, including changes ready to send for review
+  # in the Developer Console" (developers.google.com/android-publisher/
+  # concurrency-considerations). No API call commits this edit alone or lists the
+  # Console changes waiting to be sent, and changesNotSentForReview=true does not
+  # isolate it either: it parks this edit's changes with those others until
+  # someone sends them from the Console. So a promote, rollout or halt is run
+  # with nothing else ready to send in the Play Console, and finish_edit logs
+  # that before every commit. play_production in ./Fastfile turns off supply's
+  # rescue_changes_not_sent_for_review: when Play will not send a change for
+  # review automatically (after a rejected update), supply would recommit it
+  # with changesNotSentForReview=true, which leaves the rollout parked in the
+  # Console while the lane reports it committed. The lane fails instead.
+  #
   # Every driver takes the client duck-typed (the Supply::Client methods above),
   # plus builders for the android-publisher TrackRelease / Track objects, so
   # scripts/__tests__/play-release.test.mjs runs them against a fake client with
@@ -165,19 +179,28 @@ module PlayRelease
 
   # A rollout fraction in (0, 1]: "0.2" is 20% of users, "1" is everyone.
   # Percentages ("20") and anything that is not a plain decimal are refused, so
-  # a typo can never roll a release out to everyone.
+  # a typo can never roll a release out to everyone. The range is checked on
+  # the exact decimal, before it becomes a Float: Float("1.00000000000000001")
+  # and Float("0.99999999999999999") are both 1.0, so a float check would take
+  # the first and turn the second, a staged fraction, into everyone. A staged
+  # value is returned only if its Float is still below 1.
   def self.parse_rollout(raw)
-    value =
+    exact =
       if raw.is_a?(Numeric)
-        raw.to_f
+        raw
       else
         text = raw.to_s.strip
         raise ArgumentError, "rollout: expected a fraction such as 0.2, got #{raw.inspect}" unless text.match?(/\A\d*\.?\d+\z/)
 
-        Float(text)
+        Rational(text)
       end
-    unless value.finite? && value > 0 && value <= 1
+    value = exact.to_f
+    unless value.finite? && exact > 0 && exact <= 1 && value > 0
       raise ArgumentError, "rollout: expected a fraction in (0, 1] (0.2 = 20% of users, 1 = everyone), got #{raw.inspect}"
+    end
+    if exact < 1 && value >= 1
+      raise ArgumentError, "rollout: expected a fraction Play can stage below 1, got #{raw.inspect}: it rounds to 1.0 " \
+                           "(everyone). Pass 1 to release to everyone, or a smaller fraction"
     end
 
     value
@@ -293,9 +316,9 @@ module PlayRelease
       say(log, "Replacing the unfinished production rollout of #{superseded.join(', ')}") unless superseded.empty?
 
       release = existing || build_release.call(version_codes: [code.to_s])
-      apply_status(release, status, fraction)
+      apply_status(release, status, fraction, log)
       write_track(client, track, release, build_track)
-      finish_edit(client, edit, dry_run)
+      finish_edit(client, edit, dry_run, log)
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → production, " \
                "#{status}#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
       {
@@ -335,7 +358,9 @@ module PlayRelease
                          "with resume:true"
         end
       when IN_PROGRESS
-        if current && (fraction - current).abs < FRACTION_EPSILON
+        # Only a repeat of the same staged fraction is a no-op. rollout:1 asks
+        # for completed, a different status, even from 0.9999999995.
+        if status == IN_PROGRESS && current && (fraction - current).abs < FRACTION_EPSILON
           say(log, "Version code #{code} is already at #{current} — nothing to change")
           next result_for(code, release, dry_run).merge("changed" => false)
         end
@@ -349,9 +374,9 @@ module PlayRelease
         raise Refused, "Play does not lower a staged rollout (#{current} → #{fraction}) — halt it instead"
       end
 
-      apply_status(release, status, fraction)
+      apply_status(release, status, fraction, log)
       write_track(client, track, release, nil)
-      finish_edit(client, edit, dry_run)
+      finish_edit(client, edit, dry_run, log)
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → #{status}" \
                "#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
       { "platform" => "android", "versionCode" => code, "rollout" => fraction, "status" => status, "dryRun" => dry_run,
@@ -361,12 +386,14 @@ module PlayRelease
 
   # Stops the production rollout of `version_code`: no new user gets it, and
   # those who have it keep it. Halting an already-halted release changes nothing.
+  # Only the newest production release is halted; see refuse_serving_fallback!.
   def self.halt(client:, package_name:, version_code:, dry_run: false, log: nil)
     code = parse_version_code(version_code)
 
     in_edit(client, package_name) do |edit|
       track = client.tracks(PRODUCTION_TRACK).first
-      release = find_release(Array(track&.releases), code)
+      releases = Array(track&.releases)
+      release = find_release(releases, code)
       raise Refused, "Version code #{code} is not on the production track — there is nothing to halt" if release.nil?
 
       case release.status
@@ -376,15 +403,21 @@ module PlayRelease
       when DRAFT
         raise Refused, "Version code #{code} is only a draft on production — no user has it, so there is nothing to halt"
       when IN_PROGRESS, COMPLETED
+        refuse_serving_fallback!(releases, release, code) if release.status == COMPLETED
         # user_fraction is valid only on inProgress and halted releases: an
         # inProgress one keeps its fraction, a completed one has none.
         release.status = HALTED
+        # Play takes country targeting on inProgress production releases only,
+        # so a halt that sent it back would be refused.
+        drop_country_targeting(release, log, "Play takes country targeting on inProgress releases only, so the " \
+                                             "halt drops it. A set_rollout resume cannot restore it: re-target " \
+                                             "those countries in the Play Console when resuming")
       else
         raise Refused, "Version code #{code} has an unknown production status #{release.status.inspect}"
       end
 
       write_track(client, track, release, nil)
-      finish_edit(client, edit, dry_run)
+      finish_edit(client, edit, dry_run, log)
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} halted")
       result_for(code, release, dry_run).merge("changed" => true)
     end
@@ -421,20 +454,60 @@ module PlayRelease
     end
   end
 
+  # Refuses to halt a completed release that a newer, non-draft production
+  # release sits above. While a completed release is halted, Play's GetTrack and
+  # ListTracks show its "serving fallback release" (the previous completed one,
+  # serving in its place) as the completed release on the track, and Play
+  # cannot halt a serving fallback (developers.google.com/android-publisher/
+  # tracks). Under a newer staged rollout, the completed release is the one
+  # serving everyone outside it. Either way the release to stop is the newer
+  # one, so the lane changes nothing and names it.
+  def self.refuse_serving_fallback!(releases, release, code)
+    newer = releases.reject { |other| other.equal?(release) || other.status == DRAFT }
+                    .select { |other| Array(other.version_codes).any? { |other_code| other_code.to_i > code } }
+    return if newer.empty?
+
+    named = newer.map { |other| "#{Array(other.version_codes).map(&:to_i).max} (#{other.status})" }.join(", ")
+    raise Refused, "Version code #{code} is not the newest production release: #{named} is. Play lists the release " \
+                   "that serves in place of a halted one (its serving fallback) as completed and cannot halt it, and " \
+                   "a completed release under a newer staged rollout serves every user outside it. Halt or resume " \
+                   "the newer release instead, or ship a fixed, higher version code"
+  end
+
+  # Clears the release's country targeting, logging the countries it held.
+  # Play allows it on inProgress production releases only.
+  def self.drop_country_targeting(release, log, why)
+    targeting = release.country_targeting
+    return if targeting.nil?
+
+    codes = Array(release.version_codes).map(&:to_i).join(", ")
+    countries = Array(targeting.countries).join(", ")
+    say(log, "Version code #{codes} was staged in #{countries.empty? ? 'a country-targeted rollout' : countries} only. #{why}")
+    release.country_targeting = nil
+  end
+
   # Commits the edit, or on a dry run only asks Play to validate it (in_edit
-  # then deletes it).
-  def self.finish_edit(client, edit, dry_run)
+  # then deletes it). See "Commit policy" above for why the log line.
+  def self.finish_edit(client, edit, dry_run, log)
     if dry_run
       client.validate_current_edit!
     else
+      say(log, "Committing the edit: Play also sends for review any Play Console changes already ready to send")
       client.commit_current_edit!
       edit[:open] = false
     end
   end
 
-  def self.apply_status(release, status, fraction)
+  # Sets the status and fraction. A release leaving inProgress (completed) also
+  # loses its country targeting, which Play takes on inProgress releases only;
+  # one that stays inProgress keeps it, so a raise never adds countries.
+  def self.apply_status(release, status, fraction, log)
     release.status = status
     release.user_fraction = status == IN_PROGRESS ? fraction : nil
+    return if status == IN_PROGRESS
+
+    drop_country_targeting(release, log, "A completed release serves every production country, so its country " \
+                                         "targeting is dropped")
   end
 
   def self.write_track(client, track, release, build_track)
@@ -456,5 +529,6 @@ module PlayRelease
     log&.call(message)
   end
 
-  private_class_method :refuse_other_codes!, :in_edit, :finish_edit, :apply_status, :write_track, :result_for, :say
+  private_class_method :refuse_other_codes!, :refuse_serving_fallback!, :drop_country_targeting, :in_edit,
+                       :finish_edit, :apply_status, :write_track, :result_for, :say
 end

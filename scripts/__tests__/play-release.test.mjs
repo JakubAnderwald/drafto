@@ -234,6 +234,25 @@ describe("mobile Fastfile alpha lane", () => {
     );
   });
 
+  it("the Play production lanes never let supply park a commit in the Play Console", () => {
+    // Review finding: supply's default rescue recommits with
+    // changesNotSentForReview=true when Play will not send a change for review
+    // automatically, so the rollout waits in the Console while DRAFTO_RESULT
+    // reports it committed. Both options are pinned false, overriding SUPPLY_* env.
+    assert.match(
+      src,
+      /^PLAY_COMMIT_POLICY = \{ changes_not_sent_for_review: false, rescue_changes_not_sent_for_review: false \}\.freeze$/m,
+    );
+    const fn = src.slice(
+      src.indexOf("def play_production("),
+      src.indexOf("# ---------- Android ----------"),
+    );
+    assert.match(
+      fn,
+      /FastlaneCore::Configuration\.create\([\s\S]*\{ package_name: PACKAGE_NAME, track: PlayRelease::PRODUCTION_TRACK, json_key: json_key_path, \*\*PLAY_COMMIT_POLICY \}/,
+    );
+  });
+
   it("PrimeTestLab 11035 release: exposes the lane as pnpm release:alpha:android", () => {
     const pkg = JSON.parse(read("apps/mobile/package.json"));
     assert.equal(pkg.scripts["release:alpha:android"], "bundle exec fastlane android alpha");
@@ -416,8 +435,15 @@ describe("mobile Fastfile 'Now live' hook", () => {
 // TrackRelease / Track shapes, as Structs. Version codes are strings, as the Play
 // API returns them.
 const FAKE_PLAY = String.raw`
-Rel = Struct.new(:version_codes, :status, :user_fraction, :name, keyword_init: true)
+Rel = Struct.new(:version_codes, :status, :user_fraction, :name, :country_targeting, keyword_init: true)
 Trk = Struct.new(:track, :releases, keyword_init: true)
+CountryTargeting = Struct.new(:countries, :include_rest_of_world, keyword_init: true)
+# A written release as a hash; country_targeting only when it is set.
+def written(release)
+  h = release.to_h
+  targeting = h.delete(:country_targeting)
+  targeting ? h.merge(country_targeting: targeting.to_h) : h
+end
 BUILD_RELEASE = ->(**attrs) { $calls << ["build_release", attrs]; Rel.new(**attrs) }
 BUILD_TRACK = ->(**attrs) { $calls << ["build_track", attrs[:track]]; Trk.new(**attrs) }
 LOG = ->(m) { $calls << ["log", m] }
@@ -449,7 +475,7 @@ class FakePlay
   end
 
   def update_track(name, track)
-    hit("update_track", name, track.track, track.releases.map(&:to_h))
+    hit("update_track", name, track.track, track.releases.map { |release| written(release) })
   end
 
   def validate_current_edit!
@@ -467,8 +493,10 @@ end
 def prod(*releases)
   Trk.new(track: "production", releases: releases)
 end
-def rel(codes, status, fraction = nil, name = nil)
-  Rel.new(version_codes: Array(codes).map(&:to_s), status: status, user_fraction: fraction, name: name)
+def rel(codes, status, fraction = nil, name = nil, countries: nil)
+  targeting = countries && CountryTargeting.new(countries: countries, include_rest_of_world: false)
+  Rel.new(version_codes: Array(codes).map(&:to_s), status: status, user_fraction: fraction, name: name,
+          country_targeting: targeting)
 end
 # Runs the block, returning { result:, error:, calls: } — error is "<Class>: <message>".
 def run
@@ -485,6 +513,7 @@ function play(snippet) {
 
 const names = (calls) => calls.map(([name]) => name).filter((n) => n !== "log");
 const writes = (calls) => calls.filter(([name]) => name === "update_track");
+const logs = (calls) => calls.filter(([name]) => name === "log").map(([, message]) => message);
 
 describe("PlayRelease production helpers (release train)", { skip: !HAS_RUBY && "no ruby" }, () => {
   it("parse_rollout accepts fractions in (0, 1] and refuses everything else", () => {
@@ -501,6 +530,33 @@ describe("PlayRelease production helpers (release train)", { skip: !HAS_RUBY && 
     assert.deepEqual(out.ok, [0.2, 0.5, 1, 1, 0.25, 0.75, 1]);
     assert.equal(out.bad.length, 14);
     for (const message of out.bad) assert.match(message, /^rollout: expected a fraction/);
+  });
+
+  it("parse_rollout checks the exact decimal, not the Float it rounds to", () => {
+    // Review finding: Float("1.00000000000000001") and Float("0.99999999999999999")
+    // are both 1.0, so the first passed the range check and the second, a staged
+    // fraction, became a completed release to everyone.
+    const out = ruby(`
+      ok = ["1", "1.000", "0.9999999999999999"].map { |r| PlayRelease.parse_rollout(r) }
+      statuses = ["0.9999999999999999", "1.000"].map { |r| PlayRelease.release_status_for(r) }
+      bad = ["1.00000000000000001", "0.99999999999999999", "0.999999999999999999999",
+             Rational(99_999_999_999_999_999, 100_000_000_000_000_000)].map do |r|
+        PlayRelease.parse_rollout(r)
+        "accepted"
+      rescue ArgumentError => e
+        e.message
+      end
+      puts JSON.generate(ok: ok, statuses: statuses, bad: bad)
+    `);
+    assert.deepEqual(out.ok, [1, 1, 0.9999999999999999]);
+    assert.deepEqual(out.statuses, ["inProgress", "completed"]);
+    assert.match(out.bad[0], /^rollout: expected a fraction in \(0, 1\]/);
+    for (const message of out.bad.slice(1)) {
+      assert.match(
+        message,
+        /^rollout: expected a fraction Play can stage below 1, .*rounds to 1\.0 \(everyone\)\. Pass 1 to release to everyone/,
+      );
+    }
   });
 
   it("parse_version_code accepts positive whole numbers only", () => {
@@ -560,9 +616,21 @@ describe("PlayRelease production helpers (release train)", { skip: !HAS_RUBY && 
     const d = mkdtempSync(join(tmpdir(), "drafto-play-tag-"));
     try {
       const g = (...args) => {
+        // A synthetic identity and no signing, so a developer's commit.gpgSign
+        // or tag.gpgSign cannot fail the fixture before it checks the glob.
         const r = spawnSync(
           "git",
-          ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args],
+          [
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "tag.gpgSign=false",
+            ...args,
+          ],
           {
             cwd: d,
             encoding: "utf8",
@@ -675,6 +743,54 @@ describe("PlayRelease.promote", { skip: !HAS_RUBY && "no ruby" }, () => {
     assert.equal(out.result.dryRun, true);
     assert.deepEqual(names(out.calls).slice(-3), ["update_track", "validate", "abort"]);
     assert.ok(!names(out.calls).includes("commit"));
+    assert.ok(!logs(out.calls).some((m) => /^Committing the edit/.test(m)));
+  });
+
+  it("says, right before every commit, that Play also sends pending Play Console changes", () => {
+    // Review finding: committing an edit sends every Console change that is
+    // ready to send for review, and Play has no way to commit this edit alone.
+    for (const [driver, call] of [
+      [
+        "promote",
+        `PlayRelease.promote(client: FakePlay.new(bundles: [95], production: prod(rel(94, "completed"))),
+           package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.2, build_release: BUILD_RELEASE,
+           build_track: BUILD_TRACK, log: LOG)`,
+      ],
+      [
+        "set_rollout",
+        `PlayRelease.set_rollout(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
+           package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.5, log: LOG)`,
+      ],
+      [
+        "halt",
+        `PlayRelease.halt(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
+           package_name: "eu.drafto.mobile", version_code: 95, log: LOG)`,
+      ],
+    ]) {
+      const out = play(call);
+      assert.equal(out.error, null, driver);
+      const commit = out.calls.findIndex(([name]) => name === "commit");
+      assert.deepEqual(
+        out.calls[commit - 1],
+        [
+          "log",
+          "Committing the edit: Play also sends for review any Play Console changes already ready to send",
+        ],
+        driver,
+      );
+    }
+  });
+
+  it("a draft with country targeting keeps it when staged and drops it when completed", () => {
+    const draft = `FakePlay.new(bundles: [95], production: prod(rel(94, "completed"), rel(95, "draft", nil, nil, countries: ["CA"])))`;
+    const staged = promote(draft, `, version_code: 95, rollout: 0.2`);
+    assert.deepEqual(writes(staged.calls)[0][3][0].country_targeting, {
+      countries: ["CA"],
+      include_rest_of_world: false,
+    });
+    const everyone = promote(draft, `, version_code: 95, rollout: 1`);
+    assert.equal(writes(everyone.calls)[0][3][0].country_targeting, undefined);
+    assert.equal(writes(everyone.calls)[0][3][0].status, "completed");
   });
 
   it("refuses a code Play holds no bundle for, writing nothing and deleting the edit", () => {
@@ -902,6 +1018,55 @@ describe("PlayRelease.set_rollout", { skip: !HAS_RUBY && "no ruby" }, () => {
     assert.equal(names(out.calls).at(-1), "abort");
   });
 
+  it("rollout 1 completes a release staged within the tolerance of 1", () => {
+    // Review finding: |1 - 0.9999999995| < FRACTION_EPSILON made rollout:1 a
+    // no-op, so the release stayed inProgress instead of completing.
+    const out = setRollout(
+      `prod(rel(94, "completed"), rel(95, "inProgress", 0.9999999995))`,
+      `, version_code: 95, rollout: 1`,
+    );
+    assert.equal(out.error, null);
+    assert.equal(out.result.changed, true);
+    assert.equal(out.result.status, "completed");
+    assert.deepEqual(writes(out.calls)[0][3], [
+      { version_codes: ["95"], status: "completed", user_fraction: null, name: null },
+    ]);
+    assert.equal(names(out.calls).at(-1), "commit");
+  });
+
+  it("completing a country-targeted rollout drops its targeting; raising it keeps it", () => {
+    // Review finding: Play takes countryTargeting on inProgress production
+    // releases only, so a completed release must not send it back.
+    const STAGED_CA = `prod(rel(94, "completed"), rel(95, "inProgress", 0.2, nil, countries: ["CA"]))`;
+    const done = setRollout(STAGED_CA, `, version_code: 95, rollout: 1`);
+    assert.equal(done.error, null);
+    assert.deepEqual(writes(done.calls)[0][3], [
+      { version_codes: ["95"], status: "completed", user_fraction: null, name: null },
+    ]);
+    assert.ok(
+      logs(done.calls).some((m) =>
+        /^Version code 95 was staged in CA only\. A completed release serves every production country/.test(
+          m,
+        ),
+      ),
+      logs(done.calls).join("\n"),
+    );
+
+    // Staying inProgress keeps the countries, so a raise never widens them.
+    const raised = setRollout(STAGED_CA, `, version_code: 95, rollout: 0.5`);
+    assert.equal(raised.error, null);
+    assert.deepEqual(writes(raised.calls)[0][3], [
+      {
+        version_codes: ["95"],
+        status: "inProgress",
+        user_fraction: 0.5,
+        name: null,
+        country_targeting: { countries: ["CA"], include_rest_of_world: false },
+      },
+    ]);
+    assert.ok(!logs(raised.calls).some((m) => /was staged in/.test(m)));
+  });
+
   it("refuses to lower a staged rollout", () => {
     const out = setRollout(`prod(rel(95, "inProgress", 0.5))`, `, version_code: 95, rollout: 0.2`);
     assert.match(out.error, /Play does not lower a staged rollout \(0\.5 → 0\.2\)/);
@@ -1026,6 +1191,62 @@ describe("PlayRelease.halt and production_status", { skip: !HAS_RUBY && "no ruby
     const out = halt(`prod(rel(95, "completed"))`);
     assert.equal(out.result.status, "halted");
     assert.equal(out.result.rollout, null);
+  });
+
+  it("refuses to halt a serving fallback, or a completed release under a newer rollout", () => {
+    // Review finding: once a completed 96 is halted, Play's ListTracks shows its
+    // serving fallback (95) as the completed release, and Play cannot halt a
+    // serving fallback. The newer release is the one to halt or resume.
+    for (const [production, named] of [
+      [`prod(rel(95, "completed"), rel(96, "halted"))`, "96 \\(halted\\)"],
+      [`prod(rel(95, "completed"), rel(96, "inProgress", 0.2))`, "96 \\(inProgress\\)"],
+    ]) {
+      for (const dryRun of ["", ", dry_run: true"]) {
+        const out = halt(production, dryRun);
+        assert.equal(out.result, null, production + dryRun);
+        assert.match(
+          out.error,
+          new RegExp(
+            `^PlayRelease::Refused: Version code 95 is not the newest production release: ${named} is\\. Play lists the release that serves in place of a halted one \\(its serving fallback\\) as completed and cannot halt it`,
+          ),
+          production + dryRun,
+        );
+        assert.equal(writes(out.calls).length, 0, production + dryRun);
+        assert.ok(!names(out.calls).includes("validate"), production + dryRun);
+        assert.equal(names(out.calls).at(-1), "abort", production + dryRun);
+      }
+    }
+
+    // A newer draft serves nobody, and an older completed release is no reason
+    // to refuse: the newest completed release halts.
+    for (const production of [
+      `prod(rel(95, "completed"), rel(96, "draft"))`,
+      `prod(rel(94, "completed"), rel(95, "completed"))`,
+    ]) {
+      const out = halt(production);
+      assert.equal(out.error, null, production);
+      assert.equal(out.result.status, "halted", production);
+    }
+  });
+
+  it("halting a country-targeted rollout drops the targeting and says resuming cannot restore it", () => {
+    // Review finding: Play takes countryTargeting on inProgress production
+    // releases only, so a halt that sent it back would be refused.
+    const out = halt(
+      `prod(rel(94, "completed"), rel(95, "inProgress", 0.2, nil, countries: ["CA", "US"]))`,
+    );
+    assert.equal(out.error, null);
+    assert.deepEqual(writes(out.calls)[0][3], [
+      { version_codes: ["95"], status: "halted", user_fraction: 0.2, name: null },
+    ]);
+    assert.ok(
+      logs(out.calls).some((m) =>
+        /^Version code 95 was staged in CA, US only\. Play takes country targeting on inProgress releases only, so the halt drops it\. A set_rollout resume cannot restore it/.test(
+          m,
+        ),
+      ),
+      logs(out.calls).join("\n"),
+    );
   });
 
   it("halts a release that also holds other codes: stopping a rollout gives nobody a build", () => {

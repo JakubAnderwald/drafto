@@ -87,11 +87,11 @@ rescue FakeUserError => e
 end
 `;
 
-function rubyRun(parts, body) {
+function rubyRun(parts, body, env = process.env) {
   const script = [UI_STUB, ...parts, `out = run do\n${body}\nend\nputs JSON.generate(out)`].join(
     "\n",
   );
-  const r = spawnSync("ruby", ["-e", script], { encoding: "utf8" });
+  const r = spawnSync("ruby", ["-e", script], { encoding: "utf8", env });
   assert.equal(r.status, 0, `ruby failed: ${r.stderr}`);
   const lines = r.stdout.trim().split("\n");
   return { ...JSON.parse(lines.at(-1)), stdout: lines.slice(0, -1) };
@@ -268,12 +268,20 @@ describe("mobile Fastfile iOS release-train lanes (source)", () => {
       '"platform" => "ios"',
       '"version" => app_version',
       '"build" => build_number.to_s',
-      '"submitted" => submit',
+      '"submitted" => submitted',
       '"phasedRelease" => phased_release',
       '"automaticRelease" => automatic_release',
     ]) {
       assert.ok(call.includes(key), `missing ${key}`);
     }
+  });
+
+  it("promote reports submitted from the verification, not from the submit: option", () => {
+    assert.match(promote, /submitted = false\r?\n\s*if submit\r?\n/);
+    assert.match(
+      promote,
+      /verified = assert_submitted_for_review!\([^)]*\)\r?\n\s*submitted = verified \? true : "unverified"/,
+    );
   });
 
   it("promote keeps its defaults: submit true, phased true, automatic false", () => {
@@ -360,15 +368,35 @@ describe("DRAFTO_RESULT line (behaviour)", { skip: !HAS_RUBY && "no ruby" }, () 
 
 // The tag guard against real git: an origin (bare) repository and a clone, the
 // way a build root fetches from GitHub.
+// Git with the developer's global and system config shut out (signing, hooks,
+// url rewrites), as in desktop-fastfile-release-train.test.mjs.
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
 describe("release tag guard (behaviour, real git)", { skip: !HAS_RUBY && "no ruby" }, () => {
   let root;
   let origin;
   let clone;
   const git = (cwd, ...args) => {
-    const r = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], {
-      cwd,
-      encoding: "utf8",
-    });
+    const r = spawnSync(
+      "git",
+      [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgSign=false",
+        ...args,
+      ],
+      { cwd, encoding: "utf8", env: GIT_ENV },
+    );
     assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout;
   };
@@ -408,6 +436,7 @@ describe("release tag guard (behaviour, real git)", { skip: !HAS_RUBY && "no rub
         extractDef("ios_release_tag_name"),
       ],
       call,
+      GIT_ENV,
     );
 
   const android = (code) =>
@@ -467,6 +496,92 @@ describe("release tag guard (behaviour, real git)", { skip: !HAS_RUBY && "no rub
     git(lonely, "remote", "set-url", "origin", join(root, "missing.git"));
     const out = guard(lonely, android(95));
     assert.match(out.error, /no release tag/);
+  });
+});
+
+// assert_submitted_for_review! against a stubbed Spaceship::ConnectAPI: what
+// promote's DRAFTO_RESULT `submitted` is derived from.
+describe("App Store review submission check (behaviour)", { skip: !HAS_RUBY && "no ruby" }, () => {
+  const STUB = String.raw`
+def sleep(_s); end
+module Spaceship
+  module ConnectAPI
+    module Platform
+      def self.map(p)
+        { "ios" => "IOS", "osx" => "MAC_OS" }.fetch(p)
+      end
+    end
+    class App
+      def self.find(_id)
+        $app
+      end
+    end
+    class ReviewSubmission
+      module ReviewSubmissionState
+        WAITING_FOR_REVIEW = "WAITING_FOR_REVIEW"
+        IN_REVIEW = "IN_REVIEW"
+        UNRESOLVED_ISSUES = "UNRESOLVED_ISSUES"
+      end
+    end
+    class ReviewSubmissionItem
+      def self.all(**_kw)
+        []
+      end
+    end
+  end
+end
+Ver = Struct.new(:version_string, :platform)
+Sub = Struct.new(:id, :state, :platform, :app_store_version_for_review)
+class FakeApp
+  def initialize(subs, error = nil)
+    @subs = subs
+    @error = error
+  end
+
+  def get_review_submissions(filter:, includes:)
+    raise @error if @error
+
+    @subs
+  end
+end
+`;
+  const check = (app) =>
+    rubyRun(
+      [
+        STUB,
+        `$app = ${app}`,
+        extractDef("review_submission_for_version"),
+        extractDef("assert_submitted_for_review!"),
+      ],
+      `assert_submitted_for_review!(asc_platform: "ios", app_identifier: "eu.drafto.mobile", app_version: "1.8.0")`,
+    );
+
+  it("returns true when App Store Connect shows the version waiting for review", () => {
+    const out = check(
+      `FakeApp.new([Sub.new("rs-1", "WAITING_FOR_REVIEW", "IOS", Ver.new("1.8.0", "IOS"))])`,
+    );
+    assert.equal(out.error, null);
+    assert.equal(out.result, true);
+  });
+
+  it("returns false (unverified), and warns, when the lookup fails", () => {
+    const out = check(`FakeApp.new([], RuntimeError.new("ASC 503"))`);
+    assert.equal(out.error, null);
+    assert.equal(out.result, false);
+    assert.match(kinds(out.log, "important")[0][1], /Could not verify .*ASC 503/);
+  });
+
+  it("returns false (unverified) when App Store Connect returns no app", () => {
+    const out = check(`nil`);
+    assert.equal(out.error, null);
+    assert.equal(out.result, false);
+  });
+
+  it("fails when App Store Connect answers with no submission for the version", () => {
+    const out = check(
+      `FakeApp.new([Sub.new("rs-0", "UNRESOLVED_ISSUES", "IOS", Ver.new("1.8.0", "IOS"))])`,
+    );
+    assert.match(out.error, /was NOT submitted for review/);
   });
 });
 

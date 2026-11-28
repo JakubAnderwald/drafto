@@ -662,6 +662,10 @@ end
 # not verify": deliver already returned without raising, so that only warns and
 # names what to check in App Store Connect. The lane fails only when App Store
 # Connect answers and still has no submission for this version.
+#
+# Returns true when App Store Connect showed the submission and false when it
+# could not be verified, so a lane's DRAFTO_RESULT can report "unverified"
+# instead of claiming a submission nobody saw.
 def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
   platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
   attempts = 4
@@ -673,7 +677,7 @@ def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
     lookup = review_submission_for_version(platform: platform, app_identifier: app_identifier, app_version: app_version)
     if lookup[:matched]
       UI.success("App Store Connect has #{app_identifier} #{app_version} (#{asc_platform}) in review submission #{lookup[:matched].id} (#{lookup[:matched].state})")
-      return
+      return true
     end
     UI.message("Review submission for #{app_identifier} #{app_version} (#{asc_platform}) not confirmed yet (attempt #{attempt + 1}/#{attempts})") if attempt < attempts - 1
   end
@@ -685,7 +689,7 @@ def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
       "App Store Connect → Apps → #{app_identifier} → #{asc_platform} version #{app_version}: it should read " \
       "Waiting for Review. If it still reads Prepare for Submission, submit it there or re-run the lane."
     )
-    return
+    return false
   end
 
   others = lookup[:others].empty? ? "none" : lookup[:others].join(", ")
@@ -1062,9 +1066,14 @@ platform :mac do
 
     # upload_to_app_store returning normally does not prove a submission was made
     # (see assert_submitted_for_review!), so confirm App Store Connect holds one
-    # before the lane reports "submitted for review".
+    # before the lane reports "submitted for review". DRAFTO_RESULT's `submitted`
+    # is true only when App Store Connect showed the submission, "unverified" when
+    # the lookup failed (deliver returned cleanly, so the lane still succeeds), and
+    # false for a submit:false dry run.
+    submitted = false
     if submit
-      assert_submitted_for_review!(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: app_version)
+      verified = assert_submitted_for_review!(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: app_version)
+      submitted = verified ? true : "unverified"
     end
 
     # No comment_released_issues / release tag here: submitting for review is not
@@ -1100,7 +1109,7 @@ platform :mac do
       platform: "macos",
       version: app_version,
       build: build_number.to_s,
-      submitted: submit,
+      submitted: submitted,
       phasedRelease: phased_release,
       automaticRelease: automatic_release
     )

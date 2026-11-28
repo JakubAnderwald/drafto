@@ -22,8 +22,13 @@ factory's beta dispatch refuses all of them (`assertBetaOnly` in
 
 On iOS and macOS, `promote` submits a TestFlight build for App Store review. On
 Android, it puts a bundle Play already holds (an internal-track beta) on the
-production track as a staged rollout. Play has no review-submission step for an
-update.
+production track as a staged rollout. Play has no separate submission lane, but it
+can still review the update: committing the edit sends the change for review as part
+of Play's publishing flow, and the Play Console shows it as _In review_ until Google
+is done. So a successful Android `promote` (or `set_rollout`) means Play accepted the
+release on the track, not that users have it yet. With managed publishing turned on
+in the Play Console, an approved change also waits there until someone publishes it.
+See [Play commits the whole app](#play-commits-the-whole-app-not-one-edit).
 
 Once a version is promoted, these lanes follow it up. None of them builds or uploads
 anything:
@@ -88,7 +93,7 @@ not do what it was asked.
 
 | Lane                          | Keys                                                                                                                                                                                                                                                                                               |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ios promote`, `mac promote`  | `platform` (`"ios"` / `"macos"`), `version`, `build` (a string), `submitted`, `phasedRelease`, `automaticRelease`                                                                                                                                                                                  |
+| `ios promote`, `mac promote`  | `platform` (`"ios"` / `"macos"`), `version`, `build` (a string), `submitted` (`true` when App Store Connect shows the review submission, `"unverified"` when the lookup failed, `false` for `submit:false`), `phasedRelease`, `automaticRelease`                                                   |
 | `android promote`             | `platform: "android"`, `versionCode`, `rollout`, `status` (`"inProgress"` / `"completed"`), `dryRun`, `superseded` (the version codes of an unfinished rollout it replaced). On a code already on production: its current `rollout` and `status` (e.g. `"halted"`) and `alreadyOnProduction: true` |
 | `android set_rollout`         | `platform`, `versionCode`, `rollout`, `status`, `dryRun`, `changed`                                                                                                                                                                                                                                |
 | `android halt`                | `platform`, `versionCode`, `rollout` (`null` for a halted completed release), `status: "halted"`, `dryRun`, `changed`                                                                                                                                                                              |
@@ -354,7 +359,9 @@ Options:
 - `rollout:` defaults to `0.2`. It is a fraction in (0, 1]: `0.2` is 20% of users and
   `1` is everyone. Below 1 the release is `inProgress` (a staged rollout). At 1 it is
   `completed`. A percentage such as `20` is refused, so a typo can't roll a release
-  out to everyone.
+  out to everyone. The range is checked on the exact decimal, so a value just below 1
+  that a float would round up to 1.0 (`0.99999999999999999`) is refused too, rather
+  than becoming a release to everyone. `1` and `1.000` mean completed.
 - `require_tag:` defaults to `true`. The lane refuses a version code without its
   `mobile@<version>+android.<code>` tag (see [the tag guard](#release-tag-guard-require_tag)).
 - `dry_run:` defaults to `false`. With `true` the lane runs every check and Play
@@ -383,6 +390,36 @@ The lane writes no release notes, pushes no tag and posts no "Now live" comment.
 Write the production "What's new" on the release in the Play Console, as for
 [the rebuild lane](#release-to-google-play-production-track).
 
+#### Play commits the whole app, not one edit
+
+Committing an edit sends for review **every** change that is ready to send for
+review, including changes made by hand in the Play Console (Play's
+[concurrency considerations](https://developers.google.com/android-publisher/concurrency-considerations)).
+No API call commits one edit alone or lists the Console changes waiting to be sent,
+so the lanes cannot check for this. Run `promote`, `set_rollout` and `halt` only when
+nothing else is ready to send in the Play Console. Before every real commit (never
+on a dry run) the lane logs "Committing the edit: Play also sends for review any Play
+Console changes already ready to send".
+
+The Play production lanes also never let a commit sit unsent in the Console. After a
+rejected update, Play can refuse to send changes for review automatically and asks
+for `changesNotSentForReview=true`. supply's default would then retry the commit that
+way, so the rollout would wait in the Console while the lane reported it committed.
+`play_production` in `apps/mobile/fastlane/Fastfile` turns that off
+(`PLAY_COMMIT_POLICY`), and no `SUPPLY_*` environment variable turns it back on. The
+lane fails with Play's message, deletes the edit and prints no `DRAFTO_RESULT`. Send
+the changes from the Play Console's _Publishing overview_ instead.
+
+#### Country targeting
+
+Play allows country targeting only on an `inProgress` production release. A release
+staged in some countries (set up in the Play Console) keeps its countries while its
+rollout is raised, so a raise never adds countries. When the release is completed
+(`rollout:1`, from `promote` or `set_rollout`) or halted, the lane drops the
+targeting, since Play would refuse the release otherwise, and logs the countries it
+held. A halted release resumed with `set_rollout resume:true` does not get them
+back: re-target those countries in the Play Console when resuming.
+
 > **Why the lane drives the Play edit itself.** In fastlane 2.242.0 neither
 > `upload_to_play_store` path can promote an older internal-track build. With
 > `track: "production", version_code:, rollout:` and every upload skipped, supply
@@ -408,8 +445,10 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
   changes nothing.
 - **`release:rollout:android`** (`fastlane android set_rollout`) raises the staged
   rollout of a code that is already on production, or completes it at `rollout:1`.
-  `version_code:` and `rollout:` are required. Asking for the fraction the release
-  already has changes nothing (`changed: false`). It refuses:
+  `version_code:` and `rollout:` are required. Asking again for the staged fraction
+  the release already has changes nothing (`changed: false`). `rollout:1` always
+  completes the release, even one staged at a fraction within rounding of 1. It
+  refuses:
   - to lower a rollout, or to narrow a completed release (Play can do neither; halt it
     instead);
   - a code that is not on production, or is only a draft there (promote it first);
@@ -422,7 +461,16 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
   release keeps its fraction, and a completed one can be halted too. Halting a halted
   release changes nothing. A code that is not on production, or is only a draft, is
   refused. A release that holds other codes as well is halted whole, since stopping a
-  rollout gives nobody a build.
+  rollout gives nobody a build. Halting drops the release's
+  [country targeting](#country-targeting).
+- `halt` refuses a **completed** release when a newer non-draft production release
+  (halted or `inProgress`) holds a higher version code, and names that release. While
+  a newer release is halted, Play lists the release serving in its place (its
+  _serving fallback_) as the completed one and cannot halt it. Under a newer staged
+  rollout, the completed release serves every user outside the rollout. Either way,
+  halt or resume the newer release instead, or ship a fixed, higher version code.
+  Play also refuses to halt the first completed release on a track. The track does
+  not show that case, so it fails with Play's own error.
 
 `set_rollout` and `halt` also take `dry_run:true`, which validates without
 committing. All four lanes need the Play service account key
@@ -677,7 +725,11 @@ called; see [the tag guard](#release-tag-guard-require_tag). It is off by defaul
 so a plain `pnpm release:promote:ios` behaves as before. Once the lane succeeds, its
 last result line is
 `DRAFTO_RESULT {"platform":"ios","version":"1.8.0","build":"92","submitted":true,"phasedRelease":true,"automaticRelease":false}`.
-With `submit:false`, `submitted` is `false` ([`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result)).
+`submitted` is `true` only when App Store Connect showed the review submission for
+that version. When that lookup failed, the lane still succeeds (`deliver` returned
+cleanly) but reports `"unverified"`, so a script must compare `submitted === true`
+rather than test it for truthiness. With `submit:false`, `submitted` is `false`
+([`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result)).
 
 > **The lane sets the release type and phased release itself, not through
 > `deliver`.** `deliver` reads `automatic_release` and `phased_release` in exactly
@@ -717,7 +769,7 @@ in valid state` and `You must provide a value for the attribute 'whatsNew'`.
 > doesn't count. If App Store Connect answers and has none, the lane fails with
 > "was NOT submitted for review"; the `deliver` output above that line says
 > why. If the lookup itself fails, the lane only warns and names the version to
-> check in App Store Connect. On
+> check in App Store Connect, and `promote` reports `submitted: "unverified"`. On
 > macOS, precheck checks the iOS version of the shared `eu.drafto.mobile` app,
 > because `deliver` passes it no platform when it signs in with an API key.
 
