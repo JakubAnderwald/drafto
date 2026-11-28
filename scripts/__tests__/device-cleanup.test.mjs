@@ -21,7 +21,7 @@ import {
 } from "../lib/device-cleanup.mjs";
 import { DEV_REF, MEDIA_FIXTURE, PROD_REF, readDeviceKnobs } from "../lib/device-lane.mjs";
 import { PROMPT_FILE } from "../lib/device-scenario.mjs";
-import { FAKE_TOKEN, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
+import { FAKE_TOKEN, FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
 const EMAIL = "device-lane@example.com";
 const PASSWORD = "Sup3r-Secret-Pw!42";
@@ -123,18 +123,29 @@ describe("the dev-only target", () => {
 });
 
 describe("selection", () => {
-  it("the run range: inside and at both edges, never outside or another shape", () => {
-    for (const name of ["NB 1795736228", "NB2R 1795736230", "Note 1795736231", "A b 1795736229"]) {
+  it("the run range: a 10-digit word inside or at both edges, anywhere in the name", () => {
+    for (const name of [
+      "NB 1795736228",
+      "NB2R 1795736230",
+      "Note 1795736231",
+      "A b 1795736229",
+      // The prompt asks for the RUN_ID last, but a flow that put it first or
+      // in the middle still has this run's epoch in it.
+      "1795736228",
+      "1795736229 attachments",
+      "Photo 1795736230 test",
+      "NB 1795736228\n",
+      "NB 1700000000 1795736231", // another number first
+    ]) {
       assert.equal(inRunRange(name, RUN), true, name);
     }
     for (const name of [
       "NB 1795736227",
       "NB 1795736232",
       "NB 17957362280", // 11 digits
-      "NB1795736228", // no space
-      "1795736228", // no name before it
-      "NB 1795736228 copy",
-      "NB 1795736228\n",
+      "NB1795736228", // glued to a word
+      "NB 1795736228x",
+      "NB-1795736228",
       "",
       null,
     ]) {
@@ -289,8 +300,110 @@ describe("cleanDeviceAccount", () => {
     assert.deepEqual(r.names, { notebooks: ["NB 1764000000"], notes: ["Note 1764000000"] });
     assert.equal(r.notebooks, 1);
     assert.equal(r.notes, 1);
+    assert.equal(r.files, 0);
     assert.equal(sb.requests.filter((x) => x.method === "DELETE").length, 0);
     assert.equal(sb.db.notebooks.length, 1);
+  });
+
+  it("removes the attachment files of every note that goes, before the rows", async () => {
+    const run1 = nb("NB 1795736228");
+    const kept = nb("Inbox");
+    const cascaded = note(run1, "Untitled");
+    const own = note(kept, "Photo note 1795736229");
+    const stays = note(kept, "Shopping");
+    const file = (n, name) => ({
+      id: uuidFor(nextId++),
+      note_id: n.id,
+      file_path: `${FAKE_USER_ID}/${n.id}/${name}`,
+    });
+    const attachments = [
+      file(cascaded, "a.jpg"),
+      file(own, "b.jpg"),
+      file(own, "c.jpg"),
+      file(stays, "d.jpg"),
+      // Not in its note's folder: never sent.
+      { id: uuidFor(nextId++), note_id: own.id, file_path: `${FAKE_USER_ID}/elsewhere/e.jpg` },
+    ];
+    const sb = fakeSupabase({
+      email: EMAIL,
+      password: PASSWORD,
+      notebooks: [run1, kept],
+      notes: [cascaded, own, stays],
+      attachments,
+    });
+    const { r } = await clean(sb, { stale: false });
+    assert.deepEqual(r.errors, []);
+    assert.equal(r.files, 3);
+    assert.equal(r.notebooks, 1);
+    assert.equal(r.notes, 2);
+    // The fake's remove needs the note to exist, as the bucket's policy does:
+    // three removed means they went before the rows.
+    assert.deepEqual(
+      [...sb.db.objects].sort(),
+      [`${FAKE_USER_ID}/${stays.id}/d.jpg`, `${FAKE_USER_ID}/elsewhere/e.jpg`].sort(),
+    );
+    const remove = sb.requests.find((q) => q.url.includes("/storage/v1/"));
+    assert.equal(remove.method, "DELETE");
+    assert.ok(remove.url.endsWith("/storage/v1/object/attachments"));
+    assert.equal(remove.headers.Authorization, `Bearer ${FAKE_TOKEN}`);
+    assert.equal(JSON.parse(remove.body).prefixes.length, 3);
+    const firstRowDelete = sb.requests.findIndex(
+      (q) => q.method === "DELETE" && q.url.includes("/rest/v1/"),
+    );
+    assert.ok(sb.requests.indexOf(remove) < firstRowDelete);
+    // The listing is the account's own.
+    assert.ok(
+      sb.requests.some(
+        (q) => q.url.includes("/rest/v1/attachments?") && q.url.includes("user_id=eq."),
+      ),
+    );
+  });
+
+  it("a note whose files can't be removed stays, with its notebook, for a later run", async () => {
+    const run1 = nb("NB 1795736228");
+    const run2 = nb("NB 1795736229");
+    const held = note(run1, "Untitled");
+    const sb = fakeSupabase({
+      email: EMAIL,
+      password: PASSWORD,
+      notebooks: [run1, run2],
+      notes: [held],
+      attachments: [
+        { id: uuidFor(nextId++), note_id: held.id, file_path: `${FAKE_USER_ID}/${held.id}/a.jpg` },
+      ],
+      onRequest: ({ url }) =>
+        url.pathname.startsWith("/storage/")
+          ? { ok: false, status: 503, json: async () => ({}) }
+          : null,
+    });
+    const { r, logs } = await clean(sb, { stale: false });
+    assert.deepEqual(r.errors, ["remove attachment files: HTTP 503"]);
+    assert.equal(r.files, 0);
+    assert.equal(r.notebooks, 1, "only the notebook without files");
+    assert.equal(r.left, 1);
+    assert.deepEqual(
+      sb.db.notebooks.map((n) => n.id),
+      [run1.id],
+    );
+    assert.equal(sb.db.notes.length, 1);
+    assert.ok(
+      logs.some((l) => /1 notes kept/.test(l)),
+      logs.join("\n"),
+    );
+
+    // A dry run counts the files it would remove, and removes none.
+    const sb2 = fakeSupabase({
+      email: EMAIL,
+      password: PASSWORD,
+      notebooks: [run1],
+      notes: [held],
+      attachments: [
+        { id: uuidFor(nextId++), note_id: held.id, file_path: `${FAKE_USER_ID}/${held.id}/a.jpg` },
+      ],
+    });
+    const { r: r2 } = await clean(sb2, { dryRun: true });
+    assert.equal(r2.files, 1);
+    assert.equal(sb2.db.objects.size, 1);
   });
 
   it("the password and the token never leave the sign-in body", async () => {
@@ -379,8 +492,15 @@ describe("the scenario prompt's claims hold", () => {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const prompt = readFileSync(PROMPT_FILE, "utf8").replace(/\s+/g, " ");
 
-  it("a seeded photo: the fixture exists and seeding is on by default", () => {
-    assert.match(prompt, /photo library holds a photo the supervisor put there/);
+  it("a seeded photo only when the run-time facts say so: the fixture exists, seeding is on", () => {
+    assert.match(
+      prompt,
+      /When the run-time facts say `"galleryPhoto": true`, the device's photo library holds one photo the supervisor put there/,
+    );
+    assert.match(
+      prompt,
+      /When they say `false`, the library is empty: mark a step that needs a photo from the gallery SKIP/,
+    );
     assert.ok(existsSync(path.join(repo, MEDIA_FIXTURE)), MEDIA_FIXTURE);
     assert.equal(readDeviceKnobs({}).seedMedia, true);
   });
@@ -392,5 +512,18 @@ describe("the scenario prompt's claims hold", () => {
     );
     assert.match(prompt, /a flow still deletes what it creates/);
     assert.equal(readDeviceKnobs({}).cleanup, true);
+  });
+
+  it("the names the prompt asks for are the names the clean-up matches", () => {
+    assert.match(prompt, /End the name of everything you create with a space and `\$\{RUN_ID\}`/);
+    // Every `<words> ${RUN_ID}` name the prompt shows, with a RUN_ID put in:
+    // this run's pass takes it, and so does the stale pass a day later.
+    const names = [...prompt.matchAll(/`([A-Za-z][A-Za-z ]* \$\{RUN_ID\})`/g)].map((m) => m[1]);
+    assert.ok(names.length >= 2, names.join(", "));
+    for (const name of names) {
+      const made = name.replace("${RUN_ID}", String(RUN.first));
+      assert.equal(inRunRange(made, RUN), true, made);
+      assert.equal(staleName(made), true, made);
+    }
   });
 });

@@ -84,7 +84,7 @@ import {
   MEDIA_FIXTURE,
 } from "../lib/device-lane.mjs";
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
-import { fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
+import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
@@ -2353,6 +2353,8 @@ describe("scenario sessions", () => {
     // The prompt carries only this platform's sections, enveloped as data.
     assert.match(input, /<scenario-section>### iOS\n\n1\. Create a notebook/);
     assert.doesNotMatch(input, /Open the preview/);
+    // The photo was seeded, and the run-time facts say so.
+    assert.match(input, /"galleryPhoto": true/);
     // The directory: examples and helpers copied, the wrapper written.
     assert.ok(existsSync(path.join(cwd, "examples", "02-create-notebook.yaml")));
     assert.ok(existsSync(path.join(cwd, "helpers", "sign-in-clean.yaml")));
@@ -2365,6 +2367,26 @@ describe("scenario sessions", () => {
       /device-lane\.mjs' device-run --dir '/,
     );
     assert.equal(output.platforms.ios.scenarioState, "done");
+  });
+
+  it("tells the session the gallery is empty when no photo was seeded", async () => {
+    // Seeding failed: a note on the platform, and galleryPhoto false.
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    const session = h.onRun;
+    h.onRun = (cmd, args, opts) =>
+      path.basename(cmd) === "xcrun" && args.includes("addmedia")
+        ? { code: 2, stdout: "", timedOut: false }
+        : session(cmd, args, opts);
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    assert.deepEqual(output.platforms.ios.notes, ["photo not seeded: simctl addmedia exited 2"]);
+    assert.match(h.session.input, /"galleryPhoto": false/);
+    // Seeding off: no photo either.
+    h.env.FACTORY_DEVICE_SEED_MEDIA = "0";
+    h.onRun = session;
+    h.session = null;
+    rmSync(ledgerPath(h.repoRoot), { force: true });
+    await startAndSupervise({ scenarioSections: SECTIONS });
+    assert.match(h.session.input, /"galleryPhoto": false/);
   });
 
   it("an invalid flow gets the validator's errors and Maestro never sees it", async () => {
@@ -3176,6 +3198,8 @@ describe("media seeding", () => {
     "scan_volume",
     "--arg",
     "external_primary",
+    // The device's shell folds the tool's stderr into the stdout quick() reads.
+    "2>&1",
   ];
 
   it("Android: pushes the fixture into Pictures and scans it, after the install, before the flows", async () => {
@@ -3210,9 +3234,16 @@ describe("media seeding", () => {
 
   it("Android: a failed MediaStore scan falls back to the scan broadcast", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    // `content call` prints its error to stderr and exits 0; with `2>&1` on the
+    // device's command line, that text is what stdout holds.
     h.onRun = (cmd, args) =>
-      path.basename(cmd) === "adb" && args.includes("scan_volume")
-        ? { code: 0, stdout: "Error while accessing provider:media", timedOut: false }
+      path.basename(cmd) === "adb" && args.includes("scan_volume") && args.at(-1) === "2>&1"
+        ? {
+            code: 0,
+            stdout:
+              "Error while accessing provider:media\njava.lang.SecurityException: Permission Denial\n",
+            timedOut: false,
+          }
         : null;
     const { output } = await startAndSupervise();
     const cast = h.calls.find((c) => isAdb(c, "broadcast"));
@@ -3327,6 +3358,13 @@ describe("dev account clean-up after the run", () => {
           is_trashed: true,
         },
       ],
+      attachments: [
+        {
+          id: uuidFor(251),
+          note_id: uuidFor(201),
+          file_path: `${FAKE_USER_ID}/${uuidFor(201)}/photo.jpg`,
+        },
+      ],
       ...extra,
     });
     return { first, run, later, earlier, stale };
@@ -3343,7 +3381,9 @@ describe("dev account clean-up after the run", () => {
     assert.equal(output.runEpochs.first, seeded.first);
     // `run` and `later` (this run's epochs), `stale` (30 h); `earlier` stays,
     // but this run's (trashed) note in it goes.
-    assert.deepEqual(output.cleanup, { notebooks: 3, notes: 2, left: 0, errors: [] });
+    assert.deepEqual(output.cleanup, { notebooks: 3, notes: 2, files: 1, left: 0, errors: [] });
+    // The attachment file went before its note, which the bucket's policy needs.
+    assert.equal(h.supabase.db.objects.size, 0);
     assert.deepEqual(
       h.supabase.db.notebooks.map((n) => n.id),
       [seeded.earlier.id],
@@ -3363,13 +3403,15 @@ describe("dev account clean-up after the run", () => {
     assert.ok(h.fetches.every((f) => f.url.startsWith(`https://${DEV_REF}.supabase.co/`)));
     assert.deepEqual(readJson(path.join(runDir, OUTPUT_FILE)).cleanup, output.cleanup);
     const log = readFileSync(path.join(runDir, "supervisor.log"), "utf8");
-    assert.match(log, /cleanup: removed 3 notebooks and 2 notes/);
+    assert.match(log, /cleanup: removed 3 notebooks, 2 notes and 1 attachment files/);
     for (const f of ["supervisor.log", OUTPUT_FILE]) {
       assert.ok(!readFileSync(path.join(runDir, f), "utf8").includes(PASSWORD), f);
     }
     const text = renderOutput(output, { runDir, secrets: { devicePassword: PASSWORD } });
     assert.ok(
-      text.includes("_Cleanup: removed 3 notebooks and 2 notes from the dev device account._"),
+      text.includes(
+        "_Cleanup: removed 3 notebooks and 2 notes (with 1 attachment file) from the dev device account._",
+      ),
       text,
     );
   });
@@ -3380,6 +3422,7 @@ describe("dev account clean-up after the run", () => {
     assert.deepEqual(output.cleanup, {
       notebooks: 0,
       notes: 0,
+      files: 0,
       left: 0,
       errors: ["sign-in: HTTP 400"],
     });
@@ -3464,7 +3507,7 @@ describe("cleanup CLI", () => {
     assert.equal(
       out.text,
       [
-        "Dry run: 1 notebook and 1 note would be removed from the dev device account (stale: untouched for 24 h).",
+        "Dry run: 1 notebook, 1 note and 0 attachment files would be removed from the dev device account (stale: untouched for 24 h).",
         "notebook  Attach NB 1764000000",
         "note      Attach 1764000000",
         "",
@@ -3477,7 +3520,10 @@ describe("cleanup CLI", () => {
   it("without --dry-run removes only the stale set; never prints a secret", async () => {
     seedStale();
     const out = await main(["cleanup", "--stale", "--repo-root", h.repoRoot], h.deps);
-    assert.match(out.text, /^Removed 1 notebook and 1 note from the dev device account/);
+    assert.match(
+      out.text,
+      /^Removed 1 notebook, 1 note and 0 attachment files from the dev device account/,
+    );
     assert.ok(!out.text.includes(PASSWORD));
     assert.ok(!out.text.includes(EMAIL));
     assert.deepEqual(

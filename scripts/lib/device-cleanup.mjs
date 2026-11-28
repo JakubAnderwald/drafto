@@ -19,10 +19,11 @@
 //     read and delete to that account. Each query also filters user_id.
 //   - What goes, mirroring apps/web/e2e/helpers/cleanup.ts (which relies on the
 //     schema's `on delete cascade`: a notebook takes its notes, a note its
-//     attachment rows and content history; their storage objects are removed
-//     by the web app's daily orphan sweep, migration 20261113000002):
-//       (a) this run: notebooks and notes named "<anything> <10-digit epoch>"
-//           with the epoch inside the RUN_IDs the run handed out;
+//     attachment rows and content history):
+//       (a) this run: notebooks and notes with a 10-digit word in their name
+//           (the prompt asks for it last) inside the RUN_IDs the run handed
+//           out. Only this run's own epochs match, so where the word sits
+//           doesn't matter;
 //       (b) stale: names ending in " <10–13 digits>" (the E2E timestamp
 //           patterns, apps/web/e2e/helpers/e2e-patterns.ts) that nothing
 //           touched for 24 h. Matching on the suffix alone is safe only
@@ -30,6 +31,18 @@
 //           and no other suite writes to it.
 //     Trashed notes count too: trash is a flag on the row (notes.is_trashed),
 //     and the select doesn't filter it.
+//   - Attachment files first. The cascade removes a note's attachment rows,
+//     not its objects in the attachments bucket, and the bucket's DELETE
+//     policy only matches objects under a note that still exists. The web
+//     app's orphan sweep (migration 20261113000002) runs from a Vercel cron
+//     on the production deployment only, so nothing would ever remove them
+//     on dev. So the files of every note about to go (its own delete or its
+//     notebook's cascade) are removed through the Storage API, by the
+//     attachments rows' file_path, while the note is still there. A note
+//     whose files can't be removed keeps its row, and so does its notebook,
+//     for a later run to retry: deleting the row first would strand them.
+//     An object with no attachments row (an upload whose row never synced)
+//     isn't seen and stays.
 //   - Bounded: keyset pages of 1000 rows, at most 20 pages per table, deletes
 //     in chunks of 100 ids, at most 500 rows deleted per call (the rest is
 //     counted as `left` for the next run) and a total time cap.
@@ -41,6 +54,8 @@ import { DEV_REF, PROD_REF } from "./device-lane.mjs";
 import { parseEnvFile } from "./verify-lane.mjs";
 
 export const DEV_ORIGIN = `https://${DEV_REF}.supabase.co`;
+// packages/shared/src/constants.ts BUCKET_NAME (scripts don't import the TS package).
+export const ATTACHMENTS_BUCKET = "attachments";
 export const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
 export const CLEANUP_LIMITS = Object.freeze({
   pageSize: 1000,
@@ -51,7 +66,8 @@ export const CLEANUP_LIMITS = Object.freeze({
 });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RUN_NAME_RE = /^.+ (\d{10})$/s;
+// A 10-digit word: whitespace or the name's edge on both sides.
+const RUN_WORD_RE = /(?:^|\s)(\d{10})(?=\s|$)/g;
 const STALE_NAME_RE = /^.+ \d{10,13}$/s;
 
 // ── target ──────────────────────────────────────────────────────────────────
@@ -106,13 +122,14 @@ export function supabaseTarget(envText) {
 
 // ── selection (pure) ────────────────────────────────────────────────────────
 
-/** <name> ends with " <10-digit epoch>" inside [range.first, range.last]. */
+/** <name> has a 10-digit word (an epoch) inside [range.first, range.last]. */
 export function inRunRange(name, range) {
   if (!range || typeof name !== "string") return false;
-  const m = RUN_NAME_RE.exec(name);
-  if (!m) return false;
-  const epoch = Number(m[1]);
-  return epoch >= range.first && epoch <= range.last;
+  for (const m of name.matchAll(RUN_WORD_RE)) {
+    const epoch = Number(m[1]);
+    if (epoch >= range.first && epoch <= range.last) return true;
+  }
+  return false;
 }
 
 /** <name> ends with " <10–13 digits>", an E2E timestamp (seconds or milliseconds). */
@@ -213,7 +230,57 @@ async function listAll(c, s, table, columns, errors) {
     after = data[data.length - 1].id;
   }
   errors.push(`list ${table}: stopped after ${rows.length} rows`);
+  rows.truncated = true;
   return rows;
+}
+
+/**
+ * The attachment files of <noteIds>: [{note, path}] from the attachments rows,
+ * only paths in the note's own folder ({user}/{note}/{file}, the bucket's
+ * convention). Throws CleanupError when the listing fails.
+ */
+async function listFiles(c, s, noteIds, errors) {
+  if (noteIds.size === 0) return { files: [], complete: true };
+  const rows = await listAll(c, s, "attachments", "id,note_id,file_path", errors);
+  const files = [];
+  for (const r of rows) {
+    if (!noteIds.has(r.note_id) || typeof r.file_path !== "string") continue;
+    const rest = r.file_path.startsWith(`${s.userId}/${r.note_id}/`)
+      ? r.file_path.slice(s.userId.length + r.note_id.length + 2)
+      : "";
+    if (rest && !rest.includes("/")) files.push({ note: r.note_id, path: r.file_path });
+  }
+  return { files, complete: !rows.truncated };
+}
+
+/**
+ * Remove <files> from the attachments bucket in chunks, before their notes'
+ * rows go. Returns {removed, failed}: how many objects the Storage API says it
+ * removed, and the notes whose files it couldn't (they must stay). A path
+ * already gone is no failure.
+ */
+async function removeFiles(c, s, files, errors) {
+  const failed = new Set();
+  let removed = 0;
+  for (let i = 0; i < files.length; i += c.limits.deleteChunk) {
+    const chunk = files.slice(i, i + c.limits.deleteChunk);
+    try {
+      const data = await call(c, "remove attachment files", {
+        method: "DELETE",
+        path: `/storage/v1/object/${ATTACHMENTS_BUCKET}`,
+        body: JSON.stringify({ prefixes: chunk.map((f) => f.path) }),
+        token: s.token,
+      });
+      removed += Array.isArray(data) ? data.length : 0;
+    } catch (err) {
+      if (!(err instanceof CleanupError)) throw err;
+      errors.push(err.message);
+      for (const f of files.slice(i, err.message === "timed out" ? files.length : i + chunk.length))
+        failed.add(f.note);
+      if (err.message === "timed out") break;
+    }
+  }
+  return { removed, failed };
 }
 
 /** DELETE by id in chunks; returns the ids PostgREST says it deleted. Errors are collected. */
@@ -252,12 +319,12 @@ async function deleteIds(c, s, table, ids, cutoffIso, errors) {
  * @param {number} [o.timeoutMs]
  * @param {object} [o.limits] CLEANUP_LIMITS overrides (tests)
  * @param {{fetch:Function, nowMs?:() => number, log?:(line:string) => void}} deps
- * @returns {Promise<{notebooks:number, notes:number, left:number, errors:string[],
- *   dryRun?:boolean, names?:{notebooks:string[], notes:string[]}}>}
+ * @returns {Promise<{notebooks:number, notes:number, files:number, left:number,
+ *   errors:string[], dryRun?:boolean, names?:{notebooks:string[], notes:string[]}}>}
  */
 export async function cleanDeviceAccount(o, deps = {}) {
   const errors = [];
-  const out = { notebooks: 0, notes: 0, left: 0, errors };
+  const out = { notebooks: 0, notes: 0, files: 0, left: 0, errors };
   if (o.dryRun) out.dryRun = true;
   const target = supabaseTarget(o.envText);
   if (target.problem) {
@@ -303,24 +370,29 @@ export async function cleanDeviceAccount(o, deps = {}) {
       ...notebooks.map((n) => [n.id, String(n.name ?? "")]),
       ...notes.map((n) => [n.id, String(n.title ?? "")]),
     ]);
-    const notebookIds = [...pick.runNotebooks, ...pick.staleNotebooks];
+    const notesIn = (notebookIds) => {
+      const set = new Set(notebookIds);
+      return notes.filter((n) => set.has(n.notebook_id)).map((n) => n.id);
+    };
     if (o.dryRun) {
-      const gone = new Set(notebookIds);
-      const noteIds = [...pick.runNotes, ...pick.staleNotes];
-      const cascaded = notes.filter((n) => gone.has(n.notebook_id)).map((n) => n.id);
-      const all = new Set([...cascaded, ...noteIds]);
+      const notebookIds = [...pick.runNotebooks, ...pick.staleNotebooks];
+      const all = new Set([...notesIn(notebookIds), ...pick.runNotes, ...pick.staleNotes]);
       out.notebooks = notebookIds.length;
       out.notes = all.size;
+      out.files = (await listFiles(c, session, all, errors)).files.length;
       if (o.names) {
         out.names = {
           notebooks: notebookIds.map((id) => nameOf.get(id)),
           notes: [...all].map((id) => nameOf.get(id)),
         };
       }
-      log(`dry run: ${out.notebooks} notebooks and ${out.notes} notes would go`);
+      log(
+        `dry run: ${out.notebooks} notebooks, ${out.notes} notes and ${out.files} attachment files would go`,
+      );
       return out;
     }
-    // Budget: at most limits.maxDeletes rows asked for, notebooks first.
+    // Budget: at most limits.maxDeletes rows asked for, notebooks first. A
+    // chosen notebook's notes go with it (cascade) and aren't asked for.
     let budget = limits.maxDeletes;
     const take = (ids) => {
       const t = ids.slice(0, Math.max(0, budget));
@@ -328,25 +400,55 @@ export async function cleanDeviceAccount(o, deps = {}) {
       out.left += ids.length - t.length;
       return t;
     };
+    let runNotebooks = take(pick.runNotebooks);
+    let staleNotebooks = take(pick.staleNotebooks);
+    // A cut-off notes listing can't say which notes (and files) a notebook
+    // would take with it: then no notebook goes this time.
+    if (notes.truncated) {
+      out.left += runNotebooks.length + staleNotebooks.length;
+      runNotebooks = [];
+      staleNotebooks = [];
+    }
+    const cascading = new Set(notesIn([...runNotebooks, ...staleNotebooks]));
+    const own = (ids) => ids.filter((id) => !cascading.has(id));
+    let runNotes = take(own(pick.runNotes));
+    let staleNotes = take(own(pick.staleNotes));
+    // The files of every note about to go, while the notes still exist.
+    const going = new Set([...cascading, ...runNotes, ...staleNotes]);
+    let stuck = new Set();
+    try {
+      const { files, complete } = await listFiles(c, session, going, errors);
+      const r = await removeFiles(c, session, files, errors);
+      out.files = r.removed;
+      // A cut-off listing may have missed some files: then nothing goes.
+      stuck = complete ? r.failed : going;
+    } catch (err) {
+      if (!(err instanceof CleanupError)) throw err;
+      errors.push(err.message);
+      stuck = going;
+    }
+    if (stuck.size) {
+      const held = new Set(notes.filter((n) => stuck.has(n.id)).map((n) => n.notebook_id));
+      const keep = (ids) => {
+        const kept = ids.filter((id) => !held.has(id) && !stuck.has(id));
+        out.left += ids.length - kept.length;
+        return kept;
+      };
+      runNotebooks = keep(runNotebooks);
+      staleNotebooks = keep(staleNotebooks);
+      runNotes = keep(runNotes);
+      staleNotes = keep(staleNotes);
+      log(`${stuck.size} notes kept: their attachment files weren't removed`);
+    }
     const goneNotebooks = new Set([
-      ...(await deleteIds(c, session, "notebooks", take(pick.runNotebooks), null, errors)),
-      ...(await deleteIds(c, session, "notebooks", take(pick.staleNotebooks), cutoffIso, errors)),
+      ...(await deleteIds(c, session, "notebooks", runNotebooks, null, errors)),
+      ...(await deleteIds(c, session, "notebooks", staleNotebooks, cutoffIso, errors)),
     ]);
     // A deleted notebook took its notes with it (cascade); count them as gone.
-    const goneNotes = new Set(
-      notes.filter((n) => goneNotebooks.has(n.notebook_id)).map((n) => n.id),
-    );
-    const still = (ids) => ids.filter((id) => !goneNotes.has(id));
-    for (const id of await deleteIds(c, session, "notes", take(still(pick.runNotes)), null, errors))
+    const goneNotes = new Set(notesIn([...goneNotebooks]));
+    for (const id of await deleteIds(c, session, "notes", runNotes, null, errors))
       goneNotes.add(id);
-    for (const id of await deleteIds(
-      c,
-      session,
-      "notes",
-      take(still(pick.staleNotes)),
-      cutoffIso,
-      errors,
-    ))
+    for (const id of await deleteIds(c, session, "notes", staleNotes, cutoffIso, errors))
       goneNotes.add(id);
     out.notebooks = goneNotebooks.size;
     out.notes = goneNotes.size;
@@ -357,8 +459,8 @@ export async function cleanDeviceAccount(o, deps = {}) {
       };
     }
     log(
-      `removed ${out.notebooks} notebooks and ${out.notes} notes` +
-        (out.left ? `; ${out.left} left for the next run (the per-run cap)` : ""),
+      `removed ${out.notebooks} notebooks, ${out.notes} notes and ${out.files} attachment files` +
+        (out.left ? `; ${out.left} left for the next run` : ""),
     );
   } catch (err) {
     if (!(err instanceof CleanupError)) throw err;

@@ -924,6 +924,7 @@ function shapeDeviceCleanup(raw) {
   return {
     notebooks: nonNegative(raw.notebooks),
     notes: nonNegative(raw.notes),
+    files: nonNegative(raw.files),
     left: nonNegative(raw.left),
     errors: Array.isArray(raw.errors) ? raw.errors.length : 0,
   };
@@ -936,10 +937,14 @@ function countText(n, one, many) {
 /** The one clean-up line under the device results, or null. */
 export function deviceCleanupLine(cleanup) {
   if (!cleanup) return null;
-  const { notebooks, notes, left, errors } = cleanup;
+  const { notebooks, notes, files = 0, left, errors } = cleanup;
+  const rows = `${countText(notebooks, "notebook", "notebooks")} and ${countText(notes, "note", "notes")}`;
+  const withFiles = files
+    ? ` (with ${countText(files, "attachment file", "attachment files")})`
+    : "";
   const removed =
-    notebooks || notes
-      ? `removed ${countText(notebooks, "notebook", "notebooks")} and ${countText(notes, "note", "notes")} from the dev device account`
+    notebooks || notes || files
+      ? `removed ${rows}${withFiles} from the dev device account`
       : "nothing to remove from the dev device account";
   const extra = [];
   if (left) extra.push(`${countText(left, "row", "rows")} left for the next run`);

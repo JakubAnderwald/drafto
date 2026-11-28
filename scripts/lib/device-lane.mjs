@@ -1651,7 +1651,11 @@ export async function seedMedia(ctx, platform, root) {
     const adb = (args) => quick(ctx, bins.adb, ["-s", EMULATOR_SERIAL, ...args], opts);
     const push = await adb(["push", file, ANDROID_MEDIA_PATH]);
     if (push.code !== 0 || push.timedOut) return `photo not seeded: adb push ${exitText(push)}`;
-    // `content call` can print its error and still exit 0 on some system images.
+    // `content call` catches the provider's exception, prints "Error while
+    // accessing provider" and its stack trace to stderr and still exits 0.
+    // quick() captures stdout only (stderr goes to steps.log), so the device's
+    // shell folds stderr into stdout: `2>&1` is one more word of the command
+    // line adb hands to the device's sh, not a redirect on this host.
     const scan = await adb([
       "shell",
       "content",
@@ -1662,13 +1666,12 @@ export async function seedMedia(ctx, platform, root) {
       "scan_volume",
       "--arg",
       "external_primary",
+      "2>&1",
     ]);
-    if (scan.code === 0 && !scan.timedOut && !/exception|error/i.test(scan.stdout ?? "")) {
-      return null;
-    }
-    ctx.log(
-      `${platform}: the MediaStore scan failed (${exitText(scan)}); trying the scan broadcast`,
-    );
+    const printedError = /exception|error/i.test(scan.stdout ?? "");
+    if (scan.code === 0 && !scan.timedOut && !printedError) return null;
+    const why = scan.code === 0 && !scan.timedOut ? "it printed an error" : exitText(scan);
+    ctx.log(`${platform}: the MediaStore scan failed (${why}); trying the scan broadcast`);
     const cast = await adb([
       "shell",
       "am",
@@ -2225,6 +2228,9 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     ctx.stage = `${platform}:install`;
     await installApp(ctx, platform, artifact);
     // A meta.json from before the knob existed has none: seeding is on.
+    // Whether the library got its photo goes to the scenario session as a
+    // run-time fact (galleryPhoto), so it never counts on a photo that isn't there.
+    let photoSeeded = false;
     if (meta.knobs.seedMedia !== false) {
       ctx.stage = `${platform}:media`;
       const why = await seedMedia(ctx, platform, root);
@@ -2232,6 +2238,7 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
         addNote(res, why);
         ctx.save();
       }
+      photoSeeded = why === null;
       ctx.log(`${platform}: ${why ?? "one photo seeded into the library"}`);
       await ctx.checkpoint();
     }
@@ -2249,7 +2256,7 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     // device (device-scenario.mjs). Its failures never undo phase (a)'s rows.
     if (meta.knobs.scenario && meta.scenario?.sections?.length) {
       const { runScenario } = await import("./device-scenario.mjs");
-      await runScenario(ctx, platform, { deviceId, account, root, res });
+      await runScenario(ctx, platform, { deviceId, account, root, res, photoSeeded });
     }
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;
@@ -2368,7 +2375,7 @@ export async function cleanUpRunData(ctx, account) {
     );
     const cap = new Promise((resolve) => {
       timer = setTimeout(
-        () => resolve({ notebooks: 0, notes: 0, left: 0, errors: ["timed out"] }),
+        () => resolve({ notebooks: 0, notes: 0, files: 0, left: 0, errors: ["timed out"] }),
         CLEANUP_MS + CLEANUP_GRACE_MS,
       );
       timer.unref?.();
@@ -2377,11 +2384,12 @@ export async function cleanUpRunData(ctx, account) {
     return {
       notebooks: r.notebooks,
       notes: r.notes,
+      files: r.files ?? 0,
       left: r.left ?? 0,
       errors: Array.isArray(r.errors) ? r.errors : [],
     };
   } catch {
-    return { notebooks: 0, notes: 0, left: 0, errors: ["the clean-up failed"] };
+    return { notebooks: 0, notes: 0, files: 0, left: 0, errors: ["the clean-up failed"] };
   } finally {
     clearTimeout(timer);
   }
@@ -2473,8 +2481,9 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
     if (output.cleanup.skipped) log(`cleanup skipped (${output.cleanup.skipped})`);
     else {
       log(
-        `cleanup: removed ${output.cleanup.notebooks} notebooks and ${output.cleanup.notes} notes` +
-          `, ${output.cleanup.left} left, ${output.cleanup.errors.length} errors`,
+        `cleanup: removed ${output.cleanup.notebooks} notebooks, ${output.cleanup.notes} notes` +
+          ` and ${output.cleanup.files} attachment files, ${output.cleanup.left} left,` +
+          ` ${output.cleanup.errors.length} errors`,
       );
     }
     output.finishedAt = isoSeconds(deps.now());
@@ -3536,7 +3545,8 @@ export async function runSelftestBuild({ repoRoot, platform, runRoot }, deps) {
  * by hand, with the same account file (FACTORY_DEVICE_ACCOUNT_FILE) and dev
  * env (the checkout's apps/mobile/.env) as `start`. Lists (dry run) or
  * removes notebooks and notes named with a 10–13 digit timestamp that nothing
- * touched for 24 h. Prints names and counts, never the password or a token.
+ * touched for 24 h, and their notes' attachment files. Prints names and
+ * counts, never the password or a token.
  */
 export async function runCleanupCommand({ repoRoot, dryRun }, deps) {
   const knobs = readDeviceKnobs(deps.env);
@@ -3557,7 +3567,9 @@ export async function runCleanupCommand({ repoRoot, dryRun }, deps) {
   );
   const secrets = { password: account.password };
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  const what = `${count(r.notebooks, "notebook")} and ${count(r.notes, "note")}`;
+  const what =
+    `${count(r.notebooks, "notebook")}, ${count(r.notes, "note")}` +
+    ` and ${count(r.files ?? 0, "attachment file")}`;
   const lines = [
     dryRun
       ? `Dry run: ${what} would be removed from the dev device account (stale: untouched for 24 h).`

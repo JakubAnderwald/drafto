@@ -3140,6 +3140,15 @@ describe("device lane: the supervisor's notes and its clean-up line", () => {
       deviceCleanupLine({ notebooks: 0, notes: 0, left: 0, errors: 0 }),
       "Cleanup: nothing to remove from the dev device account.",
     );
+    // The notes' attachment files, when there were any.
+    assert.equal(
+      deviceCleanupLine({ notebooks: 1, notes: 2, files: 1, left: 0, errors: 0 }),
+      "Cleanup: removed 1 notebook and 2 notes (with 1 attachment file) from the dev device account.",
+    );
+    assert.equal(
+      deviceCleanupLine({ notebooks: 0, notes: 1, files: 3, left: 0, errors: 0 }),
+      "Cleanup: removed 0 notebooks and 1 note (with 3 attachment files) from the dev device account.",
+    );
     const r = follow(
       { ios: devicePlatform() },
       { cleanup: { notebooks: 0, notes: 2, left: 7, errors: ["delete notes: HTTP 500", "x"] } },
@@ -3167,7 +3176,7 @@ describe("device lane: the supervisor's notes and its clean-up line", () => {
     }
     const odd = follow(
       { android: devicePlatform() },
-      { cleanup: { notebooks: -1, notes: "5", errors: "no" } },
+      { cleanup: { notebooks: -1, notes: "5", files: -2, errors: "no" } },
     );
     assert.ok(odd.body.includes("_Cleanup: nothing to remove from the dev device account._"));
   });
