@@ -407,8 +407,10 @@ for `changesNotSentForReview=true`. supply's default would then retry the commit
 way, so the rollout would wait in the Console while the lane reported it committed.
 `play_production` in `apps/mobile/fastlane/Fastfile` turns that off
 (`PLAY_COMMIT_POLICY`), and no `SUPPLY_*` environment variable turns it back on. The
-lane fails with Play's message, deletes the edit and prints no `DRAFTO_RESULT`. Send
-the changes from the Play Console's _Publishing overview_ instead.
+lane fails with Play's message, deletes the edit and prints no `DRAFTO_RESULT`. The
+deleted edit leaves nothing to send, so make the change by hand: in the Play Console,
+create the production release (or the rollout change) the lane asked for, then send
+it for review from _Publishing overview_.
 
 #### Country targeting
 
