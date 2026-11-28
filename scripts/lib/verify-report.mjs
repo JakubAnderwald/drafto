@@ -753,6 +753,8 @@ const DEVICE_REASONS = {
   "start-failed": "starting the run failed",
   "start-error": "starting the run failed",
   signal: "it was stopped",
+  // shapeDevicePlatform: a platform still running when the run ended.
+  "cut-off": "the run ended before this platform finished",
 };
 
 function deviceReason(token) {
@@ -894,31 +896,65 @@ function inScenarioSession(v, kind) {
   return kind === "done" && v.scenarioPlanned === true && typeof v.scenarioState !== "string";
 }
 
+// A final-pass row of the scenario session (device-scenario.mjs).
+function isScenarioFlow(f) {
+  return f.name.startsWith("scenario: ");
+}
+
+// device-lane.mjs's platformVerdict: the worst flow's status, ERROR for none.
+function flowsVerdict(flows) {
+  const statuses = flows.map((f) => f.status);
+  if (statuses.includes("FAIL")) return "FAIL";
+  if (statuses.includes("ERROR")) return "ERROR";
+  return statuses.length ? "PASS" : "ERROR";
+}
+
 // <ended>: the run is over (buildDeviceLane). A platform still in its session
-// then is one whose session never recorded how it ended: the supervisor died
-// in it (no one rewrites device-output.json after that), or an older output.
-// Its repo flows are finished, so it reads as done with what it saved, and
-// the session as cut off, never as results still to come.
+// then is one whose supervisor died before runPlatform recorded the platform
+// as done (no one rewrites device-output.json after that), or an older
+// output. Its repo flows are finished, so it reads as done. A session that
+// had saved how it ended (a terminal scenarioState) keeps that, with its
+// rows and verdict; one that hadn't is cut off, and only the repo flows'
+// rows and verdict count, never a final pass it left half done. A platform
+// still running that never reached its session (one not yet started, or in
+// its repo flows) reads stopped: no results follow for it.
 function shapeDevicePlatform(v, ended = false) {
   const parsed = parseLaneState(typeof v.state === "string" ? v.state : "");
   const inSession = inScenarioSession(v, parsed.kind);
+  const sessionEnded = typeof v.scenarioState === "string" && v.scenarioState !== "running";
   const scenarioRunning = inSession && !ended;
-  const cutOff = inSession && ended;
-  const kind = scenarioRunning ? "running" : cutOff ? "done" : parsed.kind;
-  const detail = inSession ? "" : parsed.detail;
+  const cutOff = inSession && ended && !sessionEnded;
+  const stoppedUnfinished = ended && !inSession && parsed.kind === "running";
+  const kind = scenarioRunning
+    ? "running"
+    : inSession
+      ? "done"
+      : stoppedUnfinished
+        ? "stopped"
+        : parsed.kind;
+  const detail = inSession ? "" : stoppedUnfinished ? "cut-off" : parsed.detail;
   const b = v.build !== null && typeof v.build === "object" ? v.build : null;
+  const allFlows = Array.isArray(v.flows) ? v.flows.map(shapeDeviceFlow) : [];
+  // While the session runs, or once it is cut off, its final pass's rows
+  // (saved as they run) aren't results: only the repo flows show.
+  const flows = scenarioRunning || cutOff ? allFlows.filter((f) => !isScenarioFlow(f)) : allFlows;
+  const verdict = cutOff
+    ? flowsVerdict(flows)
+    : kind === "done" && own(DEVICE_VERDICT_RANK, v.verdict)
+      ? v.verdict
+      : null;
   return {
     kind,
     detail,
     scenarioRunning,
-    verdict: kind === "done" && own(DEVICE_VERDICT_RANK, v.verdict) ? v.verdict : null,
+    verdict,
     build: b
       ? {
           cached: b.cached === true,
           durationS: Number.isFinite(b.durationS) ? Math.round(b.durationS) : null,
         }
       : null,
-    flows: Array.isArray(v.flows) ? v.flows.map(shapeDeviceFlow) : [],
+    flows,
     // The supervisor's own short notes on the platform, such as a photo it
     // couldn't seed (device-lane.mjs seedMedia).
     notes: Array.isArray(v.notes)
@@ -1141,7 +1177,8 @@ function deviceNote(lane, v, running) {
 // the session's results.
 function scenarioRunningNote(v, tail) {
   const parts = [];
-  const repo = v.flows.filter((f) => !f.name.startsWith("scenario: "));
+  // shapeDevicePlatform has left out the final pass's rows already.
+  const repo = v.flows;
   if (repo.length) {
     const passed = repo.filter((f) => f.status === "PASS").length;
     parts.push(`repo flows ${passed}/${repo.length} passed so far`);
@@ -1197,7 +1234,7 @@ function deviceDetailsText(lane) {
       // The session's state, then who wrote the `scenario:` rows, only when
       // there are some. The re-run is claimed only for a row the supervisor
       // ran (dispatched); a validator-rejected flow never ran.
-      const rows = v.flows.filter((f) => f.name.startsWith("scenario: "));
+      const rows = v.flows.filter(isScenarioFlow);
       const rerun = rows.filter((f) => f.dispatched).length;
       let text = `_Scenario steps: ${v.scenario.state}.`;
       if (rows.length) {
@@ -1231,13 +1268,23 @@ function deviceRanNote(lane, heading) {
     .map((p) => [p, lane.platforms[p]])
     .filter(([, v]) => v && (v.kind === "done" || v.kind === "running"));
   if (!ran.length) return "";
-  if (ran.every(([, v]) => v.kind === "running")) {
+  const done = ran.filter(([, v]) => v.kind === "done");
+  if (!done.length) {
     return " (the device lane is still running; its results follow in a separate comment)";
   }
-  const what = (v) => (v.kind === "running" ? "still running" : (v.verdict ?? "no verdict"));
-  if (ran.length === 1 && wanted.length === 1) return ` (the device lane ran: ${what(ran[0][1])})`;
+  // Only a finished platform is said to have run; one still running (its
+  // scenario session included) gets the progress wording after it.
   const name = { android: "Android", ios: "iOS" };
-  return ` (the device lane ran: ${ran.map(([p, v]) => `${name[p]} ${what(v)}`).join(", ")})`;
+  const verdict = (v) => v.verdict ?? "no verdict";
+  const ranText =
+    done.length === 1 && wanted.length === 1
+      ? verdict(done[0][1])
+      : done.map(([p, v]) => `${name[p]} ${verdict(v)}`).join(", ");
+  const running = ran.filter(([, v]) => v.kind === "running").map(([p]) => name[p]);
+  const tail = running.length
+    ? `; ${running.join(" and ")} still running, results follow in a separate comment`
+    : "";
+  return ` (the device lane ran: ${ranText}${tail})`;
 }
 
 // ── body sections ───────────────────────────────────────────────────────────

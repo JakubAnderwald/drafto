@@ -1233,6 +1233,19 @@ node scripts/lib/device-lane.mjs render --run-dir <dir>          # device-output
 node scripts/lib/device-lane.mjs stop --issue <n> --reason stop  # stop a card's run (its attempt is given back)
 ```
 
+`device-lane.mjs render` passes no end signal, so it reads a run still in flight as it is: a platform still running, or in its scenario session, reads `running`. Use it for live output. To see the follow-up exactly as the factory composed it for a run that is over (its supervisor died before writing `finishedAt`, so a platform left in its session reads cut off and one that never started reads stopped), render it with `verify-report.mjs` and `--run-ended 1`, as `device_post_followup` does:
+
+```bash
+run=<run-dir>; out="$run/device-output.json"
+acct=$(jq -r '.paths.accountFile // empty' "$run/meta.json"); acct=${acct:-$FACTORY_DEVICE_ACCOUNT_FILE}
+node scripts/lib/verify-report.mjs render --kind device \
+  --issue "$(jq -r .issue "$out")" --pr "$(jq -r .pr "$out")" --sha "$(jq -r .sha "$out")" \
+  --device-out "$out" --device-account-file "$acct" \
+  --run-ended 1 --out /tmp/followup.md   # add --device-images "$run/upload.json" for the screenshots
+```
+
+`--device-account-file` is the file the run signed in with (`meta.json`'s `paths.accountFile`, else `FACTORY_DEVICE_ACCOUNT_FILE`, as `verify_device_account_file` picks it). The composer scans the text for its password, and an unreadable file withholds the text; an empty value turns the scan off, so don't pass one for a run that signed in. All of `--issue`, `--pr`, `--sha`, `--device-out`, `--device-account-file` and `--out` are required.
+
 **The Android adb drop.** Now and then the emulator drops off adb in the middle of a flow, and Maestro fails with `device offline` or `device '…' not found`. That's the harness, not the app, so the supervisor runs that flow once more. The log says `lost the device (adb); retrying once`, and a failure after the retry says `(after one retry for an adb drop)`. A flow that drops twice is reported as it failed. If it keeps happening, cold-boot the AVD and save its `clean` snapshot again (setup step 2).
 
 #### Device-lane triage

@@ -2081,6 +2081,15 @@ function composeDevice(platforms, over = {}) {
   });
 }
 
+// A run still in progress: device-lane.mjs sets finishedAt only as the
+// supervisor exits, so a platform can be running only in an output without it.
+function composeDeviceLive(platforms, over = {}) {
+  return composeDevice(platforms, {
+    device: { output: deviceOutput(platforms, { finishedAt: null }), dir: "/runs/dev" },
+    ...over,
+  });
+}
+
 function deviceImageUrl(n) {
   return `https://raw.githubusercontent.com/JakubAnderwald/drafto/${EVIDENCE_COMMIT}/465/${SHA.slice(0, 12)}/${DEVICE_EVIDENCE_RUN}/${String(n).padStart(2, "0")}.png`;
 }
@@ -2202,7 +2211,7 @@ describe("device lane: rows", () => {
   });
 
   it("running: results follow in a separate comment, and it isn't a coverage gap", () => {
-    const r = composeDevice({ android: devicePlatform(), ios: devicePlatform("running") });
+    const r = composeDeviceLive({ android: devicePlatform(), ios: devicePlatform("running") });
     assert.equal(
       tableRow(r.body, "iOS (simulator)"),
       `| iOS (simulator) | running | — | ${DEVICE_RUNNING_NOTE} |`,
@@ -2257,11 +2266,15 @@ describe("device lane: rows", () => {
       ),
     );
     // A combined section names each platform; one the lane didn't run isn't annotated.
-    const both = composeDevice({ android: FAILED_ANDROID, ios: devicePlatform("running") });
+    // A platform still running isn't said to have run: it gets the progress wording.
+    const both = composeDeviceLive({ android: FAILED_ANDROID, ios: devicePlatform("running") });
     assert.ok(
       manualLines(both.body).some((l) =>
-        l.endsWith("(the device lane ran: Android FAIL, iOS still running)."),
+        l.endsWith(
+          "(the device lane ran: Android FAIL; iOS still running, results follow in a separate comment).",
+        ),
       ),
+      manualLines(both.body).join("\n"),
     );
     const none = composeDevice({ android: devicePlatform("unavailable:no-avd") });
     assert.ok(
@@ -2365,7 +2378,7 @@ describe("device lane: secrets", () => {
 
 describe("device lane: screenshots", () => {
   it("aren't embedded while a platform is still running: they follow with the results", () => {
-    const r = composeDevice(
+    const r = composeDeviceLive(
       { android: devicePlatform(), ios: devicePlatform("running") },
       { images: { device: deviceUpload() } },
     );
@@ -2376,7 +2389,7 @@ describe("device lane: screenshots", () => {
       /Device screenshots weren't published: the device run hasn't finished; they follow with its results in a separate comment\./,
     );
     // Said even when no upload was tried (the factory doesn't upload mid-run).
-    const none = composeDevice({ android: devicePlatform(), ios: devicePlatform("running") });
+    const none = composeDeviceLive({ android: devicePlatform(), ios: devicePlatform("running") });
     assert.match(none.body, /the device run hasn't finished; they follow with its results/);
   });
 
@@ -2568,7 +2581,10 @@ describe("composeDeviceReport (the follow-up comment)", () => {
     const r = follow(
       { ios: devicePlatform("running") },
       {
-        output: deviceOutput({ ios: devicePlatform("running") }, { trigger: "on-demand" }),
+        output: deviceOutput(
+          { ios: devicePlatform("running") },
+          { trigger: "on-demand", finishedAt: null },
+        ),
       },
     );
     assert.equal(tableRow(r.body, "Android (emulator)"), undefined);
@@ -2646,11 +2662,11 @@ describe("composeDeviceReport (the follow-up comment)", () => {
 });
 
 describe("composeDeviceReport: platforms that didn't finish", () => {
-  const follow = (platforms) =>
+  const follow = (platforms, over = {}) =>
     composeDeviceReport({
       sha: SHA,
       pr: 701,
-      output: deviceOutput(platforms),
+      output: deviceOutput(platforms, over),
       dir: "/runs/dev",
       secrets: { devicePassword: DEVICE_PASSWORD },
     });
@@ -2691,7 +2707,10 @@ describe("composeDeviceReport: platforms that didn't finish", () => {
   });
 
   it("a platform still running counts for nothing yet, but marks the headline partial", () => {
-    const r = follow({ android: devicePlatform(), ios: devicePlatform("running") });
+    const r = follow(
+      { android: devicePlatform(), ios: devicePlatform("running") },
+      { finishedAt: null },
+    );
     assert.equal(r.verdict, "pass");
     assert.match(r.body, /\*\*Verdict: PASS\*\*\. Partial:/);
   });
@@ -3142,6 +3161,8 @@ describe("device lane: the scenario's steps (phase b)", () => {
       "### iOS / Android\n\n1. Tap — expected: it works.\n",
       "### Android\n\n1. Swipe.\n",
     );
+    // A final-pass row the session's supervisor saved (device-scenario.mjs).
+    const FINAL_FAIL = { name: "scenario: 01-nb.yaml", status: "FAIL", durationS: 3, failure: "x" };
     const phaseA = (status = "PASS") =>
       devicePlatform("done", {
         verdict: status,
@@ -3343,6 +3364,148 @@ describe("device lane: the scenario's steps (phase b)", () => {
         });
         assert.ok(deviceLane(r.body).includes("_Scenario steps: stopped at its time or run cap._"));
       });
+
+      it("a session that saved its end before the supervisor died keeps it", () => {
+        // runScenario saved skipped:time; runPlatform died before clearing phase.
+        const r = compose({
+          device: {
+            output: deviceOutput(
+              { android: { ...inSession, scenarioState: "skipped:time" } },
+              { finishedAt: null },
+            ),
+            dir: "/runs/dev",
+          },
+          secrets: DEVICE_SECRETS,
+          scenario: androidOnly,
+          deviceState: "unavailable:lost",
+        });
+        assert.equal(
+          tableRow(r.body, "Android (emulator)"),
+          "| Android (emulator) | ran | PASS | 1/1 flows passed; native project reused |",
+        );
+        assert.ok(
+          deviceLane(r.body).includes("_Scenario steps: skipped: too little of the run was left._"),
+        );
+        assert.doesNotMatch(r.body, /cut off/);
+        // A finished session's final-pass rows and verdict stand.
+        const failed = {
+          ...inSession,
+          scenarioState: "done",
+          verdict: "FAIL",
+          flows: [...inSession.flows, { ...FINAL_FAIL, dispatched: true }],
+        };
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput({ android: failed }, { finishedAt: null }),
+          ended: true,
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(f.verdict, "fail");
+        assert.match(f.body, /- FAIL `scenario: 01-nb\.yaml`/);
+      });
+
+      it("a cut-off session's final-pass rows count for nothing: the repo flows decide", () => {
+        const output = deviceOutput(
+          {
+            android: {
+              ...inSession,
+              verdict: "FAIL",
+              flows: [...inSession.flows, { ...FINAL_FAIL, dispatched: true }],
+            },
+          },
+          { finishedAt: null },
+        );
+        const f = composeDeviceReport({
+          sha: SHA,
+          output,
+          ended: true,
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(f.verdict, "pass");
+        assert.equal(
+          tableRow(f.body, "Android (emulator)"),
+          "| Android (emulator) | ran | PASS | 1/1 flows passed; native project reused |",
+        );
+        assert.doesNotMatch(f.body, /scenario: 01-nb\.yaml/);
+        assert.doesNotMatch(f.body, /A guarded session wrote/);
+        assert.match(f.body, /_Scenario steps: cut off: /);
+      });
+
+      it("a platform still running that never reached its session reads stopped", () => {
+        // The supervisor died in Android's session before iOS started.
+        const platforms = { android: inSession, ios: devicePlatform("running") };
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput(platforms, { finishedAt: null }),
+          ended: true,
+          images: deviceUpload(["android: 01-login.yaml"]),
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(
+          tableRow(f.body, "iOS (simulator)"),
+          "| iOS (simulator) | stopped | — | stopped: the run ended before this platform finished |",
+        );
+        assert.equal(f.verdict, "warn");
+        assert.match(f.body, /\*\*Verdict: WARN\*\*\. Partial:/);
+        assert.doesNotMatch(f.body, /still running/);
+        assert.equal(f.images.device, 1, "the run is over: its screenshots are published");
+        // The verification report reads it the same way once the run is over.
+        const r = compose({
+          device: { output: deviceOutput(platforms, { finishedAt: null }), dir: "/runs/dev" },
+          secrets: DEVICE_SECRETS,
+          deviceState: "unavailable:lost",
+        });
+        assert.match(tableRow(r.body, "iOS (simulator)"), /\| stopped \| — \| stopped: the run/);
+        assert.doesNotMatch(r.body, /results follow in a separate comment/);
+        assert.ok(
+          manualLines(r.body).some((l) => l.endsWith("(the device lane ran: Android PASS).")),
+          manualLines(r.body).join("\n"),
+        );
+        // No end signal: still running.
+        const live = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput(platforms, { finishedAt: null }),
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(
+          tableRow(live.body, "iOS (simulator)"),
+          "| iOS (simulator) | running | — | still running when this comment was posted |",
+        );
+      });
+    });
+
+    it("holds the final pass's rows back from the details while the session runs", () => {
+      const r = composeLive(
+        {
+          android: {
+            ...phaseA(),
+            verdict: "FAIL",
+            flows: [...phaseA().flows, { ...FINAL_FAIL, dispatched: true }],
+            scenarioState: "running",
+          },
+        },
+        { scenario: androidOnly },
+      );
+      const lane = deviceLane(r.body);
+      assert.ok(lane.includes("- PASS `android-all.yaml` (90 s)"));
+      assert.doesNotMatch(lane, /scenario: 01-nb\.yaml/);
+      assert.doesNotMatch(lane, /A guarded session wrote/);
+      assert.ok(lane.includes("_Scenario steps: still running._"));
+    });
+
+    it("a shared step names only the finished platform as run, the other as running", () => {
+      const r = composeLive({
+        android: { ...phaseA(), scenarioState: "running" },
+        ios: devicePlatform("done"),
+      });
+      assert.ok(
+        manualLines(r.body).some((l) =>
+          l.endsWith(
+            "(the device lane ran: iOS PASS; Android still running, results follow in a separate comment).",
+          ),
+        ),
+        manualLines(r.body).join("\n"),
+      );
     });
 
     it("the follow-up comment says the session was still running when it was posted", () => {
