@@ -88,6 +88,7 @@ import {
   flowNeedsSignIn,
   parseFlowTags,
   PLATFORMS,
+  scenarioSectionsFor,
   smokeFlow,
 } from "./device-plan.mjs";
 import { composeDeviceReport, scanLaneText } from "./verify-report.mjs";
@@ -2169,6 +2170,27 @@ export function platformVerdict(flows) {
 }
 
 /**
+ * Whether <platform> runs phase (b), a scenario session, once its repo flows
+ * are done: the knob on and the scenario has a section for it. runScenario
+ * (device-scenario.mjs) asks the same question before it starts one.
+ */
+export function scenarioPlanned(meta, platform) {
+  return (
+    Boolean(meta.knobs?.scenario) &&
+    scenarioSectionsFor(meta.scenario?.sections, platform).length > 0
+  );
+}
+
+// A platform's device-output.json entry before it has run. scenarioPlanned is
+// recorded so the report can tell a platform whose session is still to come
+// from one that is finished (verify-report.mjs shapeDevicePlatform).
+function platformEntry(meta, platform) {
+  const entry = { state: "running", verdict: null, build: null, flows: [] };
+  if (scenarioPlanned(meta, platform)) entry.scenarioPlanned = true;
+  return entry;
+}
+
+/**
  * Build, check, boot, install, run, shut down — for one platform. Returns its
  * device-output.json entry. A PlatformError becomes the entry's state; an
  * Interrupt (or anything unexpected) propagates after the device is stopped.
@@ -2176,7 +2198,7 @@ export function platformVerdict(flows) {
 export async function runPlatform(ctx, platform, { flows, account, needsAccount, unavailable }) {
   const { deps, meta } = ctx;
   const fs = deps.fs;
-  const res = { state: "running", verdict: null, build: null, flows: [] };
+  const res = platformEntry(meta, platform);
   ctx.output.platforms[platform] = res;
   ctx.save();
   ctx.platDir = path.join(ctx.runDir, `device-${platform}`);
@@ -2249,14 +2271,27 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     };
     res.flows = await runMaestro(ctx, { platform, deviceId, flows, account, root });
     res.verdict = platformVerdict(res.flows);
-    res.state = "done";
     ctx.onFlow = null;
-    ctx.save();
-    // Phase (b): the scenario's steps for this platform, on the same booted
-    // device (device-scenario.mjs). Its failures never undo phase (a)'s rows.
-    if (meta.knobs.scenario && meta.scenario?.sections?.length) {
-      const { runScenario } = await import("./device-scenario.mjs");
-      await runScenario(ctx, platform, { deviceId, account, root, res, photoSeeded });
+    if (!res.scenarioPlanned) {
+      res.state = "done";
+      ctx.save();
+    } else {
+      // Phase (b): the scenario's steps for this platform, on the same booted
+      // device (device-scenario.mjs). Its failures never undo phase (a)'s rows.
+      // The platform stays running (phase "scenario") until the session ends:
+      // phase (a)'s verdict, saved here, isn't the platform's yet, and a
+      // report composed meanwhile must say so. Done on every way out, a stop
+      // included (scenarioState says how the session ended).
+      res.phase = "scenario";
+      ctx.save();
+      try {
+        const { runScenario } = await import("./device-scenario.mjs");
+        await runScenario(ctx, platform, { deviceId, account, root, res, photoSeeded });
+      } finally {
+        res.state = "done";
+        delete res.phase;
+        ctx.save();
+      }
     }
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;
@@ -2292,8 +2327,7 @@ export async function stopAllDevices(ctx, udid) {
 
 export function initialOutput(meta) {
   const platforms = {};
-  for (const p of meta.order)
-    platforms[p] = { state: "running", verdict: null, build: null, flows: [] };
+  for (const p of meta.order) platforms[p] = platformEntry(meta, p);
   return {
     version: 1,
     runId: meta.runId,
@@ -3320,6 +3354,9 @@ export async function runStatus({ repoRoot, now }, deps) {
   const platforms = {};
   for (const [p, v] of Object.entries(output?.platforms ?? {})) {
     platforms[p] = { state: v.state, verdict: v.verdict, flows: v.flows?.length ?? 0 };
+    // A platform in its scenario session: running, phase "scenario".
+    if (typeof v.phase === "string") platforms[p].phase = v.phase;
+    if (typeof v.scenarioState === "string") platforms[p].scenarioState = v.scenarioState;
   }
   return { state: poll.state, inFlight, platforms, last: ledger.last };
 }

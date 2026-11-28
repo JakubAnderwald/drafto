@@ -59,6 +59,8 @@ import {
   renderSecrets,
   runHousekeeping,
   runStart,
+  initialOutput,
+  runStatus,
   runStop,
   runSupervise,
   saveLedger,
@@ -2291,6 +2293,7 @@ describe("scenario sessions", () => {
     let run = await startAndSupervise({ scenarioSections: SECTIONS });
     assert.equal(sessionCalls().length, 0);
     assert.equal(Object.hasOwn(run.output.platforms.ios, "scenarioState"), false);
+    assert.equal(Object.hasOwn(run.output.platforms.ios, "scenarioPlanned"), false);
     rmSync(tmp, { recursive: true, force: true });
     h = makeHarness();
     h.env.FACTORY_DEVICE_SCENARIO = "1";
@@ -2304,6 +2307,103 @@ describe("scenario sessions", () => {
       "state",
       "verdict",
     ]);
+  });
+
+  /** Wrap the fake session: <onStart> runs as the session starts, before its flows. */
+  function onSessionStart(onStart) {
+    const inner = h.onRun;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSession(args)) await onStart(opts);
+      return inner(cmd, args, opts);
+    };
+  }
+
+  it("records scenarioPlanned for a platform with a section, only with the knob on", () => {
+    const meta = (scenario, sections) => ({
+      order: ["android", "ios"],
+      knobs: { scenario },
+      scenario: { sections },
+      runId: "r",
+      sha: SHA,
+    });
+    let out = initialOutput(meta(true, SECTIONS));
+    assert.equal(out.platforms.ios.scenarioPlanned, true);
+    assert.equal(Object.hasOwn(out.platforms.android, "scenarioPlanned"), false);
+    out = initialOutput(meta(true, [{ heading: "iOS / Android", text: "x" }]));
+    assert.equal(out.platforms.android.scenarioPlanned, true);
+    assert.equal(out.platforms.ios.scenarioPlanned, true);
+    for (const m of [meta(false, SECTIONS), meta(true, [{ heading: "Web", text: "x" }])]) {
+      out = initialOutput(m);
+      for (const p of ["android", "ios"]) {
+        assert.deepEqual(out.platforms[p], {
+          state: "running",
+          verdict: null,
+          build: null,
+          flows: [],
+        });
+      }
+    }
+  });
+
+  it("keeps the platform running, phase scenario, until its session has ended", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    let snapshot = null;
+    let status = null;
+    onSessionStart(async (opts) => {
+      snapshot = readJson(path.join(path.dirname(opts.cwd), OUTPUT_FILE));
+      status = await runStatus({ repoRoot: h.repoRoot }, h.deps);
+    });
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    // Saved during the session: phase (a)'s rows and verdict, still running.
+    const during = snapshot.platforms.ios;
+    assert.equal(during.state, "running");
+    assert.equal(during.phase, "scenario");
+    assert.equal(during.scenarioState, "running");
+    assert.equal(during.scenarioPlanned, true);
+    assert.equal(during.verdict, "PASS");
+    assert.deepEqual(
+      during.flows.map((f) => f.name),
+      ["ios-all.yaml"],
+    );
+    assert.equal(snapshot.finishedAt, null);
+    assert.deepEqual(status.platforms.ios, {
+      state: "running",
+      verdict: "PASS",
+      flows: 1,
+      phase: "scenario",
+      scenarioState: "running",
+    });
+    // Done once it has ended, with no phase left.
+    const ios = output.platforms.ios;
+    assert.equal(ios.state, "done");
+    assert.equal(Object.hasOwn(ios, "phase"), false);
+    assert.equal(ios.scenarioState, "done");
+    assert.equal(ios.scenarioPlanned, true);
+    assert.equal(ios.flows.length, 2);
+  });
+
+  it("a stop during the session: done with scenarioState stopped, and the stop still ends the run", async () => {
+    fakeSession({ hang: true });
+    const kill = h.deps.kill;
+    h.deps.kill = (pid, signal) => {
+      if (pid === -SESSION_PID && signal === "SIGTERM") h.release?.();
+      return kill(pid, signal);
+    };
+    onSessionStart(async () => {
+      h.memory = 4;
+    });
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const ios = output.platforms.ios;
+    assert.equal(ios.state, "done");
+    assert.equal(Object.hasOwn(ios, "phase"), false);
+    assert.equal(ios.scenarioState, "stopped");
+    assert.equal(ios.verdict, "PASS");
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(exit.interrupt, "stopped:memory");
+    assert.deepEqual(classifyDeviceRun({ exit, output }), {
+      state: "retry:memory",
+      refund: "attempt",
+    });
   });
 
   it("starts the session locked down: the argv shape, a scrubbed env, no password", async () => {
@@ -2524,6 +2624,8 @@ describe("scenario sessions", () => {
     const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
     assert.ok(h.kills.some((k) => k.pid === -SESSION_PID && k.signal === "SIGTERM"));
     assert.equal(output.platforms.ios.scenarioState, "timeout");
+    assert.equal(output.platforms.ios.state, "done");
+    assert.equal(Object.hasOwn(output.platforms.ios, "phase"), false);
     assert.match(
       readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
       /stopping the session \(time cap\)/,
@@ -2554,6 +2656,7 @@ describe("scenario sessions", () => {
     ({ output } = await startAndSupervise({ scenarioSections: SECTIONS }));
     ios = output.platforms.ios;
     assert.equal(ios.state, "done");
+    assert.equal(Object.hasOwn(ios, "phase"), false);
     assert.equal(ios.verdict, "PASS");
     assert.equal(ios.scenarioState, "error");
   });

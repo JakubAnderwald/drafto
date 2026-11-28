@@ -710,6 +710,13 @@ const DEVICE_STATUS = {
 const DEVICE_FLOWS_MAX = 40;
 const DEVICE_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const DEVICE_RUNNING_NOTE = "running — results follow in a separate comment";
+// A platform whose repo flows are done while its scenario session still runs
+// (device-lane.mjs keeps it running, phase "scenario"): the flows so far, then this.
+const DEVICE_SCENARIO_RUNNING_NOTE =
+  "scenario steps still running — results follow in a separate comment";
+// The running notes for a row: the verification report's (above), or the
+// follow-up's (composeDeviceReport), posted once the run has ended.
+const DEVICE_RUNNING_NOTES = { note: DEVICE_RUNNING_NOTE, scenario: DEVICE_SCENARIO_RUNNING_NOTE };
 
 // device-lane.mjs's state reasons (unavailable:<r>, failed:<r>, stopped:<r>).
 const DEVICE_REASONS = {
@@ -874,12 +881,26 @@ function shapeDeviceFlow(raw) {
   };
 }
 
+// Whether a platform is in its scenario session (phase b): device-lane.mjs
+// keeps it running, phase "scenario", until the session ends. A record that
+// says done while its session runs, or before a planned one has started, is
+// read as running too: phase (a)'s verdict isn't the platform's until then.
+// A platform that ended otherwise (failed, stopped, unavailable) keeps its state.
+function inScenarioSession(v, kind) {
+  if (kind !== "done" && kind !== "running") return false;
+  if (v.scenarioState === "running" || v.phase === "scenario") return true;
+  return kind === "done" && v.scenarioPlanned === true && typeof v.scenarioState !== "string";
+}
+
 function shapeDevicePlatform(v) {
-  const { kind, detail } = parseLaneState(typeof v.state === "string" ? v.state : "");
+  const parsed = parseLaneState(typeof v.state === "string" ? v.state : "");
+  const scenarioRunning = inScenarioSession(v, parsed.kind);
+  const { kind, detail } = scenarioRunning ? { kind: "running", detail: "" } : parsed;
   const b = v.build !== null && typeof v.build === "object" ? v.build : null;
   return {
     kind,
     detail,
+    scenarioRunning,
     verdict: kind === "done" && own(DEVICE_VERDICT_RANK, v.verdict) ? v.verdict : null,
     build: b
       ? {
@@ -908,7 +929,9 @@ function shapeDevicePlatform(v) {
                 ? capText(v.scenarioSummary.trim(), DEVICE_SUMMARY_MAX)
                 : null,
           }
-        : null,
+        : scenarioRunning
+          ? { raw: "running", state: DEVICE_SCENARIO_STATES.running, summary: null }
+          : null,
   };
 }
 
@@ -1062,20 +1085,26 @@ function nativeText(build) {
   return build.cached ? "native project reused" : "native project regenerated";
 }
 
+// "first failure: <flow> (<status>) — <line>", or null when every flow passed.
+function firstFailureText(v) {
+  const bad = v.flows.find((f) => f.status !== "PASS");
+  if (!bad) return null;
+  const why = bad.failure ? ` — ${capText(firstLine(bad.failure), 200)}` : "";
+  return `first failure: ${bad.name} (${bad.status})${why}`;
+}
+
 // A covered platform's Note cell: flows passed, the first failure, whether the
 // native project was reused. Raw text: the table cell escapes and defangs it.
-function deviceNote(lane, v, runningNote) {
+function deviceNote(lane, v, running) {
   if (lane.withheld) return `report withheld (${withheldWhy(lane)})`;
-  if (v.kind === "running") return runningNote;
+  if (v.scenarioRunning) return scenarioRunningNote(v, running.scenario);
+  if (v.kind === "running") return running.note;
   const parts = [];
   if (v.kind !== "done") parts.push(deviceStateText(v));
   if (v.flows.length) {
     parts.push(v.kind === "done" ? flowCounts(v) : `${flowCounts(v)} before it ended`);
-    const bad = v.flows.find((f) => f.status !== "PASS");
-    if (bad) {
-      const why = bad.failure ? ` — ${capText(firstLine(bad.failure), 200)}` : "";
-      parts.push(`first failure: ${bad.name} (${bad.status})${why}`);
-    }
+    const bad = firstFailureText(v);
+    if (bad) parts.push(bad);
   } else if (v.kind === "done") {
     parts.push("no flow ran");
   }
@@ -1084,17 +1113,36 @@ function deviceNote(lane, v, runningNote) {
   return parts.join("; ");
 }
 
+// A platform in its scenario session: its repo flows (phase a) so far, never
+// a verdict. The final pass's `scenario:` rows, saved as they run, wait for
+// the session's results.
+function scenarioRunningNote(v, tail) {
+  const parts = [];
+  const repo = v.flows.filter((f) => !f.name.startsWith("scenario: "));
+  if (repo.length) {
+    const passed = repo.filter((f) => f.status === "PASS").length;
+    parts.push(`repo flows ${passed}/${repo.length} passed so far`);
+    const bad = firstFailureText({ flows: repo });
+    if (bad) parts.push(bad);
+  } else {
+    parts.push("no repo flow ran");
+  }
+  if (v.build) parts.push(nativeText(v.build));
+  parts.push(tail);
+  return parts.join("; ");
+}
+
 // The table rows for the mobile platforms: [label, status, verdict, note].
 // With no device output, today's single "iOS / Android" row (<fallback>: its
 // status, verdict and note); a platform the lane didn't cover gets the same
 // text under its own label, or no row when <fallback> is null.
-function deviceRows(lane, fallback, runningNote = DEVICE_RUNNING_NOTE) {
+function deviceRows(lane, fallback, running = DEVICE_RUNNING_NOTES) {
   if (!lane?.covered) return fallback ? [["iOS / Android", ...fallback]] : [];
   return DEVICE_PLATFORMS.flatMap(([p, label]) => {
     const v = lane.platforms[p];
     if (!v) return fallback ? [[label, ...fallback]] : [];
     const status = own(DEVICE_STATUS, v.kind) ?? "unknown";
-    return [[label, status, v.verdict ?? "—", deviceNote(lane, v, runningNote)]];
+    return [[label, status, v.verdict ?? "—", deviceNote(lane, v, running)]];
   });
 }
 
@@ -1982,9 +2030,10 @@ export function composeDeviceReport({ sha, pr, output, dir = "", images, secrets
     ? [
         "| Platform | Status | Verdict | Note |",
         "|---|---|---|---|",
-        ...deviceRows(device, null, "still running when this comment was posted").map(
-          ([a, b, c, d]) => `| ${a} | ${b} | ${c} | ${cell(d, 600)} |`,
-        ),
+        ...deviceRows(device, null, {
+          note: "still running when this comment was posted",
+          scenario: "scenario steps still running when this comment was posted",
+        }).map(([a, b, c, d]) => `| ${a} | ${b} | ${c} | ${cell(d, 600)} |`),
       ]
     : ["_The run recorded no platform results._"];
   const flows = deviceDetailsText(device);
