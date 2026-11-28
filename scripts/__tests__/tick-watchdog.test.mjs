@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +19,9 @@ import { fileURLToPath } from "node:url";
 import { hermeticEnv } from "./helpers/hermetic-env.mjs";
 import {
   HINT,
+  MAX_EMAILS_PER_RUN,
   REMINDER_MS,
+  WORST_CASE_RUN_MS,
   buildTree,
   check,
   decide,
@@ -26,6 +29,7 @@ import {
   emptyWatchdogState,
   findDialogs,
   formatTree,
+  loadState,
   observeLock,
   parseEtime,
   parsePs,
@@ -35,6 +39,7 @@ import {
   recordSuccess,
   redactCommand,
   saveState,
+  splitDialogs,
   tailTimestamped,
 } from "../lib/tick-watchdog.mjs";
 
@@ -52,7 +57,8 @@ const T1 = "2026-11-27T03:20:00.000Z";
 const T_DAY = new Date(Date.parse(T0) + REMINDER_MS).toISOString();
 
 // A ps -ax snapshot of a tick blocked in toolchain-health's git probe, with
-// a dialog agent on screen and an unrelated tccd prompt helper.
+// a dialog agent and a tccd prompt helper that started during the tick, and a
+// CoreServicesUIAgent that has been up for 15 days (as on the real host).
 const PS_FIXTURE = [
   "  PID  PPID  PGID     ELAPSED STAT COMMAND",
   "    1     0     1 02-00:00:00 Ss   /sbin/launchd",
@@ -66,6 +72,7 @@ const PS_FIXTURE = [
   " 1004  1003  1000  1-10:00:00 S    GH_TOKEN=ghp_supersecretvalue gh api --token abc123 user",
   " 1005  1002  1000  1-10:00:02 S    /usr/bin/xcrun git",
   " 2000     1  2000       00:05 S    unrelated",
+  " 2001     1  2001 15-20:00:00 S    /System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent",
 ].join("\n");
 
 function stuckObs({
@@ -76,6 +83,7 @@ function stuckObs({
 } = {}) {
   const rows = parsePs(PS_FIXTURE);
   const tree = buildTree(rows, pid);
+  const { fresh, older } = splitDialogs(findDialogs(rows), tree[0]?.elapsedSec);
   return {
     lock: {
       present: true,
@@ -87,7 +95,8 @@ function stuckObs({
     },
     tree,
     blocker: pickBlocker(tree),
-    dialogs: findDialogs(rows),
+    dialogs: fresh,
+    olderDialogs: older,
     logTail: ["[2026-11-27 01:06:01] self-update: synced to origin/main @ abc1234"],
   };
 }
@@ -128,7 +137,7 @@ describe("parsing", () => {
 
   it("parses ps rows and drops the header", () => {
     const rows = parsePs(PS_FIXTURE);
-    assert.equal(rows.length, 11);
+    assert.equal(rows.length, 12);
     assert.deepEqual(
       { pid: rows[3].pid, ppid: rows[3].ppid, stat: rows[3].stat },
       { pid: 400, ppid: 1, stat: "S" },
@@ -170,6 +179,7 @@ describe("process tree, blocker and dialogs", () => {
       [
         [301, "tccd helper: tccprompthelper"],
         [400, "UserNotificationCenter"],
+        [2001, "CoreServicesUIAgent"],
       ],
     );
     assert.deepEqual(findDialogs(parsePs(" 5 1 5 00:01 S /usr/bin/true")), []);
@@ -177,6 +187,53 @@ describe("process tree, blocker and dialogs", () => {
       const hit = findDialogs(parsePs(` 7 1 7 00:01 S /System/Library/x/${name}.app/${name}`));
       assert.equal(hit[0]?.name, name);
     }
+  });
+
+  it("counts only dialog processes that started during the tick", () => {
+    // The tick (pid 1000) has run 1-10:00:05; the 15-day CoreServicesUIAgent
+    // was up long before it, so it says nothing about this tick.
+    const { fresh, older } = splitDialogs(findDialogs(rows), 86_400 + 36_005);
+    assert.deepEqual(
+      fresh.map((d) => d.pid),
+      [301, 400],
+    );
+    assert.deepEqual(
+      older.map((d) => d.pid),
+      [2001],
+    );
+    assert.deepEqual(splitDialogs([{ pid: 9, name: "x", elapsedSec: null }], 60).fresh, []);
+    assert.deepEqual(splitDialogs([{ pid: 9, name: "x", elapsedSec: 5 }], null).fresh, []);
+  });
+
+  it("a host whose agents have run for days reports no dialog for a 2 h tick", () => {
+    // The agents a live `ps -ax` on the factory host showed with no dialog on screen.
+    const host = parsePs(
+      [
+        " 1328 1 1328    33:00 S /System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent",
+        "63158 1 63158 1-11:00:00 S /System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent",
+        "69675 1 69675 3-10:00:00 S /System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter",
+        "89623 1 89623 15-20:00:00 Ss /System/Library/CoreServices/universalAccessAuthWarn.app/Contents/MacOS/universalAccessAuthWarn launchd -s",
+      ].join("\n"),
+    );
+    const { fresh, older } = splitDialogs(findDialogs(host), 2 * 3600 + 60);
+    assert.deepEqual(
+      fresh.map((d) => d.pid),
+      [1328],
+      "only the agent that started 33 min ago, inside the tick, counts",
+    );
+    assert.equal(older.length, 3);
+    const none = splitDialogs(findDialogs(host), 20 * 60);
+    assert.deepEqual(none.fresh, [], "a tick younger than every agent sees no dialog");
+    const { body } = emailContent(
+      "stuck",
+      { ...stuckObs(), dialogs: none.fresh, olderDialogs: none.older },
+      { now: T0 },
+    );
+    assert.match(
+      body,
+      /dialog process present: no known dialog process started during the tick \(not counted, running since before the tick: CoreServicesUIAgent \(pid 1328, up 33m\)/,
+    );
+    assert.doesNotMatch(body, /dialog process present: yes/);
   });
 });
 
@@ -191,6 +248,23 @@ describe("redaction", () => {
     );
     assert.equal(redactCommand("curl -H 'Authorization: Bearer abc' u"), "curl -H ' [redacted]");
     assert.equal(redactCommand("git -C /x rev-parse HEAD"), "git -C /x rev-parse HEAD");
+  });
+
+  it("drops env assignments whose whole name is the secret keyword", () => {
+    assert.equal(redactCommand("env PASSWORD=hunter2 cmd"), "env [redacted]");
+    assert.equal(redactCommand("bash -c TOKEN=abc123 run"), "bash -c [redacted]");
+    assert.equal(redactCommand("x SECRET=s3 y"), "x [redacted]");
+    assert.equal(redactCommand("API_KEY=k1 tool"), "[redacted]");
+    assert.equal(redactCommand("env AUTH=a1 tool"), "env [redacted]");
+    assert.equal(
+      redactCommand("[2026-11-27 01:00:00] PASSWORD=p"),
+      "[2026-11-27 01:00:00] [redacted]",
+    );
+    assert.equal(
+      redactCommand("make TARGET=all"),
+      "make TARGET=all",
+      "names without a keyword stay",
+    );
   });
 
   it("redacts keys verify-guard's redactForLog knows and truncates long commands", () => {
@@ -306,7 +380,7 @@ describe("email content", () => {
     assert.match(body, /Probable blocker: 1005 \/usr\/bin\/xcrun git/);
     assert.match(
       body,
-      /dialog process present: yes: tccd helper: tccprompthelper \(pid 301\), UserNotificationCenter \(pid 400\)/,
+      /dialog process present: yes, started during the tick: tccd helper: tccprompthelper \(pid 301, up 10m\), UserNotificationCenter \(pid 400, up 5h 0m\) \(not counted, running since before the tick: CoreServicesUIAgent \(pid 2001, up 15d 20h 0m\)\)/,
     );
     assert.match(body, /self-update: synced to origin\/main @ abc1234/);
     assert.ok(body.includes(HINT));
@@ -342,6 +416,88 @@ describe("side effects", () => {
     saveState({ ...emptyWatchdogState(), incident: { pid: 1 } }, file);
     assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.equal(JSON.parse(readFileSync(file, "utf8")).incident.pid, 1);
+  });
+
+  it("falls back to the second file when the state file can't be written, and loads the newer", () => {
+    // A regular file where the state's directory should be: mkdir fails (ENOTDIR),
+    // as a write to a full volume would.
+    writeFileSync(join(dir, "blocked"), "");
+    const file = join(dir, "blocked", "tick-watchdog.json");
+    const fallbackFile = join(dir, "internal", "tick-watchdog-state.json");
+    const r = saveState({ ...emptyWatchdogState(), incident: { pid: 7 } }, file, {
+      fallbackFile,
+      now: T0,
+    });
+    assert.equal(r.fallback, true);
+    assert.equal(statSync(fallbackFile).mode & 0o777, 0o600);
+    assert.equal(loadState(file, fallbackFile).incident.pid, 7);
+    assert.throws(() => saveState(emptyWatchdogState(), file), /ENOTDIR|EEXIST/);
+    assert.throws(
+      () => saveState(emptyWatchdogState(), file, { fallbackFile: join(dir, "blocked", "x") }),
+      /can't save state/,
+    );
+
+    // The primary is newer: it wins, and a good primary write removes the fallback.
+    const good = join(dir, "good.json");
+    saveState({ ...emptyWatchdogState(), incident: { pid: 8 } }, good, { now: T1 });
+    assert.equal(loadState(good, fallbackFile).incident.pid, 8);
+    saveState({ ...emptyWatchdogState(), incident: { pid: 9 } }, good, { fallbackFile, now: T1 });
+    assert.equal(existsSync(fallbackFile), false);
+    assert.equal(loadState(good, fallbackFile).incident.pid, 9);
+  });
+
+  it("saves the state after each sent email, before the next send", () => {
+    const s = emptyWatchdogState();
+    tick(s, stuckObs(), T0);
+    const obs = stuckObs({ lockStart: 1795999999 });
+    const actions = decide(s, obs, { now: T1 });
+    assert.deepEqual(kinds(actions), ["email:recovered", "log-tree", "email:stuck"]);
+    assert.ok(actions.filter((a) => a.type === "email").length <= MAX_EMAILS_PER_RUN);
+    const events = [];
+    const spawn = (cmd, args) => {
+      events.push(`send ${args[args.indexOf("--subject") + 1]}`);
+      return { status: 0, stdout: "" };
+    };
+    const persist = () =>
+      events.push(
+        `save recovered=${s.pendingRecovery === null} stuck=${Boolean(s.incident.lastEmailAt)}`,
+      );
+    performActions(actions, {
+      state: s,
+      obs,
+      to: "op@example.com",
+      zohoCli: "/z.mjs",
+      logFile: join(dir, "w.log"),
+      now: T1,
+      spawn,
+      persist,
+    });
+    assert.deepEqual(events, [
+      "send [drafto factory] tick recovered",
+      "save recovered=true stuck=false",
+      "send [drafto factory] tick stuck: health-check",
+      "save recovered=true stuck=true",
+    ]);
+  });
+
+  it("a failed save after a sent email is reported, not thrown", () => {
+    const s = emptyWatchdogState();
+    const obs = stuckObs();
+    const results = performActions(decide(s, obs, { now: T0 }), {
+      state: s,
+      obs,
+      to: "op@example.com",
+      zohoCli: "/z.mjs",
+      logFile: join(dir, "w.log"),
+      now: T0,
+      spawn: () => ({ status: 0, stdout: "" }),
+      persist: () => {
+        throw new Error("ENOSPC: no space left on device");
+      },
+    });
+    const email = results.find((r) => r.type === "email");
+    assert.equal(email.ok, true);
+    assert.match(email.saveError, /ENOSPC/);
   });
 
   it("logs the tree before emailing, and records only a sent email", () => {
@@ -477,6 +633,96 @@ describe("check() never signals anything", () => {
   });
 });
 
+describe("check() keeps what it sent", () => {
+  let dir;
+  let lock;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tick-watchdog-persist-"));
+    lock = join(dir, "lock");
+    mkdirSync(lock);
+    writeFileSync(join(lock, "pid"), "1000\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const argv = (stateFile, extra = []) => [
+    "--lock-dir",
+    lock,
+    "--state-file",
+    stateFile,
+    "--log-file",
+    join(dir, "w.log"),
+    "--stdout-log",
+    join(dir, "none.log"),
+    "--zoho-cli",
+    "/z.mjs",
+    ...extra,
+  ];
+  // A ps that says the tick is stuck, and a zoho-cli that records each subject
+  // (or, from the nth send on, stands in for the wrapper's kill by throwing).
+  function spawner(sent, { dieOnSend = Infinity } = {}) {
+    return (cmd, args) => {
+      if (cmd === "ps" && args[0] === "-o") return { status: 0, stdout: "1-10:00:05\n" };
+      if (cmd === "ps") return { status: 0, stdout: PS_FIXTURE };
+      if (sent.length + 1 >= dieOnSend) throw new Error("killed");
+      sent.push(args[args.indexOf("--subject") + 1]);
+      return { status: 0, stdout: "" };
+    };
+  }
+
+  it("a run killed after its first email doesn't send that email again", async () => {
+    const stateFile = join(dir, "s.json");
+    const sent = [];
+    // Run 1: alerts for the stuck tick.
+    await check(argv(stateFile), { spawn: spawner(sent), now: T0, env: {} });
+    // The tick ends and a new one (same pid, new lock start) gets stuck: run 2
+    // owes a recovered and a stuck email, and is killed during the second send.
+    writeFileSync(join(lock, "pid"), "1000\n");
+    const later = new Date(Date.parse(T0) + 3600_000);
+    utimesSync(join(lock, "pid"), later, later);
+    await assert.rejects(
+      check(argv(stateFile), { spawn: spawner(sent, { dieOnSend: 3 }), now: T1, env: {} }),
+      /killed/,
+    );
+    assert.deepEqual(sent, [
+      "[drafto factory] tick stuck: xcrun",
+      "[drafto factory] tick recovered",
+    ]);
+    // Run 3: only the stuck email is still owed.
+    await check(argv(stateFile), { spawn: spawner(sent), now: T1, env: {} });
+    assert.deepEqual(sent.slice(2), ["[drafto factory] tick stuck: xcrun"]);
+    await check(argv(stateFile), { spawn: spawner(sent), now: T1, env: {} });
+    assert.equal(sent.length, 3, "nothing is sent twice");
+  });
+
+  it("a state file that can't be written falls back, and the alert isn't repeated", async () => {
+    writeFileSync(join(dir, "full-volume"), "");
+    const stateFile = join(dir, "full-volume", "tick-watchdog.json");
+    const fallback = join(dir, "internal", "tick-watchdog-state.json");
+    const sent = [];
+    const r = await check(argv(stateFile, ["--fallback-state-file", fallback]), {
+      spawn: spawner(sent),
+      now: T0,
+      env: {},
+    });
+    assert.equal(r.savedTo, fallback);
+    assert.match(r.saveError, /ENOTDIR|EEXIST/);
+    await check(argv(stateFile, ["--fallback-state-file", fallback]), {
+      spawn: spawner(sent),
+      now: T1,
+      env: {},
+    });
+    assert.deepEqual(sent, ["[drafto factory] tick stuck: xcrun"], "one email, not one per run");
+  });
+
+  it("the wrapper's timeout on node is above the check's own worst case", () => {
+    const wrapper = readFileSync(wrapperPath, "utf8");
+    const m = wrapper.match(/TIMEOUT_SEC="\$\{FACTORY_WATCHDOG_TIMEOUT_SEC:-(\d+)\}"/);
+    assert.ok(m, "the wrapper has a default timeout");
+    assert.equal(WORST_CASE_RUN_MS, 160_000);
+    assert.ok(Number(m[1]) * 1000 >= WORST_CASE_RUN_MS + 60_000, `${m[1]} s leaves a margin`);
+  });
+});
+
 describe("tick-watchdog CLI end to end (PATH-stubbed ps / zoho)", () => {
   let dir;
   let bin;
@@ -582,6 +828,7 @@ describe("tick-watchdog CLI end to end (PATH-stubbed ps / zoho)", () => {
     assert.equal(out.lock.stage, "health-check");
     assert.equal(out.blocker.pid, 1005);
     assert.deepEqual(out.dialogs, ["tccd helper: tccprompthelper", "UserNotificationCenter"]);
+    assert.deepEqual(out.olderDialogs, ["CoreServicesUIAgent"]);
     let mails = logged().filter((l) => l.startsWith("zoho send"));
     assert.equal(mails.length, 1);
     const mail = JSON.parse(mails[0].slice("zoho send ".length));
@@ -727,6 +974,8 @@ describe("factory-watchdog.sh", () => {
       const args = readFileSync(argsFile, "utf8");
       assert.match(args, /lib\/tick-watchdog\.mjs check/);
       assert.ok(args.includes(`--state-file ${join(dir, "logs", "tick-watchdog.json")}`));
+      // The fallback sits beside the launchd stdout log, on the internal disk.
+      assert.ok(args.includes(`--fallback-state-file ${join(dir, "tick-watchdog-state.json")}`));
       assert.ok(args.includes(`--log-file ${join(dir, "logs", "tick-watchdog.log")}`));
       assert.ok(args.includes(`--stdout-log ${join(dir, "stdout.log")}`));
       assert.match(r.stderr, /a factory tick is stuck/);

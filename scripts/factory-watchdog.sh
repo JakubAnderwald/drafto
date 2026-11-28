@@ -12,10 +12,17 @@
 # It never kills or signals the tick, or anything else: killing the tick could
 # dismiss the dialog it waits on, and the fix is someone unlocking the Mac mini
 # and answering it. The one process this wrapper ever stops is its own node
-# child, after FACTORY_WATCHDOG_TIMEOUT_SEC (default 90 s), because node itself
+# child, after FACTORY_WATCHDOG_TIMEOUT_SEC (default 240 s), because node itself
 # may be what a dialog is blocking. In that case it writes a bash-only line to
 # the watchdog log, so the timeout is on record even when node can't run.
 # Liveness checks on other pids use `ps`, never `kill -0`.
+#
+# The 240 s default sits above the node check's own worst case
+# (tick-watchdog.mjs's WORST_CASE_RUN_MS: two `ps` calls at 20 s and two
+# zoho-cli sends at 60 s, 160 s in all; a test ties the two). So this kill only
+# fires when node itself is wedged, never in the middle of a slow but working
+# run, where it would leave a zoho-cli with no timer and a sent email that
+# might not be recorded yet.
 #
 # Mutex: its own mkdir lock, separate from the loop's, with the loop's
 # stale-pid reaping, so a watchdog run SIGKILL'd mid-run can't stop the next.
@@ -41,7 +48,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WATCHDOG_LOG="${FACTORY_WATCHDOG_LOG:-$REPO_ROOT/logs/factory/tick-watchdog.log}"
 WATCHDOG_STATE="${FACTORY_WATCHDOG_STATE:-$REPO_ROOT/logs/factory/tick-watchdog.json}"
 STDOUT_LOG="${FACTORY_WATCHDOG_STDOUT_LOG:-/Users/jakub/code/drafto/logs/launchd-factory-stdout.log}"
-TIMEOUT_SEC="${FACTORY_WATCHDOG_TIMEOUT_SEC:-90}"
+# Used when the state file on the factory volume can't be written (a full
+# volume): the internal disk, beside the launchd logs.
+WATCHDOG_FALLBACK_STATE="${FACTORY_WATCHDOG_FALLBACK_STATE:-$(dirname "$STDOUT_LOG")/tick-watchdog-state.json}"
+TIMEOUT_SEC="${FACTORY_WATCHDOG_TIMEOUT_SEC:-240}"
 
 _ts() { date "+%Y-%m-%d %H:%M:%S"; }
 
@@ -71,6 +81,7 @@ fi
 
 node "$SCRIPT_DIR/lib/tick-watchdog.mjs" check \
   --state-file "$WATCHDOG_STATE" \
+  --fallback-state-file "$WATCHDOG_FALLBACK_STATE" \
   --log-file "$WATCHDOG_LOG" \
   --stdout-log "$STDOUT_LOG" \
   --to "${SUPPORT_ADMIN_EMAIL:-jakub@anderwald.info}" >&2 &

@@ -17,7 +17,8 @@
 // (default 120), emails the operator what the tick is doing: the stage the loop
 // last wrote to <lock>/stage, the tick's process tree with the probable blocker
 // (its deepest descendant, the oldest on a tie), whether a macOS dialog process
-// is on screen, and the last timestamped lines of the launchd stdout log.
+// started while the tick was running, and the last timestamped lines of the
+// launchd stdout log.
 //
 // It NEVER kills or signals the tick. The operator decided that: killing the
 // tick could dismiss the very dialog it waits on, and the fix is someone
@@ -33,14 +34,19 @@
 // stuck, and one "recovered" email once that tick is gone. Its state lives in
 // its own file, never factory-state.json: this check runs outside the loop's
 // mutex, and factory-state.json's writers must be serialized by it (see the
-// note in factory-state.mjs). Every captured tree is also appended to
-// --log-file, so the next incident names the dialog's owner even if the email
-// never arrives.
+// note in factory-state.mjs). The state is saved after decide() and again after
+// every email that went out, so a run killed between two sends, or one whose
+// last save fails, never re-sends the email it already delivered. When the
+// state file can't be written (a full factory volume), the save goes to
+// --fallback-state-file on the internal disk instead, and the next run loads
+// whichever copy is newer. Every captured tree is also appended to --log-file,
+// so the next incident names the dialog's owner even if the email never
+// arrives.
 //
 // CLI:
 //   node tick-watchdog.mjs check [--lock-dir <dir>] [--stuck-min <n>]
-//        [--state-file <f>] [--log-file <f>] [--stdout-log <f>] [--to <email>]
-//        [--zoho-cli <path>] [--dry-run]
+//        [--state-file <f>] [--fallback-state-file <f>] [--log-file <f>]
+//        [--stdout-log <f>] [--to <email>] [--zoho-cli <path>] [--dry-run]
 //
 //   Exit 0 — no tick is stuck. Exit 3 — a tick is stuck. Exit 1 — the check
 //   itself failed. Prints one JSON line: {stuck, lock, blocker, dialogs, actions}.
@@ -55,6 +61,7 @@ import {
   readFileSync,
   readSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -62,7 +69,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isMainModule } from "./is-main.mjs";
-import { REMINDER_MS, sendEmail } from "./toolchain-health.mjs";
+import { CMD_TIMEOUT_MS, REMINDER_MS, sendEmail } from "./toolchain-health.mjs";
 import { redactForLog } from "./verify-guard.mjs";
 
 export { REMINDER_MS };
@@ -80,6 +87,15 @@ export const HINT =
 export const MAX_COMMAND_CHARS = 200;
 export const LOG_TAIL_LINES = 5;
 const PS_TIMEOUT_MS = 20_000;
+// decide() asks for at most two emails in one run: a "recovered" one for the
+// previous tick and a "stuck" or reminder one for the current tick.
+export const MAX_EMAILS_PER_RUN = 2;
+// The longest a check can take while every spawn stays within its own cap: the
+// lock's `ps -o etime=`, the `ps -ax` snapshot, and each email's zoho-cli call.
+// factory-watchdog.sh's timeout on node must stay above this, or it could kill
+// node mid-run and leave a zoho-cli it started with no timer.
+export const WORST_CASE_RUN_MS = 2 * PS_TIMEOUT_MS + MAX_EMAILS_PER_RUN * CMD_TIMEOUT_MS;
+const MAX_OLDER_DIALOGS_SHOWN = 5;
 const LOG_TAIL_BYTES = 64 * 1024;
 const MAX_TREE_LINES = 60;
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
@@ -92,6 +108,12 @@ export const DEFAULT_LOG_FILE = path.join(REPO_ROOT, "logs", "factory", "tick-wa
 // The launchd job's stdout stays in the primary checkout on the internal disk
 // (runbook → "Install the factory launchd job"), not in the factory checkout.
 export const DEFAULT_STDOUT_LOG = "/Users/jakub/code/drafto/logs/launchd-factory-stdout.log";
+// Where the state goes when DEFAULT_STATE_FILE (on the factory volume) can't be
+// written: the internal disk, beside the launchd logs.
+export const DEFAULT_FALLBACK_STATE_FILE = path.join(
+  path.dirname(DEFAULT_STDOUT_LOG),
+  "tick-watchdog-state.json",
+);
 
 // ── parsing ─────────────────────────────────────────────────────────────────
 
@@ -139,7 +161,7 @@ export function parsePs(text) {
 const SECRET_TAIL_RE = new RegExp(
   [
     String.raw`(?:^|\s)--?(?:token|access-token|auth-token|password|passwd|pass|secret|client-secret|api-key|apikey|key|auth|authorization|bearer|cookie|private-key)(?:[=\s]|$)`,
-    String.raw`(?:^|\s)[A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SERVICE_ROLE_KEY|AUTH|BYPASS|COOKIE)[A-Za-z0-9_]*=`,
+    String.raw`(?:^|\s)(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SERVICE_ROLE_KEY|AUTH|BYPASS|COOKIE)[A-Za-z0-9_]*=`,
     String.raw`(?:authorization|x-vercel-protection-bypass|cookie|x-api-key)\s*:`,
   ].join("|"),
   "i",
@@ -149,7 +171,10 @@ const SECRET_TAIL_RE = new RegExp(
 export function redactCommand(text, max = MAX_COMMAND_CHARS) {
   let s = String(text ?? "").replace(/[\r\n\t]+/g, " ");
   const m = s.match(SECRET_TAIL_RE);
-  if (m) s = `${s.slice(0, m.index).trimEnd()} [redacted]`;
+  if (m) {
+    const head = s.slice(0, m.index).trimEnd();
+    s = head ? `${head} [redacted]` : "[redacted]";
+  }
   s = redactForLog(s);
   if (s.length > max) s = `${s.slice(0, max)}…`;
   return s;
@@ -204,6 +229,7 @@ function commandName(command) {
 
 // macOS shows permission and approval prompts from a few known agents. tccd's
 // own children are the prompt helpers it spawns for a privacy (TCC) request.
+// Every hit is returned; splitDialogs() decides which ones count.
 export function findDialogs(rows) {
   const tccd = new Set(rows.filter((r) => commandName(r.command) === "tccd").map((r) => r.pid));
   const hits = [];
@@ -215,6 +241,27 @@ export function findDialogs(rows) {
       hits.push({ pid: r.pid, name: `tccd helper: ${name}`, elapsedSec: r.elapsedSec });
   }
   return hits;
+}
+
+// Most of those agents stay running long after any prompt: on the factory host
+// CoreServicesUIAgent, UserNotificationCenter and universalAccessAuthWarn were
+// up for days with no dialog on screen. A process that was running before the
+// tick started can't tell us the tick is waiting on a dialog, so only the ones
+// that started since (elapsed <= the tick's elapsed, both from the same ps
+// snapshot) count. The older ones are kept to be shown as "not counted": an
+// old agent can still own a new dialog, and the operator should know it is up.
+// A hit whose age ps didn't give is not counted.
+export function splitDialogs(hits, tickElapsedSec) {
+  const fresh = [];
+  const older = [];
+  for (const h of hits) {
+    if (h.elapsedSec != null && tickElapsedSec != null && h.elapsedSec <= tickElapsedSec) {
+      fresh.push(h);
+    } else {
+      older.push(h);
+    }
+  }
+  return { fresh, older };
 }
 
 // ── observation ─────────────────────────────────────────────────────────────
@@ -409,9 +456,23 @@ function stageText(lock, nowMs) {
   return `${lock.stage.name} (entered ${formatDuration((nowMs - lock.stage.since) / 1000)} ago)`;
 }
 
-function dialogText(dialogs) {
-  if (!dialogs?.length) return "no known dialog process is running";
-  return `yes: ${dialogs.map((d) => `${d.name} (pid ${d.pid})`).join(", ")}`;
+function dialogList(dialogs) {
+  return dialogs
+    .map(
+      (d) =>
+        `${d.name} (pid ${d.pid}, up ${d.elapsedSec === null ? "?" : formatDuration(d.elapsedSec)})`,
+    )
+    .join(", ");
+}
+
+function dialogText(dialogs, older = []) {
+  const main = dialogs?.length
+    ? `yes, started during the tick: ${dialogList(dialogs)}`
+    : "no known dialog process started during the tick";
+  if (!older?.length) return main;
+  const shown = older.slice(0, MAX_OLDER_DIALOGS_SHOWN);
+  const more = older.length > shown.length ? `, … ${older.length - shown.length} more` : "";
+  return `${main} (not counted, running since before the tick: ${dialogList(shown)}${more})`;
 }
 
 export function emailContent(kind, obs, { now = new Date().toISOString(), incident = null } = {}) {
@@ -440,7 +501,7 @@ export function emailContent(kind, obs, { now = new Date().toISOString(), incide
     "",
     `Stage: ${stageText(lock, nowMs)}`,
     `Probable blocker: ${obs.blocker ? `${obs.blocker.pid} ${redactCommand(obs.blocker.command)}` : "unknown"}`,
-    `macOS dialog process present: ${dialogText(obs.dialogs)}`,
+    `macOS dialog process present: ${dialogText(obs.dialogs, obs.olderDialogs)}`,
     "",
     "Process tree (pid [elapsed stat] command):",
     obs.tree?.length
@@ -463,29 +524,93 @@ function ensureDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
-export function loadState(file) {
+// One state file: null when it doesn't exist or can't be parsed. A corrupt
+// file must not silence the watchdog for good, so it reads as absent; the
+// worst case is one repeated alert.
+function readStateFile(file) {
   let text;
   try {
     text = readFileSync(file, "utf8");
   } catch (err) {
-    if (err.code === "ENOENT") return emptyWatchdogState();
+    if (err.code === "ENOENT") return null;
     throw err;
   }
   try {
     const parsed = JSON.parse(text);
-    return { ...emptyWatchdogState(), ...(parsed && typeof parsed === "object" ? parsed : {}) };
+    return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
-    // A corrupt file must not silence the watchdog for good: start over. The
-    // worst case is one repeated alert.
-    return emptyWatchdogState();
+    return null;
   }
 }
 
-export function saveState(state, file) {
+/** The newer of the state file and its fallback, by savedAt. */
+export function loadState(file, fallbackFile = null) {
+  let primary = null;
+  try {
+    primary = readStateFile(file);
+  } catch (err) {
+    // With a fallback, a state file that can't be read (its volume is in
+    // trouble) is skipped; the fallback is where the last run saved then.
+    if (!fallbackFile) throw err;
+  }
+  let fallback = null;
+  if (fallbackFile) {
+    try {
+      fallback = readStateFile(fallbackFile);
+    } catch {
+      // An unreadable fallback is no worse than none.
+    }
+  }
+  const savedMs = (st) => Date.parse(st?.savedAt) || 0;
+  const newer = fallback && (!primary || savedMs(fallback) > savedMs(primary)) ? fallback : primary;
+  return { ...emptyWatchdogState(), ...(newer ?? {}) };
+}
+
+function writeStateFile(state, file) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Write the state atomically (temp file + rename, mode 600), stamped with
+ * savedAt. If the state file can't be written, write the fallback instead;
+ * throws only when neither can be. After a good primary write the fallback is
+ * removed, so a stale copy never shadows it.
+ */
+export function saveState(
+  state,
+  file,
+  { fallbackFile = null, now = new Date().toISOString() } = {},
+) {
+  state.savedAt = now;
+  try {
+    writeStateFile(state, file);
+  } catch (err) {
+    if (!fallbackFile) throw err;
+    try {
+      writeStateFile(state, fallbackFile);
+    } catch (fallbackErr) {
+      throw new Error(
+        `can't save state to ${file} (${err.message}) or ${fallbackFile} (${fallbackErr.message})`,
+      );
+    }
+    return { file: fallbackFile, fallback: true, error: String(err.message) };
+  }
+  if (fallbackFile) {
+    try {
+      rmSync(fallbackFile, { force: true });
+    } catch {
+      // Left behind, it is older than the file just written, so loadState skips it.
+    }
+  }
+  return { file, fallback: false };
 }
 
 export function appendTreeLog(file, obs, now) {
@@ -498,7 +623,7 @@ export function appendTreeLog(file, obs, now) {
   const lock = obs.lock;
   const entry = [
     `[${now}] stuck tick pid ${lock.pid} for ${formatDuration(lock.elapsedSec)}; ` +
-      `stage ${lock.stage?.name ?? "unknown"}; dialog: ${dialogText(obs.dialogs)}`,
+      `stage ${lock.stage?.name ?? "unknown"}; dialog: ${dialogText(obs.dialogs, obs.olderDialogs)}`,
     obs.tree?.length ? formatTree(obs.tree, obs.blocker) : "(lock holder not in ps snapshot)",
     "",
   ].join("\n");
@@ -507,7 +632,16 @@ export function appendTreeLog(file, obs, now) {
 
 export function performActions(
   actions,
-  { state, obs, to, zohoCli, logFile, now = new Date().toISOString(), spawn = spawnSync },
+  {
+    state,
+    obs,
+    to,
+    zohoCli,
+    logFile,
+    now = new Date().toISOString(),
+    spawn = spawnSync,
+    persist = () => {},
+  },
 ) {
   const results = [];
   for (const a of actions) {
@@ -523,8 +657,18 @@ export function performActions(
     }
     if (a.type !== "email") continue;
     const r = sendEmail(emailContent(a.kind, obs, { now, incident }), { to, zohoCli, spawn });
-    if (r.ok) recordSuccess(state, a, { now });
-    results.push({ ...shown, ok: r.ok, error: r.ok ? undefined : r.error });
+    const result = { ...shown, ok: r.ok, error: r.ok ? undefined : r.error };
+    if (r.ok) {
+      recordSuccess(state, a, { now });
+      // Saved before the next send: if this run is killed or a later save
+      // fails, the email that went out stays recorded and isn't sent again.
+      try {
+        persist();
+      } catch (err) {
+        result.saveError = String(err.message);
+      }
+    }
+    results.push(result);
   }
   return results;
 }
@@ -552,13 +696,17 @@ function positiveNumber(value, name) {
 /** Read the lock, and the ps snapshot and log tail only when the tick is stuck. */
 export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync }) {
   const lock = observeLock(lockDir, { spawn });
-  const obs = { lock, tree: [], blocker: null, dialogs: [], logTail: [] };
+  const obs = { lock, tree: [], blocker: null, dialogs: [], olderDialogs: [], logTail: [] };
   if (!isStuck(lock, stuckMin)) return obs;
   const ps = runPs(["-ax", "-ww", "-o", "pid,ppid,pgid,etime,stat,command"], spawn);
   const rows = ps.ok ? parsePs(ps.stdout) : [];
   obs.tree = buildTree(rows, lock.pid);
   obs.blocker = pickBlocker(obs.tree);
-  obs.dialogs = findDialogs(rows);
+  // The tick's age from the same snapshot as the dialogs' ages.
+  const tickAge = obs.tree[0]?.elapsedSec ?? lock.elapsedSec ?? null;
+  const { fresh, older } = splitDialogs(findDialogs(rows), tickAge);
+  obs.dialogs = fresh;
+  obs.olderDialogs = older;
   obs.logTail = tailTimestamped(stdoutLog);
   return obs;
 }
@@ -574,6 +722,12 @@ export async function check(
     "--stuck-min",
   );
   const stateFile = flags["state-file"] ?? DEFAULT_STATE_FILE;
+  // Without --fallback-state-file, only the default state file gets the default
+  // fallback: a test or a hand run with its own --state-file never reads or
+  // writes the live one.
+  const fallbackFile =
+    flags["fallback-state-file"] ??
+    (stateFile === DEFAULT_STATE_FILE ? DEFAULT_FALLBACK_STATE_FILE : null);
   const logFile = flags["log-file"] ?? DEFAULT_LOG_FILE;
   const stdoutLog = flags["stdout-log"] ?? DEFAULT_STDOUT_LOG;
   const to = flags.to || env.SUPPORT_ADMIN_EMAIL || DEFAULT_TO;
@@ -581,13 +735,24 @@ export async function check(
   const dryRun = Boolean(flags["dry-run"]);
 
   const obs = observe({ lockDir, stuckMin, stdoutLog, spawn });
-  const state = loadState(stateFile);
+  const state = loadState(stateFile, fallbackFile);
   const actions = decide(state, obs, { now, stuckMin });
 
   let results = actions.map(({ incident, ...rest }) => rest);
+  let saved = null;
   if (!dryRun) {
-    results = performActions(actions, { state, obs, to, zohoCli, logFile, now, spawn });
-    saveState(state, stateFile);
+    const persist = () => {
+      saved = saveState(state, stateFile, { fallbackFile, now });
+    };
+    // decide()'s own changes first, before any slow send. A failure here
+    // mustn't hold back the alert; the save after the sends reports it.
+    try {
+      persist();
+    } catch {
+      // retried below
+    }
+    results = performActions(actions, { state, obs, to, zohoCli, logFile, now, spawn, persist });
+    persist();
   }
 
   return {
@@ -603,7 +768,9 @@ export async function check(
       ? { pid: obs.blocker.pid, command: redactCommand(obs.blocker.command) }
       : null,
     dialogs: obs.dialogs.map((d) => d.name),
+    olderDialogs: obs.olderDialogs.map((d) => d.name),
     dryRun,
+    ...(saved?.fallback ? { savedTo: saved.file, saveError: saved.error } : {}),
     actions: results,
   };
 }
@@ -613,7 +780,7 @@ async function main(argv) {
   if (cmd !== "check") {
     process.stdout.write(
       "Usage: tick-watchdog.mjs check [--lock-dir <dir>] [--stuck-min <n>] [--state-file <f>] " +
-        "[--log-file <f>] [--stdout-log <f>] [--to <email>] [--zoho-cli <path>] [--dry-run]\n",
+        "[--fallback-state-file <f>] [--log-file <f>] [--stdout-log <f>] [--to <email>] [--zoho-cli <path>] [--dry-run]\n",
     );
     process.exit(cmd ? 2 : 0);
   }

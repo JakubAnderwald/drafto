@@ -1472,7 +1472,7 @@ The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs 
 - asks `ps -o etime= -p <pid>` how long that pid has run. A pid ps doesn't list is dead. If `ps` itself fails or times out, the run changes nothing, so a flaky probe never sends a false "recovered" email,
 - when the pid is alive and has run longer than `FACTORY_WATCHDOG_STUCK_MIN` minutes (default 120), takes one `ps -ax` snapshot, builds the tick's process tree, appends it to `logs/factory/tick-watchdog.log` and emails the operator.
 
-**It never kills the tick.** Killing it could dismiss the very dialog it waits on, and the next tick would block on the same prompt. The watchdog never signals any process except its own: the node check's `ps` and `zoho-cli` children are capped by spawnSync timeouts, and the wrapper kills its own node child after 90 s (node itself may be blocked by a dialog), writing `tick-watchdog: node check did not finish in 90s and was killed` to the watchdog log.
+**It never kills the tick.** Killing it could dismiss the very dialog it waits on, and the next tick would block on the same prompt. The watchdog never signals any process except its own: the node check's `ps` and `zoho-cli` children are capped by spawnSync timeouts, and the wrapper kills its own node child after 240 s (node itself may be blocked by a dialog), writing `tick-watchdog: node check did not finish in 240s and was killed` to the watchdog log. 240 s is above the check's own worst case of 160 s (two `ps` calls at 20 s and two emails at 60 s, `WORST_CASE_RUN_MS` in `tick-watchdog.mjs`; a test ties the two), so the wrapper only kills a node that is wedged, never a slow run in the middle of a send.
 
 > **A macOS permission dialog needs someone at the screen.** No script can answer it, and the factory runs headless. When the alert arrives, unlock the Mac mini (in person or over Screen Sharing) and answer the dialog. The tick carries on by itself.
 
@@ -1481,11 +1481,11 @@ The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs 
 - how long the tick has held the lock, and its pid,
 - `Stage:` the step the loop was in, and how long ago it entered it,
 - `Probable blocker:` the deepest process in the tick's tree, the oldest on a tie. That is usually the command waiting on the dialog (a `git` probe, `xcrun`, `security`, a build tool),
-- `macOS dialog process present:` whether `UserNotificationCenter`, `SecurityAgent`, `CoreServicesUIAgent`, `universalAccessAuthWarn` or a child of `tccd` is running. "no known dialog process" doesn't rule a dialog out: the tree and the blocker are the evidence then,
+- `macOS dialog process present:` whether `UserNotificationCenter`, `SecurityAgent`, `CoreServicesUIAgent`, `universalAccessAuthWarn` or a child of `tccd` started while the tick was running, with each one's age. Only those count: most of these agents stay up for days after any prompt (on the Mac mini, three of them had run for 1 to 15 days with no dialog on screen), so a process older than the tick says nothing about it. Older ones are listed after it as `not counted, running since before the tick`, because an old agent can still own a new dialog. "no known dialog process started during the tick" doesn't rule a dialog out: the tree and the blocker are the evidence then,
 - the process tree (`pid [elapsed stat] command`), commands truncated to 200 characters with anything after a secret flag, env assignment or auth header dropped,
 - the last 5 timestamped lines of `launchd-factory-stdout.log`.
 
-One email per stuck tick. The tick's signature is its pid plus the lock's start time, so a reused pid is a new tick. A failed send isn't recorded, so it is retried on the next run, the recovery email included. The incident is in `logs/factory/tick-watchdog.json`, never `factory-state.json`, because the watchdog runs outside the loop's mutex. `logs/factory/tick-watchdog.log` keeps every captured tree, so after an incident `grep -A40 'stuck tick' logs/factory/tick-watchdog.log | less` shows the tick's tree at each run, and with it the likely owner of the dialog.
+One email per stuck tick. The tick's signature is its pid plus the lock's start time, so a reused pid is a new tick. A failed send isn't recorded, so it is retried on the next run, the recovery email included. A sent one is saved at once, before the next send, so a run killed between two emails, or one whose last save fails, never sends the first again. The incident is in `logs/factory/tick-watchdog.json`, never `factory-state.json`, because the watchdog runs outside the loop's mutex. If that file can't be written (a full factory volume), the state goes to `/Users/jakub/code/drafto/logs/tick-watchdog-state.json` on the internal disk instead (`FACTORY_WATCHDOG_FALLBACK_STATE`), the run's JSON line shows `savedTo` and `saveError`, and the next run loads whichever copy is newer. So a full volume doesn't turn one alert into one every 10 minutes. `logs/factory/tick-watchdog.log` keeps every captured tree, so after an incident `grep -A40 'stuck tick' logs/factory/tick-watchdog.log | less` shows the tick's tree at each run, and with it the likely owner of the dialog.
 
 **Install.** On the Mac mini, write `~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist`. It runs from the factory checkout behind the same volume gate as `eu.drafto.factory`, and its own logs stay on the internal disk beside the factory's:
 
@@ -1519,7 +1519,7 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
 </plist>
 ```
 
-Optional `EnvironmentVariables`: `FACTORY_WATCHDOG_STUCK_MIN` (default `120`), `FACTORY_WATCHDOG_TIMEOUT_SEC` (the wrapper's cap on the node check, default `90`), `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`) and `FACTORY_WATCHDOG=0` to switch it off. The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
+Optional `EnvironmentVariables`: `FACTORY_WATCHDOG_STUCK_MIN` (default `120`), `FACTORY_WATCHDOG_TIMEOUT_SEC` (the wrapper's cap on the node check, default `240`; keep it above 160), `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`) and `FACTORY_WATCHDOG=0` to switch it off. The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
 
 Load it and smoke-test it:
 
@@ -1546,7 +1546,7 @@ launchctl unload -w ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 ```
 
-`logs/factory/tick-watchdog.json` and `tick-watchdog.log` can stay or go; nothing else reads them.
+`logs/factory/tick-watchdog.json`, `tick-watchdog.log` and the fallback `/Users/jakub/code/drafto/logs/tick-watchdog-state.json` can stay or go; nothing else reads them.
 
 ### Red or cancelled CI on a factory PR (self-healing)
 

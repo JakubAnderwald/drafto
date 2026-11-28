@@ -60,6 +60,9 @@ export const ISSUE_MARKER_PREFIX = "drafto-factory-toolchain";
 export const DEFAULT_THRESHOLD = 2;
 export const REMINDER_MS = 24 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 20_000;
+// The cap on each gh / zoho-cli call. tick-watchdog.mjs sizes its wrapper's
+// timeout from it, so it is exported.
+export const CMD_TIMEOUT_MS = 60_000;
 const REPO_NWO = "JakubAnderwald/drafto";
 const DEFAULT_TO = "jakub@anderwald.info";
 const DEFAULT_ZOHO_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "zoho-cli.mjs");
@@ -322,7 +325,11 @@ export function emailContent(kind, incident, failures, { owned = true } = {}) {
 // ── side effects ────────────────────────────────────────────────────────────
 
 function runCmd(cmd, args, spawn) {
-  const res = spawn(cmd, args, { encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+  const res = spawn(cmd, args, {
+    encoding: "utf8",
+    timeout: CMD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
   return {
     ok: !res.error && res.status === 0,
     stdout: String(res.stdout ?? ""),
