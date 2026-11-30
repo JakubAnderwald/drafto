@@ -1,21 +1,55 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { handleAuthError } from "@/lib/handle-auth-error";
+import { reportError } from "@/lib/report-error";
+import { compareNewestFirst } from "@/lib/notebooks/order";
 import { useNotebookDeleteImpact } from "@/hooks/use-notebook-delete-impact";
+import { Alert } from "@/components/ui/alert";
 import { IconButton } from "@/components/ui/icon-button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { MAX_NOTEBOOK_NAME_LENGTH } from "@drafto/shared";
+import {
+  MAX_NOTEBOOK_NAME_LENGTH,
+  duplicateNotebookNameMessage,
+  findDuplicateNotebook,
+  formatNoteCount,
+} from "@drafto/shared";
 
 // The same wording as the mobile and desktop delete confirms.
 const TRASHED_NOTES_WARNING = "Trashed notes inside will be permanently deleted.";
+const NETWORK_ERROR = "Network error. Please try again.";
+// Each field has its own error id: a refused create and a refused rename can both be open.
+const CREATE_ERROR_ID = "notebook-create-name-error";
+const RENAME_ERROR_ID = "notebook-rename-name-error";
 
 interface Notebook {
   id: string;
   name: string;
   created_at: string;
   updated_at: string;
+  /** Notes not in the trash (PrimeTestLab 11035 S-03). Absent on a create or rename response. */
+  note_count?: number;
+}
+
+/** The API's error message, or `fallback` when the body carries none. */
+async function errorMessageFrom(res: Response, fallback: string): Promise<string> {
+  const body: { error?: unknown } | null = await res.json().catch(() => null);
+  return typeof body?.error === "string" && body.error ? body.error : fallback;
+}
+
+/** Why a typed name was refused (PrimeTestLab 11035 M-01), under its field. */
+function NameError({ id, message }: Readonly<{ id: string; message: string }>) {
+  return (
+    <p
+      id={id}
+      role="alert"
+      data-testid="notebook-name-error"
+      className="text-error-text mt-1 px-1 text-xs"
+    >
+      {message}
+    </p>
+  );
 }
 
 interface NotebooksSidebarProps {
@@ -42,6 +76,19 @@ export function NotebooksSidebar({
   const [creatingName, setCreatingName] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  // A refused create or rename keeps its field open with the reason under it (PrimeTestLab
+  // 11035 M-01): a taken name, or the API's error. Editing the name clears it.
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  // Each time a field opens or closes it starts a new session. A request belongs to the session
+  // that sent it: its error or its closing the field lands only while that session is still the
+  // one on show, so a reopened field or another notebook's rename never gets it.
+  const createSession = useRef(0);
+  const renameSession = useRef(0);
+  // The session with a request in flight, per field, so a pending create never swallows Enter
+  // on a rename (or the reverse): each only stops a second submit of the same session.
+  const submittingCreate = useRef<number | null>(null);
+  const submittingRename = useRef<number | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -54,45 +101,107 @@ export function NotebooksSidebar({
   // its confirm-time check by then sends no DELETE.
   const deleteSession = useRef(0);
 
+  // Set when the last load of the list failed; a later successful load clears it. With no
+  // notebooks on show it replaces the empty state with an error and a Retry.
+  const [loadError, setLoadError] = useState(false);
+
+  // The selection as last committed, read when a load settles: a Retry can settle long after it
+  // was clicked, and must not move a user who has since opened Trash or a notebook.
+  const selectionRef = useRef({ selectedNotebookId, isTrashSelected });
+  useEffect(() => {
+    selectionRef.current = { selectedNotebookId, isTrashSelected };
+  }, [selectedNotebookId, isTrashSelected]);
+
+  // Each load takes the next number, and only the newest one applies its list or its failure: a
+  // Retry or refresh doesn't wait for a load in flight, and the older one can settle last. A
+  // superseded load that was to open the first notebook hands that on to the newest one.
+  const loadSeq = useRef(0);
+  const pendingSelectFirst = useRef(false);
+  // Set while the newest load is in flight. A create, rename or delete that lands meanwhile makes
+  // that load's list out of date: the server may have read it before the change.
+  const loadInFlight = useRef(false);
+
+  /**
+   * Loads the notebook list. `selectFirst` opens the first notebook when nothing (no notebook, not
+   * Trash) is selected (the first load, and its Retry); a refresh leaves the selection alone. A
+   * failed load keeps any list already on show and reports the error.
+   */
+  const loadNotebooks = useCallback(
+    ({ selectFirst = false }: { selectFirst?: boolean } = {}) => {
+      loadSeq.current += 1;
+      const seq = loadSeq.current;
+      const isLatest = () => loadSeq.current === seq;
+      if (selectFirst) pendingSelectFirst.current = true;
+      loadInFlight.current = true;
+
+      return fetch("/api/notebooks")
+        .then(async (res) => {
+          if (handleAuthError(res)) return [] as Notebook[];
+          if (!res.ok) {
+            reportError(
+              new Error(`Failed to load notebooks: ${res.status}`),
+              "notebooks-sidebar:load",
+              { extra: { status: res.status } },
+            );
+            return null;
+          }
+          return (await res.json()) as Notebook[];
+        })
+        .then((data) => {
+          if (!isLatest()) return;
+          const shouldSelectFirst = pendingSelectFirst.current;
+          pendingSelectFirst.current = false;
+          if (data === null) {
+            setLoadError(true);
+            return;
+          }
+          setNotebooks(data);
+          setLoadError(false);
+          onNotebooksChange?.(data.map((n) => ({ id: n.id, name: n.name })));
+          const selection = selectionRef.current;
+          if (
+            shouldSelectFirst &&
+            data.length > 0 &&
+            !selection.selectedNotebookId &&
+            !selection.isTrashSelected
+          ) {
+            onSelectNotebook(data[0].id);
+          }
+        })
+        .catch((error: unknown) => {
+          reportError(error, "notebooks-sidebar:load");
+          if (!isLatest()) return;
+          pendingSelectFirst.current = false;
+          setLoadError(true);
+        })
+        .finally(() => {
+          if (!isLatest()) return;
+          loadInFlight.current = false;
+          setLoading(false);
+        });
+    },
+    [onNotebooksChange, onSelectNotebook],
+  );
+
+  /**
+   * Called once a create, rename or delete has landed. A load still in flight may hold the list
+   * from before it, which would undo the change on screen, so a new load replaces that one.
+   */
+  function reloadIfLoadInFlight() {
+    if (loadInFlight.current) void loadNotebooks();
+  }
+
   useEffect(() => {
     if (hasFetched.current) return;
     hasFetched.current = true;
 
-    fetch("/api/notebooks")
-      .then(async (res) => {
-        if (handleAuthError(res)) return [] as Notebook[];
-        if (!res.ok) throw new Error(`Failed to load notebooks: ${res.status}`);
-        return (await res.json()) as Notebook[];
-      })
-      .then((data) => {
-        setNotebooks(data);
-        onNotebooksChange?.(data.map((n) => ({ id: n.id, name: n.name })));
-        if (data.length > 0 && !selectedNotebookId) {
-          onSelectNotebook(data[0].id);
-        }
-      })
-      .catch((error) => {
-        console.error("Failed to load notebooks:", error);
-      })
-      .finally(() => setLoading(false));
-  }, [selectedNotebookId, onSelectNotebook]);
+    void loadNotebooks({ selectFirst: true });
+  }, [loadNotebooks]);
 
   useEffect(() => {
     if (refreshTrigger === 0) return;
 
-    fetch("/api/notebooks")
-      .then(async (res) => {
-        if (handleAuthError(res)) return [] as Notebook[];
-        if (!res.ok) throw new Error(`Failed to load notebooks: ${res.status}`);
-        return (await res.json()) as Notebook[];
-      })
-      .then((data) => {
-        setNotebooks(data);
-        onNotebooksChange?.(data.map((n) => ({ id: n.id, name: n.name })));
-      })
-      .catch((error) => {
-        console.error("Failed to refresh notebooks:", error);
-      });
+    void loadNotebooks();
   }, [refreshTrigger]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -107,18 +216,50 @@ export function NotebooksSidebar({
     }
   }, [editingId]);
 
+  function closeCreate() {
+    createSession.current += 1;
+    setCreatingName(null);
+    setCreateError(null);
+  }
+
+  function closeRename() {
+    renameSession.current += 1;
+    setEditingId(null);
+    setRenameError(null);
+  }
+
+  /** Opens a notebook's rename field afresh: an earlier refused rename's error doesn't carry over. */
+  function startRename(notebook: Notebook) {
+    renameSession.current += 1;
+    setEditingId(notebook.id);
+    setEditingName(notebook.name);
+    setRenameError(null);
+  }
+
   async function handleCreate() {
     if (creatingName === null) {
+      createSession.current += 1;
+      setCreateError(null);
       setCreatingName("");
       return;
     }
 
     const name = creatingName.trim();
     if (!name) {
-      setCreatingName(null);
+      closeCreate();
+      return;
+    }
+    const session = createSession.current;
+    if (submittingCreate.current === session) return;
+
+    const duplicate = findDuplicateNotebook(name, notebooks);
+    if (duplicate) {
+      setCreateError(duplicateNotebookNameMessage(duplicate.name));
       return;
     }
 
+    submittingCreate.current = session;
+    const stillOpen = () => createSession.current === session;
     try {
       const res = await fetch("/api/notebooks", {
         method: "POST",
@@ -126,27 +267,50 @@ export function NotebooksSidebar({
         body: JSON.stringify({ name }),
       });
 
-      if (res.ok) {
-        const notebook: Notebook = await res.json();
-        setNotebooks((prev) => {
-          const updated = [...prev, notebook].sort((a, b) => a.name.localeCompare(b.name));
-          onNotebooksChange?.(updated.map((n) => ({ id: n.id, name: n.name })));
-          return updated;
-        });
-        onSelectNotebook(notebook.id);
+      if (handleAuthError(res)) return;
+      if (!res.ok) {
+        // A 409 names the notebook that already has the name; the field stays open to fix it.
+        const message = await errorMessageFrom(res, "Failed to create notebook");
+        if (stillOpen()) setCreateError(message);
+        return;
       }
+
+      const created: Notebook = await res.json();
+      const notebook: Notebook = { ...created, note_count: created.note_count ?? 0 };
+      setNotebooks((prev) => {
+        // The server's order (`updated_at` desc), so the next refetch doesn't reorder the list.
+        const updated = [...prev, notebook].sort(compareNewestFirst);
+        onNotebooksChange?.(updated.map((n) => ({ id: n.id, name: n.name })));
+        return updated;
+      });
+      reloadIfLoadInFlight();
+      onSelectNotebook(notebook.id);
+      // A field reopened while this was pending is the user's next name: leave it open.
+      if (stillOpen()) closeCreate();
+    } catch {
+      if (stillOpen()) setCreateError(NETWORK_ERROR);
     } finally {
-      setCreatingName(null);
+      if (submittingCreate.current === session) submittingCreate.current = null;
     }
   }
 
   async function handleRename(id: string) {
     const name = editingName.trim();
     if (!name) {
-      setEditingId(null);
+      closeRename();
+      return;
+    }
+    const session = renameSession.current;
+    if (submittingRename.current === session) return;
+
+    const duplicate = findDuplicateNotebook(name, notebooks, id);
+    if (duplicate) {
+      setRenameError(duplicateNotebookNameMessage(duplicate.name));
       return;
     }
 
+    submittingRename.current = session;
+    const stillOpen = () => renameSession.current === session;
     try {
       const res = await fetch(`/api/notebooks/${id}`, {
         method: "PATCH",
@@ -154,18 +318,30 @@ export function NotebooksSidebar({
         body: JSON.stringify({ name }),
       });
 
-      if (res.ok) {
-        const updated: Notebook = await res.json();
-        setNotebooks((prev) => {
-          const newList = prev
-            .map((n) => (n.id === id ? updated : n))
-            .sort((a, b) => a.name.localeCompare(b.name));
-          onNotebooksChange?.(newList.map((n) => ({ id: n.id, name: n.name })));
-          return newList;
-        });
+      if (handleAuthError(res)) return;
+      if (!res.ok) {
+        const message = await errorMessageFrom(res, "Failed to rename notebook");
+        if (stillOpen()) setRenameError(message);
+        return;
       }
+
+      const updated: Notebook = await res.json();
+      setNotebooks((prev) => {
+        // The response has no count; the notebook keeps the one it had. Its `updated_at` is the
+        // one the rename bumped, so it moves to the top, as it does on the next refetch.
+        const newList = prev
+          .map((n) => (n.id === id ? { ...n, ...updated } : n))
+          .sort(compareNewestFirst);
+        onNotebooksChange?.(newList.map((n) => ({ id: n.id, name: n.name })));
+        return newList;
+      });
+      reloadIfLoadInFlight();
+      // Another notebook's rename field, opened while this was pending, stays open.
+      if (stillOpen()) closeRename();
+    } catch {
+      if (stillOpen()) setRenameError(NETWORK_ERROR);
     } finally {
-      setEditingId(null);
+      if (submittingRename.current === session) submittingRename.current = null;
     }
   }
 
@@ -205,6 +381,7 @@ export function NotebooksSidebar({
           onNotebooksChange?.(updated.map((n) => ({ id: n.id, name: n.name })));
           return updated;
         });
+        reloadIfLoadInFlight();
         if (selectedNotebookId === id) {
           onSelectNotebook(null);
         }
@@ -243,7 +420,16 @@ export function NotebooksSidebar({
       </div>
 
       <nav className="flex-1 overflow-y-auto">
-        {notebooks.length === 0 && creatingName === null && (
+        {notebooks.length === 0 && loadError && (
+          <div className="p-3">
+            <Alert
+              action={{ label: "Retry", onClick: () => void loadNotebooks({ selectFirst: true }) }}
+            >
+              Couldn&apos;t load your notebooks.
+            </Alert>
+          </div>
+        )}
+        {notebooks.length === 0 && !loadError && creatingName === null && (
           <div className="flex flex-col items-center gap-2 p-6 text-center">
             <svg
               className="text-fg-subtle h-8 w-8"
@@ -265,28 +451,39 @@ export function NotebooksSidebar({
           {notebooks.map((notebook) => (
             <li key={notebook.id}>
               {editingId === notebook.id ? (
-                <input
-                  ref={editInputRef}
-                  type="text"
-                  value={editingName}
-                  onChange={(e) => setEditingName(e.target.value)}
-                  onBlur={() => handleRename(notebook.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") handleRename(notebook.id);
-                    if (e.key === "Escape") setEditingId(null);
-                  }}
-                  maxLength={MAX_NOTEBOOK_NAME_LENGTH}
-                  className="border-border text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none"
-                />
+                <>
+                  <input
+                    ref={editInputRef}
+                    type="text"
+                    value={editingName}
+                    onChange={(e) => {
+                      setEditingName(e.target.value);
+                      setRenameError(null);
+                    }}
+                    // Leaving a refused name doesn't send it again; Escape or a new name does.
+                    onBlur={() => {
+                      if (!renameError) void handleRename(notebook.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void handleRename(notebook.id);
+                      if (e.key === "Escape") closeRename();
+                    }}
+                    maxLength={MAX_NOTEBOOK_NAME_LENGTH}
+                    aria-label="Notebook name"
+                    aria-invalid={renameError ? true : undefined}
+                    aria-describedby={renameError ? RENAME_ERROR_ID : undefined}
+                    className={`text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none ${
+                      renameError ? "border-error" : "border-border"
+                    }`}
+                  />
+                  {renameError && <NameError id={RENAME_ERROR_ID} message={renameError} />}
+                </>
               ) : (
                 <div
                   role="button"
                   tabIndex={0}
                   onClick={() => onSelectNotebook(notebook.id)}
-                  onDoubleClick={() => {
-                    setEditingId(notebook.id);
-                    setEditingName(notebook.name);
-                  }}
+                  onDoubleClick={() => startRename(notebook)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
@@ -304,7 +501,22 @@ export function NotebooksSidebar({
                       : "text-fg hover:bg-sidebar-hover"
                   }`}
                 >
-                  <span className="truncate">{notebook.name}</span>
+                  {/* E2E helpers read the name from here: the row's text includes the count. */}
+                  <span data-testid="notebook-name" className="truncate">
+                    {notebook.name}
+                  </span>
+                  {notebook.note_count !== undefined && (
+                    <span
+                      data-testid="notebook-note-count"
+                      className={`ml-auto shrink-0 pl-2 text-xs tabular-nums ${
+                        selectedNotebookId === notebook.id
+                          ? "text-sidebar-active-text"
+                          : "text-fg-muted"
+                      }`}
+                    >
+                      {formatNoteCount(notebook.note_count)}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => {
@@ -341,16 +553,27 @@ export function NotebooksSidebar({
                 ref={createInputRef}
                 type="text"
                 value={creatingName}
-                onChange={(e) => setCreatingName(e.target.value)}
-                onBlur={handleCreate}
+                onChange={(e) => {
+                  setCreatingName(e.target.value);
+                  setCreateError(null);
+                }}
+                // Leaving a refused name doesn't send it again; Escape or a new name does.
+                onBlur={() => {
+                  if (!createError) void handleCreate();
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") handleCreate();
-                  if (e.key === "Escape") setCreatingName(null);
+                  if (e.key === "Enter") void handleCreate();
+                  if (e.key === "Escape") closeCreate();
                 }}
                 maxLength={MAX_NOTEBOOK_NAME_LENGTH}
                 placeholder="Notebook name"
-                className="border-border text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none"
+                aria-invalid={createError ? true : undefined}
+                aria-describedby={createError ? CREATE_ERROR_ID : undefined}
+                className={`text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none ${
+                  createError ? "border-error" : "border-border"
+                }`}
               />
+              {createError && <NameError id={CREATE_ERROR_ID} message={createError} />}
             </li>
           )}
         </ul>

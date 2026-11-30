@@ -15,10 +15,11 @@ PROJECT_ROOT = File.expand_path("..", __dir__)
 #
 # Passed on every App Store upload, but deliver reads the hash only inside
 # Deliver::SubmitForReview, which Runner#run reaches only when submit_for_review
-# is true — and it reads only two of the three keys: update_export_compliance
-# sends export_compliance_uses_encryption, update_submission_information sends
+# is true (precheck never stops it at our settings; see
+# assert_submitted_for_review!) — and it reads only two of the three keys: update_export_compliance sends
+# export_compliance_uses_encryption, update_submission_information sends
 # content_rights_contains_third_party_content. `add_id_info_uses_idfa` appears
-# nowhere in fastlane 2.232.2 (Apple retired the IDFA submission question), so it
+# nowhere in fastlane 2.242.0 (Apple retired the IDFA submission question), so it
 # is kept as a declaration of intent, not because it travels anywhere. An
 # upload-only `production` run sends none of them and leaves the questionnaire to
 # whoever presses Submit in App Store Connect.
@@ -504,11 +505,11 @@ end
 # Apply the App Store release settings `deliver` silently drops, and return the
 # editable version it configured.
 #
-# In fastlane 2.232.2 `phased_release` and `automatic_release` are read in exactly
+# In fastlane 2.242.0 `phased_release` and `automatic_release` are read in exactly
 # ONE place: Deliver::UploadMetadata#upload derives `releaseType` from
-# automatic_release (deliver/lib/deliver/upload_metadata.rb:181-196) and creates
-# or deletes the phased release (:313-331). That method returns on its first line
-# when skip_metadata is set (:88-89), and nothing else under deliver/lib touches
+# automatic_release (deliver/lib/deliver/upload_metadata.rb:187-202) and creates
+# or deletes the phased release (:319-337). That method returns on its first line
+# when skip_metadata is set (:94-95), and nothing else under deliver/lib touches
 # either option. A promote lane MUST skip metadata — the repo keeps no `deliver`
 # metadata directory, so uploading it would blank the App Store Connect version
 # page — and therefore cannot get these applied by passing them to
@@ -556,9 +557,9 @@ def apply_appstore_release_settings(asc_platform:, app_identifier:, app_version:
   # (`raise "No data"`, spaceship/connect_api/model.rb:82), so ABSENCE ITSELF
   # arrives as an exception — and so do a 401, a 429 and a 5xx, by which point the
   # HTTP status and Apple's error code are gone (ConnectAPI::APIClient#format_errors
-  # keeps only "title - detail", api_client.rb:340-355), leaving nothing to
+  # keeps only "title - detail", api_client.rb:346-361), leaving nothing to
   # discriminate on. deliver rescues the call regardless
-  # (deliver/upload_metadata.rb:315-319); copying that rescue here would let a
+  # (deliver/upload_metadata.rb:321-325); copying that rescue here would let a
   # transient failure look like absence, so `phased_release: false` would skip the
   # deletion while the lane went on to report phasing off — exactly the unverified
   # claim about App Store Connect this helper exists to prevent.
@@ -615,6 +616,350 @@ def apply_appstore_release_settings(asc_platform:, app_identifier:, app_version:
   version
 end
 
+# Hard stop unless App Store Connect now holds a review submission for this
+# version on this platform. Call it right after an upload_to_app_store that
+# asked to submit.
+#
+# A defence-in-depth postcondition: upload_to_app_store returning normally does
+# not by itself prove deliver submitted anything. Runner#run ends with
+# `submit_for_review if options[:submit_for_review] && precheck_success`
+# (deliver/lib/deliver/runner.rb:74-75), and since fastlane 2.242.0
+# (fastlane#30438) Runner#precheck_app rescues
+# Precheck::Runner::BlockingViolationError and returns false (:113-115), so a
+# blocking precheck violation skips SubmitForReview without raising.
+#
+# At this repo's settings precheck never blocks. deliver hands precheck its own
+# precheck_default_rule_level, which defaults to :warn and can also be set
+# through the DELIVER_PRECHECK_DEFAULT_RULE_LEVEL env var
+# (deliver/lib/deliver/options.rb:350-355). No lane passes it, nothing here
+# exports that variable, and there is no Precheckfile, so every failed rule lands
+# in warning_results (precheck/lib/precheck/rule_processor.rb:95-96),
+# BlockingViolationError is never raised, and precheck's findings print as
+# warnings while the submission goes ahead (2.232.2 behaved the same). The check
+# matters only if someone raises the rule level to :error (in a lane, or by
+# exporting DELIVER_PRECHECK_DEFAULT_RULE_LEVEL=error in the environment the lane
+# runs in), or if deliver ever returns without submitting for another reason:
+# without it the lane would then report "submitted for review" and exit 0 for a
+# version still sitting in Prepare for Submission.
+#
+# With an API key deliver passes precheck no platform (runner.rb:95-105), so
+# precheck falls back to "ios" (precheck/lib/precheck/options.rb:80-88): on the
+# shared eu.drafto.mobile App Store Connect app, these mac lanes' precheck
+# warnings are about the iOS version, not the macOS one.
+#
+# What counts: a submission for this platform that is WAITING_FOR_REVIEW or
+# IN_REVIEW and whose app store version is `app_version` on this platform. Any
+# in-progress submission is not enough: the in-progress states deliver checks
+# (App#get_in_progress_review_submission) include UNRESOLVED_ISSUES, so an older,
+# rejected submission would otherwise pass. The version comes from the
+# submission's appStoreVersionForReview relationship (fetched with
+# `includes: "appStoreVersionForReview"`), or, if App Store Connect leaves that
+# empty, from its items' appStoreVersion.
+#
+# ReviewSubmission#submit_for_review is synchronous, so a submission deliver made
+# should already be visible, but the guard still polls a few times before it
+# decides there is none. A lookup that errors or cannot find the app is "could
+# not verify": deliver already returned without raising, so that only warns and
+# names what to check in App Store Connect. The lane fails only when App Store
+# Connect answers and still has no submission for this version.
+#
+# Returns true when App Store Connect showed the submission and false when it
+# could not be verified, so a lane's DRAFTO_RESULT can report "unverified"
+# instead of claiming a submission nobody saw.
+def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
+  platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
+  attempts = 4
+  interval_seconds = 5
+  lookup = nil
+
+  attempts.times do |attempt|
+    sleep(interval_seconds) if attempt.positive?
+    lookup = review_submission_for_version(platform: platform, app_identifier: app_identifier, app_version: app_version)
+    if lookup[:matched]
+      UI.success("App Store Connect has #{app_identifier} #{app_version} (#{asc_platform}) in review submission #{lookup[:matched].id} (#{lookup[:matched].state})")
+      return true
+    end
+    UI.message("Review submission for #{app_identifier} #{app_version} (#{asc_platform}) not confirmed yet (attempt #{attempt + 1}/#{attempts})") if attempt < attempts - 1
+  end
+
+  if lookup[:error]
+    UI.important(
+      "Could not verify that #{app_identifier} #{app_version} (#{asc_platform}) was submitted for review: " \
+      "#{lookup[:error]}. upload_to_app_store returned without an error, so the lane carries on. Check " \
+      "App Store Connect → Apps → #{app_identifier} → #{asc_platform} version #{app_version}: it should read " \
+      "Waiting for Review. If it still reads Prepare for Submission, submit it there or re-run the lane."
+    )
+    return false
+  end
+
+  others = lookup[:others].empty? ? "none" : lookup[:others].join(", ")
+  UI.user_error!(
+    "#{app_identifier} #{app_version} (#{asc_platform}) was NOT submitted for review: after " \
+    "upload_to_app_store returned, App Store Connect has no review submission waiting for or in review " \
+    "for this version (other in-progress submissions on this platform: #{others}). Check the deliver " \
+    "output above, then re-run."
+  )
+end
+
+# One App Store Connect lookup for assert_submitted_for_review!. Returns
+# { matched: <ReviewSubmission> } when a WAITING_FOR_REVIEW / IN_REVIEW
+# submission on `platform` is for `app_version`, { others: [...] } describing the
+# platform's other in-progress submissions when none is, and { error: "..." }
+# when the lookup itself failed.
+def review_submission_for_version(platform:, app_identifier:, app_version:)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  return { error: "App Store Connect returned no app for #{app_identifier}" } unless app
+
+  state = Spaceship::ConnectAPI::ReviewSubmission::ReviewSubmissionState
+  submissions = app.get_review_submissions(
+    filter: {
+      state: [state::WAITING_FOR_REVIEW, state::IN_REVIEW, state::UNRESOLVED_ISSUES].join(","),
+      platform: platform
+    },
+    includes: "appStoreVersionForReview"
+  )
+
+  others = []
+  submissions.each do |submission|
+    versions = [submission.app_store_version_for_review].compact
+    if versions.empty?
+      versions = Spaceship::ConnectAPI::ReviewSubmissionItem
+                 .all(review_submission_id: submission.id, includes: "appStoreVersion")
+                 .map(&:app_store_version)
+                 .compact
+    end
+    for_this_version = versions.any? { |v| v.version_string == app_version && v.platform == platform }
+    submitted = [state::WAITING_FOR_REVIEW, state::IN_REVIEW].include?(submission.state)
+    return { matched: submission } if for_this_version && submission.platform == platform && submitted
+
+    labels = versions.map(&:version_string).join("/")
+    others << "#{labels.empty? ? 'unknown version' : labels} #{submission.state}"
+  end
+  { others: others }
+rescue StandardError => e
+  { error: "the review submission lookup failed (#{e.class}: #{e.message})" }
+end
+
+# ---------- release-train helpers (promote require_tag, release_status, phased_release) ----------
+
+# The tag build_and_submit pushes for a macOS build made from merged main. A
+# pre-merge test build (DRAFTO_INTEST_ISSUE set) is never tagged, so this tag
+# existing is what proves a build number came from main.
+def desktop_release_tag(version, build)
+  "desktop@#{version}+#{build}"
+end
+
+# The token the release train's scripts key their results on: "macos" or "ios".
+def drafto_result_platform(asc_platform)
+  asc_platform.to_s.casecmp("osx").zero? ? "macos" : "ios"
+end
+
+# The single machine-readable line a lane prints for the release train
+# (scripts/lib/release-train.mjs parses the LAST stdout line that starts with
+# "DRAFTO_RESULT "). Written straight to stdout rather than through UI.message,
+# which prefixes a timestamp and so would hide the line from that parser.
+# fastlane's own summary table still prints after it; the parser skips that.
+def drafto_result_line(payload)
+  require "json"
+  "DRAFTO_RESULT #{JSON.generate(payload)}"
+end
+
+def emit_drafto_result(payload)
+  line = drafto_result_line(payload)
+  $stdout.puts(line)
+  $stdout.flush
+  line
+end
+
+# Where release tag `tag` exists: "local", "origin", or nil when neither has it.
+# The local check comes first because it needs no network; a checkout that never
+# fetched the tag (the factory's build roots fetch branches, not every tag) falls
+# back to asking origin. If origin cannot be asked, this fails closed: an
+# unverifiable tag must never let a promote through.
+def release_tag_location(tag)
+  require "open3"
+  Dir.chdir(PROJECT_ROOT) do
+    local, local_status = Open3.capture2e("git", "tag", "--list", tag)
+    return "local" if local_status.success? && local.lines.map(&:strip).include?(tag)
+
+    remote, remote_status = Open3.capture2e("git", "ls-remote", "--tags", "origin", "refs/tags/#{tag}")
+    unless remote_status.success?
+      UI.user_error!(
+        "Could not check origin for release tag #{tag} (git ls-remote failed: #{remote.strip}). " \
+        "Refusing to promote a build whose tag cannot be verified."
+      )
+    end
+    wanted = ["refs/tags/#{tag}", "refs/tags/#{tag}^{}"]
+    found = remote.lines.any? { |line| wanted.include?(line.split("\t", 2)[1].to_s.strip) }
+    found ? "origin" : nil
+  end
+end
+
+# `promote require_tag:true`: the build must be named explicitly and carry the
+# release tag of the package.json version. Without this, promote's default
+# ("the newest macOS build of the version") can pick a pre-merge test build of
+# unmerged code, which shares the version number but is never tagged.
+def assert_promote_tag!(app_version:, build_number:)
+  build = build_number.to_s.strip
+  if build.empty?
+    UI.user_error!(
+      "require_tag:true needs an explicit build_number:. The newest build of #{app_version} can be a " \
+      "pre-merge test build, which has no release tag."
+    )
+  end
+  UI.user_error!("build_number: expected digits, got #{build_number.inspect}") unless build.match?(/\A\d+\z/)
+
+  tag = desktop_release_tag(app_version, build)
+  where = release_tag_location(tag)
+  if where.nil?
+    UI.user_error!(
+      "No release tag #{tag} locally or on origin. Only a build made from merged main is tagged: build " \
+      "#{build} is a pre-merge test build or belongs to another version. Refusing to promote it."
+    )
+  end
+  UI.success("Release tag #{tag} found (#{where})")
+  tag
+end
+
+# The marketing version a read-only or phased lane works on: `version:` when
+# given, else the package.json version. Always x.y.z, the only shape the app uses.
+def release_lane_version(requested, default_version)
+  version = requested.to_s.strip
+  version = default_version.to_s.strip if version.empty?
+  UI.user_error!("version: expected x.y.z, got #{version.inspect}") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+
+  version
+end
+
+# appStoreState is deprecated in App Store Connect API 3.3 in favour of
+# appVersionState, but it is still returned and it is what the release train
+# keys on (READY_FOR_SALE, PENDING_DEVELOPER_RELEASE, REJECTED, …). If Apple stops
+# sending it, map appVersionState onto the same names, so a released version still
+# reads READY_FOR_SALE rather than stalling the train on an unknown state. The two
+# enums share every other name (spaceship's AppStoreState / AppVersionState).
+def normalized_app_store_state(app_store_state, app_version_state)
+  return app_store_state.to_s unless app_store_state.to_s.empty?
+  return nil if app_version_state.to_s.empty?
+
+  case app_version_state.to_s
+  when "READY_FOR_DISTRIBUTION" then "READY_FOR_SALE"
+  when "PROCESSING_FOR_DISTRIBUTION" then "PROCESSING_FOR_APP_STORE"
+  else app_version_state.to_s
+  end
+end
+
+# The App Store version `app_version` on this platform, with its build and phased
+# release included, or nil when App Store Connect has none. One App Store Connect
+# app serves iOS and macOS, so the platform filter is never optional; the result
+# is filtered again client-side so a filter Apple ignores cannot cross platforms.
+# A missing app or a failed lookup raises: "could not look" must never read as
+# "there is no version".
+def find_appstore_version(asc_platform:, app_identifier:, app_version:)
+  platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  UI.user_error!("#{app_identifier} not found in App Store Connect") if app.nil?
+
+  versions = app.get_app_store_versions(
+    filter: { platform: platform, versionString: app_version },
+    includes: "build,appStoreVersionPhasedRelease"
+  )
+  versions
+    .select { |v| v.version_string == app_version && v.platform == platform }
+    .max_by { |v| v.created_date.to_s }
+end
+
+# The release_status lane's result: where `app_version` is in App Store review and
+# release on this platform. Read-only. Every key is present; appStoreState is null
+# when the version does not exist yet.
+def appstore_release_status(asc_platform:, app_identifier:, app_version:)
+  result = {
+    platform: drafto_result_platform(asc_platform),
+    version: app_version,
+    appStoreState: nil,
+    build: nil,
+    phasedRelease: nil,
+    releaseType: nil,
+    appVersionState: nil
+  }
+  version = find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)
+  return result if version.nil?
+
+  phased = version.app_store_version_phased_release
+  build = version.build
+  result.merge(
+    appStoreState: normalized_app_store_state(version.app_store_state, version.app_version_state),
+    build: build.nil? || build.version.to_s.empty? ? nil : build.version.to_s,
+    phasedRelease: phased && { state: phased.phased_release_state, currentDayNumber: phased.current_day_number },
+    releaseType: version.release_type,
+    appVersionState: version.app_version_state
+  )
+end
+
+# The phased_release lane: pause, resume or complete the 7-day phased release of
+# `app_version` on this platform. Asking for the state it is already in changes
+# nothing and succeeds (changed: false), so a retried call is harmless. A
+# transition App Store Connect would refuse is stopped here with the reason:
+# INACTIVE (the version is not released yet, so nothing is rolling out) and
+# COMPLETE (every user has it) can be neither paused nor resumed. After a
+# change, the lane fails unless App Store Connect's answer (or, when the PATCH
+# returns no model, a re-read) shows the target state.
+def appstore_phased_release_action(asc_platform:, app_identifier:, app_version:, action:)
+  action = action.to_s.strip.downcase
+  target, allowed_from =
+    case action
+    when "pause" then ["PAUSED", ["ACTIVE"]]
+    when "resume" then ["ACTIVE", ["PAUSED"]]
+    when "complete" then ["COMPLETE", ["ACTIVE", "PAUSED"]]
+    else UI.user_error!("action: expected pause, resume or complete, got #{action.inspect}")
+    end
+
+  label = "#{app_identifier} #{app_version} (#{asc_platform})"
+  version = find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)
+  UI.user_error!("No App Store version #{label} in App Store Connect — there is no phased release to #{action}.") if version.nil?
+
+  phased = version.app_store_version_phased_release
+  if phased.nil?
+    UI.user_error!("#{label} has no phased release: every user gets it at once, so there is nothing to #{action}.")
+  end
+
+  before = phased.phased_release_state.to_s
+  result = {
+    platform: drafto_result_platform(asc_platform),
+    version: app_version,
+    action: action,
+    previousState: before,
+    changed: false,
+    phasedRelease: { state: before, currentDayNumber: phased.current_day_number }
+  }
+  if before == target
+    UI.message("The phased release of #{label} is already #{target} — nothing to change")
+    return result
+  end
+  unless allowed_from.include?(before)
+    hint = before == "INACTIVE" ? " It starts only once the version is released." : ""
+    UI.user_error!("Cannot #{action} the phased release of #{label}: it is #{before}.#{hint}")
+  end
+
+  updated =
+    case action
+    when "pause" then phased.pause
+    when "resume" then phased.resume
+    else phased.complete
+    end
+  updated ||= find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)&.app_store_version_phased_release
+  after = updated&.phased_release_state.to_s
+  unless after == target
+    UI.user_error!(
+      "App Store Connect accepted the #{action} of the phased release of #{label}, but it now reads " \
+      "#{after.empty? ? 'no phased release' : after}, not #{target}: the change is not confirmed (it may still take " \
+      "effect). Check release_status before trying again."
+    )
+  end
+  day = updated.current_day_number
+  UI.success("Phased release of #{label}: #{before} → #{after}")
+  result.merge(changed: true, phasedRelease: { state: after, currentDayNumber: day })
+end
+
 # Uploads ./fastlane/screenshots/<locale>/*.png to the App Store version that is
 # currently editable ("Prepare for Submission") on `platform`, replacing that
 # locale's existing screenshots. deliver picks each PNG's display type from its
@@ -664,12 +1009,18 @@ platform :mac do
     restoring_lane_rewritten_files { build_and_submit(destination: "appstore", submit: options[:submit]) }
   end
 
-  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false)."
+  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), require_tag: (false; true requires build_number: and its desktop@<version>+<build> release tag, which only a build of merged main has). Prints a final DRAFTO_RESULT line."
   lane :promote do |options|
     app_version = package_json_version
     submit = option_bool(options, :submit, true)
     phased_release = option_bool(options, :phased_release, true)
     automatic_release = option_bool(options, :automatic_release, false)
+    require_tag = option_bool(options, :require_tag, false)
+
+    # The release train always passes require_tag:true with the build number it
+    # recorded from the tag. Checked before App Store Connect is touched, so a
+    # refused build costs nothing and changes nothing.
+    assert_promote_tag!(app_version: app_version, build_number: options[:build_number]) if require_tag
 
     api_key = app_store_connect_api_key(
       key_id: ENV["ASC_API_KEY_ID"],
@@ -723,6 +1074,18 @@ platform :mac do
       submission_information: APPSTORE_SUBMISSION_INFORMATION
     )
 
+    # upload_to_app_store returning normally does not prove a submission was made
+    # (see assert_submitted_for_review!), so confirm App Store Connect holds one
+    # before the lane reports "submitted for review". DRAFTO_RESULT's `submitted`
+    # is true only when App Store Connect showed the submission, "unverified" when
+    # the lookup failed (deliver returned cleanly, so the lane still succeeds), and
+    # false for a submit:false dry run.
+    submitted = false
+    if submit
+      verified = assert_submitted_for_review!(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: app_version)
+      submitted = verified ? true : "unverified"
+    end
+
     # No comment_released_issues / release tag here: submitting for review is not
     # a release. The build was already announced when it went to TestFlight, and
     # comment-released-issues.mjs posts "Now live in <track>", which would be a
@@ -750,6 +1113,52 @@ platform :mac do
         "version's release settings exactly as they are."
       )
     end
+
+    # Last, so it is printed only once everything above succeeded.
+    emit_drafto_result(
+      platform: "macos",
+      version: app_version,
+      build: build_number.to_s,
+      submitted: submitted,
+      phasedRelease: phased_release,
+      automaticRelease: automatic_release
+    )
+  end
+
+  desc "Read-only: where a macOS version is in Mac App Store review and release (App Store state, attached build, phased release, release type). Changes nothing. Options: version: (default: the package.json version). Prints a final DRAFTO_RESULT line; appStoreState is null when App Store Connect has no such version."
+  lane :release_status do |options|
+    app_version = release_lane_version(options[:version], package_json_version)
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_release_status(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: app_version)
+    )
+  end
+
+  desc "Pause, resume or complete the 7-day phased release of a released macOS version. Builds and submits nothing. Options: action: (pause|resume|complete, required), version: (default: the package.json version). Asking for the current state is a no-op. Prints a final DRAFTO_RESULT line."
+  lane :phased_release do |options|
+    app_version = release_lane_version(options[:version], package_json_version)
+    UI.user_error!("action: is required (pause, resume or complete)") if options[:action].to_s.strip.empty?
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_phased_release_action(
+        asc_platform: "osx",
+        app_identifier: BUNDLE_ID,
+        app_version: app_version,
+        action: options[:action]
+      )
+    )
   end
 
   desc "Upload fastlane/screenshots (from store/screenshots/generate-macos.sh) to the Mac App Store version"
@@ -952,6 +1361,12 @@ platform :mac do
         precheck_include_in_app_purchases: false,
         submission_information: APPSTORE_SUBMISSION_INFORMATION
       )
+      # upload_to_app_store returning normally does not prove a submission was
+      # made (see assert_submitted_for_review!): never let a submit:true run end
+      # green without one.
+      if submit_for_review
+        assert_submitted_for_review!(asc_platform: "osx", app_identifier: BUNDLE_ID, app_version: version)
+      end
     end
 
     # Post release notes
@@ -994,7 +1409,7 @@ platform :mac do
     # b243d819 was orphaned when the branch was rebased.
     if ENV["DRAFTO_INTEST_ISSUE"].to_s.empty?
       begin
-        release_tag = "desktop@#{version}+#{new_build_number}"
+        release_tag = desktop_release_tag(version, new_build_number)
         if `git tag -l "#{release_tag}"`.strip.empty?
           sh("git", "tag", release_tag)
           sh("git", "push", "origin", release_tag)

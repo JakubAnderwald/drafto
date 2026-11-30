@@ -26,6 +26,8 @@
   --sidebar-hover: #f4e9e0;
   --sidebar-active: #e8e0ff;
   --sidebar-active-text: #3525cd;
+  --accent-subtle-bg: #ede8ff;
+  --accent-subtle-text: #3525cd;
   --fg-on-primary: #ffffff;
   --error-bg: #fceeee;
   --error-text: #ba1a1a;
@@ -70,6 +72,8 @@
   --sidebar-hover: #2e2822;
   --sidebar-active: #2a2250;
   --sidebar-active-text: #a5b4fc;
+  --accent-subtle-bg: #2a2250;
+  --accent-subtle-text: #a5b4fc;
   --fg-on-primary: #ffffff;
   --error-bg: #2d1414;
   --error-text: #ffb4ab;
@@ -172,6 +176,8 @@
   --color-sidebar-hover: var(--sidebar-hover);
   --color-sidebar-active: var(--sidebar-active);
   --color-sidebar-active-text: var(--sidebar-active-text);
+  --color-accent-subtle-bg: var(--accent-subtle-bg);
+  --color-accent-subtle-text: var(--accent-subtle-text);
 
   /* Shadows (warm-tinted, large blur, zero spread) */
   --shadow-xs: 0 1px 3px 0 rgba(31, 27, 23, 0.06);
@@ -308,6 +314,16 @@ body {
   }
 
   /*
+   * `.ui-link` sets only a link's colour, the same pair as `.doc-link`, for links that set their
+   * own underline, size and transition (the auth and admin pages). The scale colours don't change
+   * with the theme, so a bare `text-primary-600` link stays deep indigo on the dark surfaces; the
+   * web lint rule rejects one without a `dark:text-*` partner.
+   */
+  .ui-link {
+    @apply text-primary-600 hover:text-primary-700 dark:text-primary-300 dark:hover:text-primary-200;
+  }
+
+  /*
    * The signed-out pages (the landing page and the (auth) group) sit on `.brand-backdrop`, with
    * the Drafto name in `.brand-wordmark`. The primary-50/secondary-50 tints and primary-600 don't
    * change in dark mode, where `text-fg` and `text-fg-muted` turn light, so each rule sets
@@ -439,4 +455,14 @@ body {
   --bn-colors-side-menu: var(--fg-subtle);
   --bn-font-family: var(--font-sans, Arial, Helvetica, sans-serif);
   --bn-border-radius: 8px;
+}
+
+/* File size after a file block's name (PrimeTestLab 11035 S-04). The text
+   comes from per-note rules (AttachmentSizeStyles); a block with no known
+   size has no ::after content, so shows nothing. */
+.bn-block-content[data-content-type="file"] .bn-file-name-with-icon::after {
+  margin-left: 8px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  font-size: 0.875em;
 }

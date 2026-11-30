@@ -39,7 +39,14 @@
 //        EVERY changed file is known never to reach that lane's binary. The
 //        triggers are the files that force a rebuild.
 //   assertBetaOnly(lane)
-//        Throws if the lane resolves to a production command.
+//        Throws if the lane resolves to a production command. That includes
+//        the release train's rollout, halt and phased-release lanes.
+//   assertTrainStoreLane({cwd, command, args}) → {app, script}
+//        The release train's EXACT allowlist (ADR-0109): the promote, status,
+//        rollout, halt and phased-release store lanes with pinned arguments.
+//        Throws on anything else, the rebuild/beta/alpha/screenshot lanes
+//        always. The beta path never calls it; the train never calls
+//        assertBetaOnly.
 //   resolveLaneRoot(lane, {repoRoot, desktopRoot, env})   (pure)
 //        The checkout a lane builds from. Desktop builds from its own root —
 //        see the desktop note below.
@@ -79,6 +86,10 @@
 //        Prints {lane, rebuild, files, triggers} for a newline-separated list
 //        of changed paths: laneNeedsRebuild, the number of paths, and the
 //        first 20 triggers (factory-agent.sh's pre-merge beta reuse).
+//   assert-train-lane --cwd <apps/mobile|apps/desktop> --command "<pnpm …>"
+//        assertTrainStoreLane on a whitespace-split command line. Prints
+//        {ok, app, script, command}; exits 1 when refused (scripts/release-train.sh
+//        re-checks every store lane with it before running it).
 //
 // Prints JSON to stdout and exits 0; errors print {"error": "..."} to stderr and
 // exit non-zero — same shape as factory-project.mjs / state-cli.mjs.
@@ -127,6 +138,20 @@ const PROD_DENYLIST = [
   // Store-listing screenshots replace what App Store Connect shows publicly.
   /store:screenshots:upload\b/i,
   /fastlane\s+\w+\s+upload_screenshots\b/i,
+  // Google Play closed testing goes through Google's review and reaches a wider
+  // tester list than the internal track. It is not a pre-authorized beta lane,
+  // so only an operator who asked for it runs it.
+  /release:alpha\b/i,
+  /fastlane\s+(\w+\s+)?alpha\b/i,
+  // The release train's production-rollout lanes (ADR-0109): they change what
+  // the public stores serve (the Play staged rollout, an App Store phased
+  // release), so the beta path never runs them. Only assertTrainStoreLane's
+  // exact allowlist lets them through, and only on the train path. The
+  // read-only `release:status*` lanes stay allowed here.
+  /release:rollout\b/i,
+  /release:halt\b/i,
+  /release:phased\b/i,
+  /fastlane\s+(\w+\s+)?(set_rollout|halt|phased_release)\b/i,
 ];
 
 let _spawnForTests = null;
@@ -242,6 +267,111 @@ export function assertBetaOnly(lane) {
   for (const re of PROD_DENYLIST) {
     if (re.test(s)) throw new Error(`refusing to dispatch a non-beta lane: ${s}`);
   }
+}
+
+// ── The release train's store lanes (ADR-0109) ──────────────────────────────
+// The train promotes ALREADY-UPLOADED, tagged candidate builds to production
+// (scripts/lib/release-train.mjs). It runs them through this exact allowlist,
+// never assertBetaOnly's denylist: every argument is pinned, so nothing but
+// the shapes below can reach a store from the train path. The rebuild-and-
+// upload production lanes stay human-only and are refused whatever their
+// arguments.
+
+// A Play rollout fraction: 0 < R <= 1, at most three decimals.
+export const TRAIN_ROLLOUT_RE = /^(0(\.\d{1,3})?|1(\.0{1,3})?)$/;
+const TRAIN_NUM_RE = /^[1-9]\d{0,9}$/;
+const TRAIN_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const TRAIN_NEVER = [
+  /^release:prod(:|$)/i,
+  /^release:production(:|$)/i,
+  /^release:beta/i,
+  /^release:alpha/i,
+  /^store:screenshots/i,
+];
+
+const N = (prefix) => (a) => a.startsWith(prefix) && TRAIN_NUM_RE.test(a.slice(prefix.length));
+const V = (prefix) => (a) => a.startsWith(prefix) && TRAIN_SEMVER_RE.test(a.slice(prefix.length));
+const R = (prefix) => (a) => {
+  if (!a.startsWith(prefix)) return false;
+  const r = a.slice(prefix.length);
+  return TRAIN_ROLLOUT_RE.test(r) && Number(r) > 0;
+};
+const lit = (s) => (a) => a === s;
+const oneOf = (prefix, values) => (a) => values.some((v) => a === `${prefix}${v}`);
+
+const APPLE_SUBMIT = [
+  lit("require_tag:true"),
+  lit("submit:true"),
+  lit("automatic_release:true"),
+  lit("phased_release:true"),
+];
+
+// [app dir, script, ...arg matchers]; `optional` matchers may follow, in order.
+const TRAIN_LANES = [
+  { app: "mobile", script: "release:promote:ios", args: [N("build_number:"), ...APPLE_SUBMIT] },
+  {
+    app: "mobile",
+    script: "release:promote:android",
+    args: [N("version_code:"), R("rollout:"), lit("require_tag:true")],
+    optional: [lit("dry_run:true")],
+  },
+  { app: "mobile", script: "release:rollout:android", args: [N("version_code:"), R("rollout:")] },
+  { app: "mobile", script: "release:halt:android", args: [N("version_code:")] },
+  { app: "mobile", script: "release:status:android", args: [] },
+  { app: "mobile", script: "release:status:ios", args: [V("version:")] },
+  {
+    app: "mobile",
+    script: "release:phased:ios",
+    args: [oneOf("action:", ["pause", "resume"]), V("version:")],
+  },
+  { app: "desktop", script: "release:promote", args: [N("build_number:"), ...APPLE_SUBMIT] },
+  { app: "desktop", script: "release:status", args: [V("version:")] },
+  {
+    app: "desktop",
+    script: "release:phased",
+    args: [oneOf("action:", ["pause", "resume"]), V("version:")],
+  },
+];
+
+// "apps/mobile", "./apps/mobile/", "/abs/root/apps/mobile" → "mobile"; else null.
+function trainLaneApp(cwd) {
+  const parts = String(cwd ?? "")
+    .split("/")
+    .filter((p) => p !== "" && p !== ".");
+  if (parts.length < 2 || parts[parts.length - 2] !== "apps") return null;
+  if (parts.includes("..")) return null;
+  const app = parts[parts.length - 1];
+  return app === "mobile" || app === "desktop" ? app : null;
+}
+
+// Throws unless {cwd, command, args} is exactly one of TRAIN_LANES. Returns
+// {app, script} for the caller's log.
+export function assertTrainStoreLane({ cwd, command, args } = {}) {
+  const list = Array.isArray(args) ? args.map(String) : [];
+  const shown = `${command} ${list.join(" ")}`.trim();
+  const refuse = (why) => {
+    throw new Error(`refusing a non-allowlisted train store lane (${why}): ${shown}`);
+  };
+  if (command !== "pnpm") refuse("only pnpm scripts run");
+  const [script, ...rest] = list;
+  if (!script) refuse("no script");
+  if (TRAIN_NEVER.some((re) => re.test(script))) refuse("a build, beta or prod lane");
+  if (list.some((a) => /\s/.test(a) || a === "")) refuse("an argument holds whitespace");
+  const app = trainLaneApp(cwd);
+  if (!app) refuse(`cwd ${JSON.stringify(cwd ?? null)} is not apps/mobile or apps/desktop`);
+  const spec = TRAIN_LANES.find((l) => l.app === app && l.script === script);
+  if (!spec) refuse(`${script} is not a train lane in apps/${app}`);
+  const optional = spec.optional ?? [];
+  if (rest.length < spec.args.length || rest.length > spec.args.length + optional.length) {
+    refuse("wrong number of arguments");
+  }
+  spec.args.forEach((m, i) => {
+    if (!m(rest[i])) refuse(`argument ${i + 1} (${rest[i]}) is not allowed`);
+  });
+  rest.slice(spec.args.length).forEach((a, i) => {
+    if (!optional[i](a)) refuse(`optional argument ${a} is not allowed`);
+  });
+  return { app, script };
 }
 
 // Pure: which checkout a lane builds from. Everything builds from repoRoot
@@ -655,6 +785,18 @@ async function main(argv) {
         .filter((f) => f.trim()).length;
       return { lane, rebuild: triggers.length > 0, files: count, triggers: triggers.slice(0, 20) };
     }
+    // The release train runner's second check of a store lane before it runs
+    // it (scripts/release-train.sh). Exits non-zero (the thrown refusal) for
+    // anything assertTrainStoreLane rejects.
+    case "assert-train-lane": {
+      if (flags.cwd === undefined) throw new Error("assert-train-lane requires --cwd <dir>");
+      if (flags.command === undefined) {
+        throw new Error('assert-train-lane requires --command "<pnpm …>"');
+      }
+      const [command, ...args] = String(flags.command).trim().split(/\s+/);
+      const ok = assertTrainStoreLane({ cwd: flags.cwd, command, args });
+      return { ok: true, ...ok, command: [command, ...args].join(" ") };
+    }
     case "--help":
     case "-h":
     case undefined:
@@ -663,7 +805,8 @@ async function main(argv) {
           "dispatch (--diff-file <path|-> | --platforms mobile,desktop) [--repo-root <dir>] " +
           "[--desktop-root <dir>] [--log-dir <dir>] [--log-key <key>] [--release-issues <n,n>] [--dry-run]|" +
           "dispatch-premerge (same flags) --issue <n> [--pr <n>] [--sha <sha>] [--only <ids>]|" +
-          "lane-reuse --lane <mobile|desktop> (--files-file <path|-> | --files <str>)>\n",
+          "lane-reuse --lane <mobile|desktop> (--files-file <path|-> | --files <str>)|" +
+          'assert-train-lane --cwd <apps/mobile|apps/desktop> --command "<pnpm …>">\n',
       );
       return null;
     default:

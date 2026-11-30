@@ -43,8 +43,9 @@
 //   start --issue N --pr P --sha S --platforms '<json>' --state-file F
 //         --repo-root R --run-root D [--prompt-file F] [--account-file F]
 //         [--signin-key-file F] [--signin-lease-file F] [--bypass-file F] [--effort E]
+//         [--model M]
 //         [--install-timeout-sec N] [--min-free-disk-gb N] [--dry-run 0|1] [--now ISO]
-//       → {started: true, runId, runDir, worktree, deadlineAt, attempt, preview, bypass}
+//       → {started: true, runId, runDir, worktree, deadlineAt, attempt, model, preview, bypass}
 //         or {started: false, reason, …}. Refusal reasons: off, factory-paused,
 //         lane-paused, running (this card's run is in flight), busy (another
 //         card's), attempts, no-round, scenario-wait, hold-cap, hold-cap-near, memory, disk,
@@ -99,6 +100,7 @@ import { ghTimeoutMs } from "./gh-timeout.mjs";
 import { freeDiskGb, memoryPressure } from "./host-resources.mjs";
 import { isMainModule } from "./is-main.mjs";
 import { parseFlags } from "./parse-flags.mjs";
+import { DEFAULT_MODEL, isValidModel } from "./claude-model.mjs";
 import {
   detectSessionLimit,
   findTranscriptById,
@@ -145,6 +147,10 @@ export const QA_TAG_PREFIX = "factory-shell-";
 export const BYPASS_KEY = "VERCEL_AUTOMATION_BYPASS_SECRET";
 export const BYPASS_HEADER = "x-vercel-protection-bypass";
 export const LANE_TOOL_LIST = "Bash,Read,Grep,Glob";
+// The device lane's scenario sessions (device-lane.mjs) add Write, which their
+// guard mode (verify-guard.mjs DEVICE_SCENARIO_MODE) confines to flows/*.yaml.
+export const DEVICE_SCENARIO_TOOL_LIST = "Bash,Read,Grep,Glob,Write";
+const TOOL_LISTS = Object.freeze([LANE_TOOL_LIST, DEVICE_SCENARIO_TOOL_LIST]);
 export const EFFORTS = Object.freeze(["ultracode", "max", "xhigh", "high", "medium", "low"]);
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -197,15 +203,15 @@ async function libs() {
 
 // ── knobs ───────────────────────────────────────────────────────────────────
 
-function positiveInt(raw, fallback) {
+export function positiveInt(raw, fallback) {
   return typeof raw === "string" && /^[1-9][0-9]*$/.test(raw) ? Number(raw) : fallback;
 }
 
-function nonNegativeInt(raw, fallback) {
+export function nonNegativeInt(raw, fallback) {
   return typeof raw === "string" && /^(0|[1-9][0-9]*)$/.test(raw) ? Number(raw) : fallback;
 }
 
-function expandTilde(p, home) {
+export function expandTilde(p, home) {
   return typeof p === "string" && p.startsWith("~/") ? path.join(home, p.slice(2)) : p;
 }
 
@@ -215,6 +221,7 @@ export function readKnobs(env = process.env, flags = {}) {
   const home = env.HOME || os.homedir();
   const pick = (flag, envKey) => flags[flag] ?? env[envKey];
   const effort = pick("effort", "FACTORY_PLAN_EFFORT");
+  const model = pick("model", "FACTORY_MODEL");
   return {
     timeoutMin: positiveInt(env.FACTORY_VERIFY_SHELL_TIMEOUT_MIN, 30),
     maxAttempts: positiveInt(env.FACTORY_VERIFY_MAX_ATTEMPTS, 2),
@@ -224,6 +231,10 @@ export function readKnobs(env = process.env, flags = {}) {
     minFreeDiskGb: nonNegativeInt(pick("min-free-disk-gb", "FACTORY_MIN_FREE_DISK_GB"), 3),
     limitFallbackMin: positiveInt(env.FACTORY_LIMIT_FALLBACK_MIN, 30),
     effort: EFFORTS.includes(effort) ? effort : "xhigh",
+    // The session runs with --setting-sources "", so without --model it would
+    // take the CLI's built-in default (ADR-0101). Garbage falls back to
+    // factory-agent.sh's default, like FACTORY_MODEL itself.
+    model: isValidModel(model) ? model : DEFAULT_MODEL,
     bypassFile: expandTilde(
       pick("bypass-file", "FACTORY_VERIFY_BYPASS_FILE") ||
         path.join(home, "drafto-secrets", "vercel-bypass.env"),
@@ -259,7 +270,7 @@ export function isoSeconds(iso) {
   return new Date(iso).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-function addMinutes(iso, minutes) {
+export function addMinutes(iso, minutes) {
   return isoSeconds(new Date(Date.parse(iso) + minutes * MINUTE_MS).toISOString());
 }
 
@@ -278,7 +289,7 @@ export function qaTagFor(issue, sha, runId = "") {
   return `${QA_TAG_PREFIX}${issue}-${String(sha).slice(0, 7)}${stamp ? `-${stamp}` : ""}`;
 }
 
-function parseJson(text, fallback = null) {
+export function parseJson(text, fallback = null) {
   try {
     return JSON.parse(text);
   } catch {
@@ -286,7 +297,7 @@ function parseJson(text, fallback = null) {
   }
 }
 
-function readText(fs, file, maxBytes = Infinity) {
+export function readText(fs, file, maxBytes = Infinity) {
   try {
     const text = fs.readFileSync(file, "utf8");
     return text.length > maxBytes ? text.slice(-maxBytes) : text;
@@ -295,13 +306,13 @@ function readText(fs, file, maxBytes = Infinity) {
   }
 }
 
-function writeJsonAtomic(fs, file, value) {
+export function writeJsonAtomic(fs, file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 
-function rmQuiet(fs, p) {
+export function rmQuiet(fs, p) {
   try {
     fs.rmSync(p, { recursive: true, force: true });
   } catch {
@@ -343,14 +354,28 @@ export function laneEnv(env, { binDirs = [], ghConfigDir = null, extra = {} } = 
 
 // ── claude flags ────────────────────────────────────────────────────────────
 
-/** The one argument list the lane's claude call ever gets (via run-claude.mjs). */
-export function buildClaudeArgs({ settingsPath, sessionId, effort }) {
+/**
+ * The one argument list the lane's claude call ever gets (via run-claude.mjs).
+ * <model> is optional: a run started before ADR-0101 has none in its meta.json
+ * and gets no --model; set, `--model <model>` comes last, after --effort.
+ */
+export function buildClaudeArgs({
+  settingsPath,
+  sessionId,
+  effort,
+  model,
+  tools = LANE_TOOL_LIST,
+}) {
   if (typeof settingsPath !== "string" || !path.isAbsolute(settingsPath)) {
     throw new Error("buildClaudeArgs: settingsPath must be absolute");
   }
   if (!UUID_RE.test(String(sessionId)))
     throw new Error("buildClaudeArgs: sessionId must be a UUID");
   if (!EFFORTS.includes(effort)) throw new Error(`buildClaudeArgs: invalid effort ${effort}`);
+  if (model !== undefined && model !== null && !isValidModel(model)) {
+    throw new Error(`buildClaudeArgs: invalid model ${model}`);
+  }
+  if (!TOOL_LISTS.includes(tools)) throw new Error(`buildClaudeArgs: invalid tools ${tools}`);
   return [
     "-p",
     "--no-chrome",
@@ -362,13 +387,14 @@ export function buildClaudeArgs({ settingsPath, sessionId, effort }) {
     "--permission-mode",
     "dontAsk",
     "--tools",
-    LANE_TOOL_LIST,
+    tools,
     "--allowedTools",
-    LANE_TOOL_LIST,
+    tools,
     "--session-id",
     sessionId,
     "--effort",
     effort,
+    ...(model ? ["--model", model] : []),
   ];
 }
 
@@ -382,8 +408,13 @@ const FORBIDDEN_CLAUDE_FLAGS = [
   "--plugin-url",
 ];
 
-/** Throws unless <args> is exactly the locked-down shape buildClaudeArgs makes. */
-export function assertSafeClaudeArgs(args) {
+/**
+ * Throws unless <args> is exactly the locked-down shape buildClaudeArgs makes.
+ * <tools>: the tool list the caller's session must have, the shell lane's
+ * unless a device scenario session says otherwise.
+ */
+export function assertSafeClaudeArgs(args, { tools = LANE_TOOL_LIST } = {}) {
+  if (!TOOL_LISTS.includes(tools)) throw new Error(`unknown claude tool list ${tools}`);
   if (!Array.isArray(args)) throw new Error("claude args must be an array");
   for (const a of args) {
     const flag = String(a).split("=")[0];
@@ -396,10 +427,13 @@ export function assertSafeClaudeArgs(args) {
   }
   if (at("--permission-mode") !== "dontAsk") throw new Error("claude args must use dontAsk");
   if (at("--setting-sources") !== "") throw new Error('claude args must pass --setting-sources ""');
-  if (at("--tools") !== LANE_TOOL_LIST || at("--allowedTools") !== LANE_TOOL_LIST) {
-    throw new Error(`claude tools must be exactly ${LANE_TOOL_LIST}`);
+  if (at("--tools") !== tools || at("--allowedTools") !== tools) {
+    throw new Error(`claude tools must be exactly ${tools}`);
   }
   if (!args.includes("--settings")) throw new Error("claude args must load the guard settings");
+  if (args.includes("--model") && !isValidModel(at("--model"))) {
+    throw new Error("claude args must name a valid --model");
+  }
 }
 
 // ── bypass secret ───────────────────────────────────────────────────────────
@@ -911,7 +945,7 @@ export async function runPreviewCurl(
 
 // ── real dependencies ───────────────────────────────────────────────────────
 
-function runCommand(command, args, { cwd, input, env, timeoutMs } = {}) {
+export function runCommand(command, args, { cwd, input, env, timeoutMs } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -959,7 +993,7 @@ function runCommand(command, args, { cwd, input, env, timeoutMs } = {}) {
 }
 
 // Only a confirmed 'spawn' counts as started (dispatch-release.mjs pattern).
-async function realSpawnDetached(command, args, { cwd, logPath, env }) {
+export async function realSpawnDetached(command, args, { cwd, logPath, env }) {
   let out = "ignore";
   try {
     out = nodeFs.openSync(logPath, "a", 0o600);
@@ -993,7 +1027,7 @@ async function realSpawnDetached(command, args, { cwd, logPath, env }) {
   return { ok: true, pid: child.pid };
 }
 
-function realIsPidAlive(pid) {
+export function realIsPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -1003,7 +1037,7 @@ function realIsPidAlive(pid) {
   }
 }
 
-function realIsExecutable(file) {
+export function realIsExecutable(file) {
   try {
     nodeFs.accessSync(file, nodeFs.constants.X_OK);
     return nodeFs.statSync(file).isFile();
@@ -1056,19 +1090,27 @@ export function createDeps() {
 // Absolute paths of the binaries the supervisor needs: launchd's PATH is
 // minimal and the supervisor's is SUPERVISED_PATH, so they're resolved here,
 // in the tick, where the factory's PATH (with ~/.local/bin) is in force.
+/**
+ * The absolute path of <name>: <override> when set (and executable), else the
+ * first executable match on env.PATH, then in <extra>. null when none is.
+ * Shared with device-lane.mjs.
+ */
+export function findBin(name, { env = process.env, isExecutable, extra = [], override = null }) {
+  if (override) return isExecutable(override) ? override : null;
+  const candidates = [
+    ...(env.PATH ?? "")
+      .split(":")
+      .filter(Boolean)
+      .map((d) => path.join(d, name)),
+    ...extra,
+  ];
+  return candidates.find((p) => path.isAbsolute(p) && isExecutable(p)) ?? null;
+}
+
 export function resolveBins({ env = process.env, isExecutable }) {
   const home = env.HOME || os.homedir();
-  const find = (name, extra = [], override = null) => {
-    if (override) return isExecutable(override) ? override : null;
-    const candidates = [
-      ...(env.PATH ?? "")
-        .split(":")
-        .filter(Boolean)
-        .map((d) => path.join(d, name)),
-      ...extra,
-    ];
-    return candidates.find((p) => path.isAbsolute(p) && isExecutable(p)) ?? null;
-  };
+  const find = (name, extra = [], override = null) =>
+    findBin(name, { env, isExecutable, extra, override });
   return {
     claude: find(
       "claude",
@@ -1402,6 +1444,7 @@ export async function runStart(opts, deps) {
       deadlineAt,
       sessionId: deps.uuid(),
       effort: knobs.effort,
+      model: knobs.model,
       installTimeoutSec: knobs.installTimeoutSec,
       previewOrigin,
       qaTag,
@@ -1455,6 +1498,7 @@ export async function runStart(opts, deps) {
       worktree,
       deadlineAt,
       attempt: reservation.attempt,
+      model: knobs.model,
       preview: Boolean(previewOrigin),
       bypass: bypassProblem ?? "ok",
     };
@@ -1470,7 +1514,7 @@ export async function runStart(opts, deps) {
 
 // ── supervisor (detached) ───────────────────────────────────────────────────
 
-function appendLog(file, line) {
+export function appendLog(file, line) {
   try {
     nodeFs.appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`, { mode: 0o600 });
   } catch {
@@ -1479,7 +1523,9 @@ function appendLog(file, line) {
 }
 
 // Spawn and wait. stdout/stderr go to files (or are captured); never throws.
-function runStep(
+// <group>: the child leads a process group of its own, and a timeout signals
+// the whole group (device-lane.mjs: a gradle or xcodebuild and its workers).
+export function runStep(
   command,
   args,
   {
@@ -1490,6 +1536,8 @@ function runStep(
     stdoutFile = null,
     stderrFile = null,
     capture = false,
+    group = false,
+    graceMs = KILL_GRACE_MS,
     onChild,
   },
 ) {
@@ -1504,6 +1552,7 @@ function runStep(
       child = spawn(command, args, {
         cwd,
         env,
+        detached: group,
         stdio: [input == null ? "ignore" : "pipe", outFd, errFd],
       });
     } catch (err) {
@@ -1518,11 +1567,23 @@ function runStep(
     if (capture && child.stdout) child.stdout.on("data", (d) => chunks.push(d));
     if (capture && child.stderr) child.stderr.on("data", () => {});
     let timedOut = false;
+    const signal = (sig) => {
+      try {
+        if (group && child.pid) process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch {
+        /* already gone */
+      }
+    };
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          child.kill("SIGTERM");
-          setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS).unref();
+          signal("SIGTERM");
+          // A group's leader can exit on SIGTERM (and resolve this step)
+          // while a member that ignores it lives on: the group SIGKILL must
+          // still be sent, so that timer keeps the process alive.
+          const kill = setTimeout(() => signal("SIGKILL"), graceMs);
+          if (!group) kill.unref();
         }, timeoutMs)
       : null;
     child.once("error", (err) => {
@@ -2009,6 +2070,7 @@ export async function runSupervise({ runDir }, { env = process.env } = {}) {
       settingsPath: meta.paths.guardSettings,
       sessionId: meta.sessionId,
       effort: meta.effort,
+      model: meta.model,
     });
     // meta.json is a file on disk by now, not the array start built: the guard
     // on the flags belongs at the one place claude is started.

@@ -2,20 +2,35 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  COLUMN_ORDER,
   DRIVER_LABEL,
+  FACTORY_CHECKOUT_ROOT,
+  HANDBACK_NEXT,
   PR_MARKER,
+  RELEASE_TRAIN_LABEL,
+  RISKY_CLAIM_COLUMNS,
+  TRAIN_STATE_FILE,
   approvalBlocker,
   createDriver,
+  factoryCheckoutRoot,
   handbackBlocker,
   labelSwap,
   main,
+  readTrainState,
+  trainStatePaths,
   planCommentOf,
   preparePlanBody,
   prepareScenarioBody,
   renderLogComment,
   sessionMarker,
 } from "../drive-issue.mjs";
+import { dirname } from "node:path";
+
 import { FACTORY_PLAN_MARKER } from "../lib/factory-bundle.mjs";
+import {
+  DEFAULT_RELEASE_TRAIN_STATE_PATH,
+  resolveReleaseTrainStatePath,
+} from "../lib/github-sync.mjs";
 
 // scripts/drive-issue.mjs against a fake GitHub: one issue, its comments, its
 // board card and (optionally) its factory PR. `calls` records every gh / git /
@@ -71,6 +86,12 @@ function world({
   afterPost = null,
   removeLabelFails = false,
   commentFails = false,
+  // The release train's state file as the session finds it: an object (written
+  // as /repo/logs/release-train.json), a raw string, or null (no file there).
+  trainState = null,
+  // The same for the factory checkout's copy (FACTORY_CHECKOUT_ROOT), which
+  // the session reads first.
+  factoryTrainState = null,
 } = {}) {
   const w = {
     issue: {
@@ -218,12 +239,25 @@ function world({
       w.card.status = statusName;
     },
   };
+  w.trainReads = [];
   w.driver = createDriver({
     exec,
     project,
     repoRoot: "/repo",
     nonce: () => "n1",
     now: () => 1000,
+    env: {},
+    readTrainFile: (path) => {
+      w.trainReads.push(path);
+      const state = {
+        "/repo/logs/release-train.json": trainState,
+        [`${FACTORY_CHECKOUT_ROOT}/logs/release-train.json`]: factoryTrainState,
+      }[path];
+      if (state !== undefined && state !== null) {
+        return typeof state === "string" ? state : JSON.stringify(state);
+      }
+      throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+    },
   });
   return w;
 }
@@ -408,6 +442,102 @@ describe("claim", () => {
 
   it("refuses a closed issue", async () => {
     await assert.rejects(world({ state: "CLOSED" }).driver.claim(42), /not OPEN/);
+  });
+
+  // Once the Release issue is approved the train's card list is fixed, and the
+  // train closes each card and moves it to Released whatever its labels say.
+  const approvedTrain = (over = {}) => ({
+    enabled: true,
+    train: { issue: 900, state: "releasing", approval: { at: "t" }, cards: [42], ...over },
+  });
+
+  it("refuses an On Beta card an approved train ships, even forced or with the train paused", async () => {
+    for (const enabled of [true, false]) {
+      for (const force of [false, true]) {
+        const w = world({
+          status: "On Beta",
+          factoryTrainState: { ...approvedTrain(), enabled },
+        });
+        await assert.rejects(w.driver.claim(42, { force }), /approved release train #900/);
+        assert.ok(
+          !w.calls.some((c) => c.includes(`--add-label ${DRIVER_LABEL}`)),
+          "no label on a refusal",
+        );
+        assert.equal(w.comments.length, 0);
+      }
+    }
+  });
+
+  it("refuses a card an approved train ships in any column, since the train closes it wherever it sits", async () => {
+    for (const [status, forces] of [
+      ["Ready", [false, true]],
+      ["Blocked", [false, true]],
+      ["In Progress", [true]],
+    ]) {
+      for (const force of forces) {
+        const w = world({ status, factoryTrainState: approvedTrain() });
+        await assert.rejects(
+          w.driver.claim(42, { force }),
+          /approved release train #900/,
+          `${status} force=${force}`,
+        );
+        assert.ok(
+          !w.calls.some((c) => c.includes(`--add-label ${DRIVER_LABEL}`)),
+          "no label on a refusal",
+        );
+        assert.equal(w.comments.length, 0);
+      }
+    }
+  });
+
+  it("refuses a claim while the factory's train state can't be parsed, unless --force", async () => {
+    const w = world({
+      status: "On Beta",
+      factoryTrainState: "{corrupt",
+      trainState: { enabled: false },
+    });
+    await assert.rejects(w.driver.claim(42), /can't be parsed/);
+    assert.ok(
+      !w.calls.some((c) => c.includes(`--add-label ${DRIVER_LABEL}`)),
+      "no label on a refusal",
+    );
+    assert.equal(w.comments.length, 0);
+    const forced = world({
+      status: "On Beta",
+      factoryTrainState: "{corrupt",
+      trainState: { enabled: false },
+    });
+    const r = await forced.driver.claim(42, { force: true });
+    assert.equal(r.already, false);
+    assert.ok(forced.issue.labels.includes(DRIVER_LABEL));
+    // A readable factory file wins over this checkout's copy, as before.
+    const control = world({
+      status: "On Beta",
+      factoryTrainState: approvedTrain(),
+      trainState: { enabled: false },
+    });
+    await assert.rejects(control.driver.claim(42), /approved release train #900/);
+  });
+
+  it("claims an On Beta card before approval, in a dry run, or outside the train", async () => {
+    for (const train of [{ approval: null }, { simulated: true }, { cards: [7] }]) {
+      const w = world({ status: "On Beta", factoryTrainState: approvedTrain(train) });
+      const r = await w.driver.claim(42);
+      assert.equal(r.already, false, JSON.stringify(train));
+      assert.ok(w.issue.labels.includes(DRIVER_LABEL));
+    }
+  });
+
+  it("lets --force past an approved train only in this checkout's fallback copy", async () => {
+    const refused = world({ status: "On Beta", trainState: approvedTrain() });
+    await assert.rejects(
+      refused.driver.claim(42),
+      /approved release train #900 \(\/repo\/logs\/release-train\.json\).*--force overrides it/,
+    );
+    const forced = world({ status: "On Beta", trainState: approvedTrain() });
+    const r = await forced.driver.claim(42, { force: true });
+    assert.equal(r.already, false);
+    assert.ok(forced.issue.labels.includes(DRIVER_LABEL));
   });
 });
 
@@ -648,6 +778,623 @@ describe("release", () => {
     await assert.rejects(w.driver.release(42, { to: "In Review", note: "x" }), /plan comment/);
     await assert.rejects(world().driver.release(42, { note: "x" }), /isn't claimed/);
     assert.ok(w.issue.labels.includes(DRIVER_LABEL));
+  });
+});
+
+describe("the production release train (FACTORY_TRAIN)", () => {
+  const ON = { enabled: true, train: { issue: 950, state: "collecting" } };
+  const OFF = { enabled: false, train: null };
+  const merged = () => openPr({ state: "MERGED" });
+
+  it("puts On Beta and Releasing between Approved and Released", () => {
+    const at = (c) => COLUMN_ORDER.indexOf(c);
+    assert.equal(at("On Beta"), at("Approved") + 1);
+    assert.equal(at("Releasing"), at("On Beta") + 1);
+    assert.equal(at("Released"), at("Releasing") + 1);
+    assert.match(HANDBACK_NEXT["On Beta"], /release train/);
+    assert.match(HANDBACK_NEXT.Releasing, /cards never go there/);
+    assert.match(HANDBACK_NEXT.Approved, /On Beta/);
+    assert.ok(!RISKY_CLAIM_COLUMNS.includes("On Beta"));
+  });
+
+  it("never hands back into Releasing, even with everything in place", () => {
+    for (const train of [null, { known: true, enabled: true, path: "p" }]) {
+      const b = handbackBlocker("Releasing", { hasPlan: true, pr: merged(), issue: 1, train });
+      assert.match(b.hard, /release train's own column/);
+    }
+  });
+
+  it("hands back into On Beta only with the PR merged and the train on", () => {
+    const on = { known: true, enabled: true, path: "/x/logs/release-train.json" };
+    const off = { known: true, enabled: false, path: "/x/logs/release-train.json" };
+    const unknown = { known: false, enabled: false, path: null, paths: ["/a", "/b"] };
+    const args = (pr, train) => ({ hasPlan: true, pr, issue: 1, train, from: "Approved" });
+    assert.match(handbackBlocker("On Beta", args(null, on)).soft, /merged/);
+    assert.match(handbackBlocker("On Beta", args(openPr(), on)).soft, /merge 1` first/);
+    assert.match(
+      handbackBlocker("On Beta", args(openPr({ state: "MERGED", baseRefName: "release/x" }), on))
+        .soft,
+      /PR #7 was merged into release\/x, not main/,
+    );
+    assert.match(handbackBlocker("On Beta", args(merged(), off)).soft, /train is off .*Released/);
+    assert.match(handbackBlocker("On Beta", args(merged(), unknown)).soft, /looked in \/a, \/b/);
+    assert.match(handbackBlocker("On Beta", args(merged(), null)).soft, /can't be read/);
+    assert.deepEqual(handbackBlocker("On Beta", args(merged(), on)), { hard: "", soft: "" });
+  });
+
+  it("keeps a merged card out of Released while the train is on", () => {
+    const on = { known: true, enabled: true, path: "p" };
+    const off = { known: true, enabled: false, path: "p" };
+    const none = { hard: "", soft: "" };
+    const at = (from, train) =>
+      handbackBlocker("Released", { hasPlan: true, pr: merged(), issue: 1, train, from });
+    assert.match(at("Approved", on).soft, /--to "On Beta"/);
+    assert.match(at("On Beta", on).soft, /train moves it to Released/);
+    assert.deepEqual(at("Released", on), none, "a card already there is left alone");
+    assert.deepEqual(at("Done", on), none);
+    assert.deepEqual(at("Approved", off), none, "train off: the old flow");
+    assert.deepEqual(at("Approved", null), none);
+    assert.deepEqual(at("Approved", { known: false, enabled: false }), none);
+  });
+
+  it("changes nothing for the other columns", () => {
+    const on = { known: true, enabled: true, path: "p" };
+    for (const col of ["Backlog", "Ready", "Plan Review", "Done", "Blocked"]) {
+      assert.deepEqual(handbackBlocker(col, { issue: 1, train: on, from: "Approved" }), {
+        hard: "",
+        soft: "",
+      });
+    }
+    assert.match(
+      handbackBlocker("In Review", { issue: 1, hasPlan: true, train: on }).soft,
+      /open PR/,
+    );
+  });
+
+  it("needs the merge approval to hand a card on to On Beta", () => {
+    assert.match(approvalBlocker("On Beta", "In Test", []), /gate 2/);
+    assert.equal(approvalBlocker("On Beta", "In Test", [entry("approved", "", 4)]), "");
+    assert.equal(approvalBlocker("On Beta", "Approved", []), "");
+    assert.equal(approvalBlocker("Released", "On Beta", []), "");
+  });
+
+  const FACTORY_FILE = `${FACTORY_CHECKOUT_ROOT}/${TRAIN_STATE_FILE}`;
+  const LOCAL_FILE = `/repo/${TRAIN_STATE_FILE}`;
+
+  it("finds the train's state in the factory checkout, then this checkout, or an override", () => {
+    assert.deepEqual(trainStatePaths({ repoRoot: "/repo" }), [FACTORY_FILE, LOCAL_FILE]);
+    assert.deepEqual(trainStatePaths({ repoRoot: FACTORY_CHECKOUT_ROOT }), [FACTORY_FILE]);
+    assert.deepEqual(trainStatePaths({ repoRoot: `${FACTORY_CHECKOUT_ROOT}/` }), [FACTORY_FILE]);
+    assert.deepEqual(
+      trainStatePaths({ repoRoot: "/repo", env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/o.json" } }),
+      ["/o.json"],
+    );
+    assert.deepEqual(
+      trainStatePaths({ repoRoot: "/repo", env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "  " } }),
+      [FACTORY_FILE, LOCAL_FILE],
+      "a blank override is no override",
+    );
+    // The factory checkout moves with the same knobs the support agent reads.
+    assert.equal(factoryCheckoutRoot({}), FACTORY_CHECKOUT_ROOT);
+    assert.equal(factoryCheckoutRoot({ DRAFTO_BUILDS_VOLUME_DIR: "/Vol" }), "/Vol/drafto-factory");
+    assert.equal(
+      factoryCheckoutRoot({ DRAFTO_FACTORY_CHECKOUT: "/fc", DRAFTO_BUILDS_VOLUME_DIR: "/Vol" }),
+      "/fc",
+    );
+    assert.deepEqual(
+      trainStatePaths({ repoRoot: "/repo", env: { DRAFTO_FACTORY_CHECKOUT: "/fc" } }),
+      [`/fc/${TRAIN_STATE_FILE}`, LOCAL_FILE],
+    );
+  });
+
+  it("agrees with the support agent's reader on which file is the train's", () => {
+    // github-sync's resolveReleaseTrainStatePath always picks the factory file
+    // (or the override), whether or not the checkout is there: the support
+    // reader never falls back, so it never mistakes a stale copy for the
+    // train's state. A session reads that same file first; its fallback to
+    // its own checkout's copy is an advisory read only (`authoritative: false`).
+    const repoRoot = dirname(dirname(DEFAULT_RELEASE_TRAIN_STATE_PATH));
+    for (const env of [
+      {},
+      { DRAFTO_FACTORY_CHECKOUT: "/fc" },
+      { DRAFTO_BUILDS_VOLUME_DIR: "/Vol" },
+      { DRAFTO_FACTORY_CHECKOUT: "/fc", DRAFTO_BUILDS_VOLUME_DIR: "/Vol" },
+      { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/o.json" },
+    ]) {
+      const paths = trainStatePaths({ repoRoot, env });
+      const label = JSON.stringify(env);
+      assert.equal(paths[0], resolveReleaseTrainStatePath({ env, exists: () => true }), label);
+      assert.equal(paths[0], resolveReleaseTrainStatePath({ env, exists: () => false }), label);
+    }
+  });
+
+  it("reads `enabled` strictly, from the factory's file first, falling back only past a missing one", () => {
+    const files = {};
+    const read = (p) => {
+      if (!(p in files)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return files[p];
+    };
+    const at = () => readTrainState({ repoRoot: "/repo", readFile: read });
+    assert.deepEqual(at(), {
+      known: false,
+      enabled: false,
+      path: null,
+      paths: [FACTORY_FILE, LOCAL_FILE],
+      releaseIssue: null,
+      approvedTrainCards: [],
+      authoritative: false,
+      unreadable: null,
+    });
+    // Only this checkout's file (a checkout off the Mac mini): it counts.
+    files[LOCAL_FILE] = JSON.stringify(ON);
+    const fromLocal = at();
+    assert.equal(fromLocal.known, true);
+    assert.equal(fromLocal.enabled, true);
+    assert.equal(fromLocal.path, LOCAL_FILE);
+    assert.equal(fromLocal.releaseIssue, 950);
+    assert.equal(fromLocal.authoritative, false);
+    assert.equal(fromLocal.unreadable, null);
+    // A corrupt, array, null or empty factory file isn't state, and a stale
+    // copy here can't stand in for it: the state is unknown.
+    const unreadable = (s, label) => {
+      assert.equal(s.known, false, label);
+      assert.equal(s.enabled, false, label);
+      assert.equal(s.path, null, label);
+      assert.equal(s.unreadable, FACTORY_FILE, label);
+      assert.equal(s.authoritative, false, label);
+    };
+    for (const bad of ["{corrupt", "[]", "null", ""]) {
+      files[FACTORY_FILE] = bad;
+      unreadable(at(), `factory file ${JSON.stringify(bad)}`);
+    }
+    // So is a factory file that exists but can't be read.
+    delete files[FACTORY_FILE];
+    const eacces = readTrainState({
+      repoRoot: "/repo",
+      readFile: (p) => {
+        if (p === FACTORY_FILE) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        return read(p);
+      },
+    });
+    unreadable(eacces, "EACCES");
+    // A missing one (ENOENT) still falls back to this checkout's copy.
+    assert.equal(at().path, LOCAL_FILE);
+    assert.equal(at().authoritative, false);
+    files[FACTORY_FILE] = JSON.stringify({ enabled: "true", train: { issue: 0 } });
+    assert.deepEqual(
+      (({ known, enabled, path, releaseIssue }) => ({ known, enabled, path, releaseIssue }))(at()),
+      { known: true, enabled: false, path: FACTORY_FILE, releaseIssue: null },
+      "only a real true is on",
+    );
+  });
+
+  it("lists an approved train's cards, and says whether the factory's file was read", () => {
+    const files = {};
+    const read = (p) => {
+      if (!(p in files)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return files[p];
+    };
+    const at = () => readTrainState({ repoRoot: "/repo", readFile: read });
+    const train = (over) => ({
+      enabled: true,
+      train: { issue: 900, cards: [42, "x", 7], ...over },
+    });
+    files[FACTORY_FILE] = JSON.stringify(train({}));
+    assert.deepEqual(at().approvedTrainCards, [], "not approved yet");
+    assert.equal(at().authoritative, true);
+    files[FACTORY_FILE] = JSON.stringify(train({ approval: { at: "t" }, simulated: true }));
+    assert.deepEqual(at().approvedTrainCards, [], "a dry run never closes a card");
+    files[FACTORY_FILE] = JSON.stringify(train({ approval: { at: "t" } }));
+    assert.deepEqual(at().approvedTrainCards, [42, 7]);
+    delete files[FACTORY_FILE];
+    files[LOCAL_FILE] = JSON.stringify(train({ approval: { at: "t" } }));
+    assert.deepEqual(at().approvedTrainCards, [42, 7]);
+    assert.equal(at().authoritative, false, "only this checkout's fallback copy");
+    const override = readTrainState({
+      repoRoot: "/repo",
+      env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/o.json" },
+      readFile: () => JSON.stringify(train({ approval: { at: "t" } })),
+    });
+    assert.equal(override.authoritative, true);
+  });
+
+  it("never lets a stale copy in this checkout outvote the factory's file", () => {
+    // A release-train.mjs command run outside the factory checkout leaves a
+    // copy there that nothing keeps current; the factory's own file wins,
+    // whichever way they disagree.
+    for (const [local, factory] of [
+      [OFF, ON],
+      [ON, OFF],
+    ]) {
+      const files = {
+        [LOCAL_FILE]: JSON.stringify(local),
+        [FACTORY_FILE]: JSON.stringify(factory),
+      };
+      const reads = [];
+      const s = readTrainState({
+        repoRoot: "/repo",
+        readFile: (p) => {
+          reads.push(p);
+          return files[p];
+        },
+      });
+      assert.equal(s.known, true);
+      assert.equal(s.enabled, factory.enabled);
+      assert.equal(s.path, FACTORY_FILE);
+      assert.deepEqual(reads, [FACTORY_FILE], "the stale copy isn't even read");
+    }
+  });
+
+  it("hands a merged card to the train in On Beta", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL, "status:approved"],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    const r = await w.driver.release(42, { to: "On Beta", note: "merged in #7" });
+    assert.equal(r.column, "On Beta");
+    assert.equal(w.card.status, "On Beta");
+    assert.ok(w.issue.labels.includes("status:on-beta"));
+    assert.ok(!w.issue.labels.includes("status:approved"));
+    assert.ok(!w.issue.labels.includes(DRIVER_LABEL));
+    const handback = w.comments.at(-1).body;
+    assert.match(handback, /drafto-factory-session:handback/);
+    assert.match(handback, /it waits for the release train/);
+    // The factory's file first (absent here), then this checkout's.
+    assert.deepEqual(w.trainReads, [
+      `${FACTORY_CHECKOUT_ROOT}/logs/release-train.json`,
+      "/repo/logs/release-train.json",
+    ]);
+    assert.ok(!w.calls.some((c) => c.startsWith("gh pr edit")), "a merged PR is left alone");
+  });
+
+  it("refuses On Beta for an unmerged PR or a train that is off or unreadable", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      comments: [planComment, approvedEntry],
+    };
+    const open = world({ ...base, pr: openPr(), trainState: ON });
+    await assert.rejects(open.driver.release(42, { to: "On Beta", note: "x" }), /merged/);
+    const off = world({ ...base, pr: merged(), trainState: OFF });
+    await assert.rejects(off.driver.release(42, { to: "On Beta", note: "x" }), /train is off/);
+    assert.equal(off.card.status, "Approved", "nothing moved");
+    assert.ok(off.issue.labels.includes(DRIVER_LABEL));
+    const unknown = world({ ...base, pr: merged() });
+    await assert.rejects(
+      unknown.driver.release(42, { to: "On Beta", note: "x" }),
+      /can't be read .*pass --force/,
+    );
+    // The operator says the factory runs with FACTORY_TRAIN=1: --force.
+    const r = await unknown.driver.release(42, { to: "On Beta", note: "x", force: true });
+    assert.equal(r.column, "On Beta");
+  });
+
+  it("refuses On Beta for a PR merged into a branch other than main, unless --force", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: openPr({ state: "MERGED", baseRefName: "release/x" }),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    };
+    const viaRelease = world(base);
+    await assert.rejects(
+      viaRelease.driver.release(42, { to: "On Beta", note: "x" }),
+      /merged into release\/x, not main/,
+    );
+    assert.equal(viaRelease.card.status, "Approved", "nothing moved");
+    const viaMove = world(base);
+    await assert.rejects(
+      viaMove.driver.move(42, "On Beta", { note: "x" }),
+      /can't move to On Beta: PR #7 was merged into release\/x, not main/,
+    );
+    noWrite(viaMove, "Approved");
+    const forcedRelease = world(base);
+    const r = await forcedRelease.driver.release(42, { to: "On Beta", note: "x", force: true });
+    assert.equal(r.column, "On Beta");
+    const forcedMove = world(base);
+    const m = await forcedMove.driver.move(42, "On Beta", { note: "x", force: true });
+    assert.equal(m.to, "On Beta");
+  });
+
+  it("refuses Releasing outright, --force or not", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    await assert.rejects(
+      w.driver.release(42, { to: "Releasing", note: "x", force: true }),
+      /release train's own column/,
+    );
+    assert.equal(w.card.status, "Approved");
+  });
+
+  it("sends a merged card to Released only with the train off (or --force)", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+    };
+    const on = world({ ...base, trainState: ON });
+    await assert.rejects(on.driver.release(42, { to: "Released", note: "x" }), /On Beta/);
+    assert.equal(
+      (await on.driver.release(42, { to: "Released", note: "x", force: true })).column,
+      "Released",
+    );
+    for (const trainState of [OFF, null]) {
+      const w = world({ ...base, trainState });
+      assert.equal((await w.driver.release(42, { to: "Released", note: "x" })).column, "Released");
+    }
+  });
+
+  it("keeps a merged card on the train when only a stale copy here says it's off", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: OFF,
+      factoryTrainState: ON,
+    };
+    const train = await main(["train", "--json"], world(base).driver);
+    assert.deepEqual((({ enabled, path }) => ({ enabled, path }))(JSON.parse(train.text)), {
+      enabled: true,
+      path: `${FACTORY_CHECKOUT_ROOT}/logs/release-train.json`,
+    });
+    // Only this checkout's copy: the train command says it may be stale,
+    // whichever way it reads; the factory's own file needs no such caveat.
+    for (const trainState of [ON, OFF]) {
+      const copy = await main(["train"], world({ trainState }).driver);
+      assert.match(copy.text, /this checkout's copy.*confirm with the operator/);
+    }
+    const factory = await main(["train"], world({ factoryTrainState: ON }).driver);
+    assert.doesNotMatch(factory.text, /this checkout's copy/);
+    const released = world(base);
+    await assert.rejects(released.driver.release(42, { to: "Released", note: "x" }), /On Beta/);
+    assert.equal(released.card.status, "Approved", "nothing moved");
+    assert.ok(released.issue.labels.includes(DRIVER_LABEL));
+    const onBeta = world(base);
+    assert.equal((await onBeta.driver.release(42, { to: "On Beta", note: "x" })).column, "On Beta");
+    // And the other way round: the factory says off, a stale copy here says on.
+    const off = world({ ...base, trainState: ON, factoryTrainState: OFF });
+    assert.equal((await off.driver.release(42, { to: "Released", note: "x" })).column, "Released");
+  });
+
+  it("refuses Released and On Beta while the factory's train state can't be parsed, unless --force", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      factoryTrainState: "{corrupt",
+      trainState: OFF,
+    };
+    const released = world(base);
+    await assert.rejects(
+      released.driver.release(42, { to: "Released", note: "x" }),
+      /can't be parsed/,
+    );
+    assert.equal(released.card.status, "Approved", "nothing moved");
+    assert.equal(
+      (await released.driver.release(42, { to: "Released", note: "x", force: true })).column,
+      "Released",
+    );
+    const moved = world(base);
+    await assert.rejects(moved.driver.move(42, "Released", { note: "x" }), /can't be parsed/);
+    noWrite(moved, "Approved");
+    const onBeta = world(base);
+    await assert.rejects(onBeta.driver.release(42, { to: "On Beta", note: "x" }), (err) => {
+      assert.match(err.message, /can't be parsed/);
+      assert.doesNotMatch(err.message, /hand back to Released/);
+      return true;
+    });
+    const json = JSON.parse((await main(["train", "--json"], world(base).driver)).text);
+    assert.equal(json.known, false);
+    assert.equal(json.unreadable, `${FACTORY_CHECKOUT_ROOT}/logs/release-train.json`);
+    const text = await main(["train"], world(base).driver);
+    assert.match(text.text, /exists but can't be parsed; check it on the Mac mini/);
+  });
+
+  it("reads the train's state only for On Beta and Released handbacks", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL, "status:in-review"],
+      status: "In Review",
+      pr: openPr(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    await w.driver.release(42, { to: "Approved", note: "x" });
+    assert.deepEqual(w.trainReads, []);
+  });
+
+  it("never moves a card into Releasing", async () => {
+    const w = world({ labels: [DRIVER_LABEL], status: "Approved", pr: merged(), trainState: ON });
+    await assert.rejects(
+      w.driver.move(42, "Releasing", { note: "x" }),
+      /release train's own column/,
+    );
+    assert.equal(w.card.status, "Approved");
+    assert.ok(!w.calls.some((c) => c.startsWith("project set-status")));
+    const ok = await w.driver.move(42, "On Beta", { note: "merged" });
+    assert.equal(ok.to, "On Beta");
+  });
+
+  // `move` then `release` (which checks only the column the card is already
+  // in) must not reach a column `release --to` would refuse.
+  const noWrite = (w, from) => {
+    assert.equal(w.card.status, from, "the board never moves");
+    assert.ok(
+      !w.calls.some((c) => /project set-status|issue (edit|comment)/.test(c)),
+      "no board, label or log write",
+    );
+  };
+
+  it("refuses to move a card with an unmerged PR into On Beta, where the train would collect it", async () => {
+    for (const pr of [openPr(), null]) {
+      const w = world({
+        labels: [DRIVER_LABEL, "status:in-test"],
+        status: "In Test",
+        pr,
+        trainState: ON,
+      });
+      await assert.rejects(
+        w.driver.move(42, "On Beta", { note: "x" }),
+        /can't move to On Beta: On Beta needs the PR on factory\/issue-42 merged/,
+      );
+      noWrite(w, "In Test");
+    }
+  });
+
+  it("refuses to move a merged card into On Beta while the train is off or unreadable", async () => {
+    for (const [trainState, why] of [
+      [OFF, /train is off/],
+      [null, /can't be read .*pass --force/],
+    ]) {
+      const w = world({ labels: [DRIVER_LABEL], status: "Approved", pr: merged(), trainState });
+      await assert.rejects(w.driver.move(42, "On Beta", { note: "x" }), why);
+      noWrite(w, "Approved");
+    }
+  });
+
+  it("moves a merged card into On Beta with the train on, and release then hands it over", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL, "status:approved"],
+      status: "Approved",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    const r = await w.driver.move(42, "On Beta", { note: "merged in #7" });
+    assert.deepEqual([r.from, r.to], ["Approved", "On Beta"]);
+    assert.ok(w.issue.labels.includes("status:on-beta"));
+    assert.equal((await w.driver.release(42, { note: "on the train" })).column, "On Beta");
+    assert.ok(!w.issue.labels.includes(DRIVER_LABEL));
+  });
+
+  it("refuses to move a card past the train into Released, so release can't finish the bypass", async () => {
+    for (const from of ["In Test", "Approved", "On Beta"]) {
+      const w = world({
+        labels: [DRIVER_LABEL],
+        status: from,
+        pr: merged(),
+        comments: [planComment, approvedEntry],
+        trainState: ON,
+      });
+      await assert.rejects(
+        w.driver.move(42, "Released", { note: "x" }),
+        /can't move to Released: the release train is on/,
+        from,
+      );
+      noWrite(w, from);
+      // Without the move, release from the card's real column refuses too.
+      await assert.rejects(w.driver.release(42, { note: "x", to: "Released" }), /On Beta/);
+    }
+  });
+
+  it("still moves into Released with the train off or unknown, or from Released or Done", async () => {
+    for (const [trainState, from] of [
+      [OFF, "Approved"],
+      [null, "Approved"],
+      [ON, "Done"],
+      [ON, "Released"],
+    ]) {
+      const w = world({ labels: [DRIVER_LABEL], status: from, pr: merged(), trainState });
+      assert.equal((await w.driver.move(42, "Released", { note: "x" })).to, "Released", from);
+    }
+  });
+
+  it("lets --force through the train checks on a move, as on a release", async () => {
+    const onBeta = world({ labels: [DRIVER_LABEL], status: "Approved", pr: merged() });
+    assert.equal(
+      (await onBeta.driver.move(42, "On Beta", { note: "x", force: true })).to,
+      "On Beta",
+      "train state unreadable; the operator says FACTORY_TRAIN=1",
+    );
+    const released = world({
+      labels: [DRIVER_LABEL],
+      status: "In Test",
+      pr: merged(),
+      trainState: ON,
+    });
+    assert.equal(
+      (await released.driver.move(42, "Released", { note: "x", force: true })).to,
+      "Released",
+    );
+  });
+
+  it("reads the PR and the train only for a move into On Beta or Released", async () => {
+    const w = world({ labels: [DRIVER_LABEL], status: "In Review", pr: openPr(), trainState: ON });
+    for (const col of ["In Progress", "Blocked", "Done", "Approved"]) {
+      await w.driver.move(42, col, { note: "x" });
+    }
+    assert.deepEqual(w.trainReads, []);
+    assert.ok(!w.calls.some((c) => c.startsWith("gh pr ")), "no PR lookup");
+  });
+
+  it("never claims a Release issue", async () => {
+    for (const force of [false, true]) {
+      const w = world({ labels: [RELEASE_TRAIN_LABEL, "status:on-beta"], status: "On Beta" });
+      await assert.rejects(w.driver.claim(42, { force }), /is a Release issue/);
+      assert.ok(!w.issue.labels.includes(DRIVER_LABEL));
+      assert.equal(w.comments.length, 0);
+    }
+  });
+
+  it("never writes to a Release issue, --force or not: a forced move to Approved would release it", async () => {
+    const attempts = {
+      "move --force": (d) => d.move(42, "Approved", { note: "ship it", force: true }),
+      move: (d) => d.move(42, "Approved", { note: "ship it" }),
+      "log --force": (d) => d.log(42, { step: "tests", body: "x", force: true }),
+      "log handback": (d) => d.log(42, { step: "handback", body: "x" }),
+      "release --force": (d) => d.release(42, { to: "Approved", note: "x", force: true }),
+      "plan --force": (d) => d.plan(42, { body: PLAN, force: true }),
+      merge: (d) => d.merge(42, {}),
+    };
+    for (const [name, attempt] of Object.entries(attempts)) {
+      // A driver label on it (added by hand) changes nothing.
+      const w = world({
+        labels: [RELEASE_TRAIN_LABEL, DRIVER_LABEL, "status:on-beta"],
+        status: "On Beta",
+        pr: openPr(),
+      });
+      await assert.rejects(attempt(w.driver), /#42 is a Release issue/, name);
+      assert.equal(w.card.status, "On Beta", `${name}: the board never moves`);
+      assert.ok(
+        !w.calls.some((c) => /issue (edit|comment)|pr edit|--method PUT/.test(c)),
+        `${name}: no write`,
+      );
+      assert.equal(w.comments.length, 0, name);
+    }
+  });
+
+  it("reports the train in status and the train command", async () => {
+    const w = world({ labels: [DRIVER_LABEL], trainState: ON });
+    const st = await w.driver.status(42);
+    assert.deepEqual(st.releaseTrain, {
+      known: true,
+      enabled: true,
+      path: "/repo/logs/release-train.json",
+      releaseIssue: 950,
+    });
+    const on = await main(["train"], w.driver);
+    assert.equal(on.code, 0);
+    assert.match(
+      on.text,
+      /release train on .*open Release issue #950.*--to "On Beta"; no post-merge betas/,
+    );
+    const json = await main(["train", "--json"], w.driver);
+    assert.equal(JSON.parse(json.text).enabled, true);
+    const off = await main(["train"], world({ trainState: OFF }).driver);
+    assert.match(off.text, /release train off .*the old flow/);
+    const unknown = await main(["train"], world().driver);
+    assert.match(unknown.text, /state not found .*ask the operator whether FACTORY_TRAIN=1/);
   });
 });
 

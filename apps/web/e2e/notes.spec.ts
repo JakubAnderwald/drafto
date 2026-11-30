@@ -11,9 +11,13 @@ import { test, expect } from "./helpers/test";
  * re-select it after a reload (the active row carries data-testid).
  */
 async function getActiveNotebookName(page: Page): Promise<string> {
-  const active = page.locator('[data-testid="notebook-item-active"]');
-  await active.waitFor({ timeout: 10000 });
-  return (await active.innerText()).trim();
+  // The name only: the row also shows its note count (PrimeTestLab 11035 S-03), which
+  // changes as the test adds notes.
+  const activeName = page.locator(
+    '[data-testid="notebook-item-active"] [data-testid="notebook-name"]',
+  );
+  await activeName.waitFor({ timeout: 10000 });
+  return (await activeName.innerText()).trim();
 }
 
 async function selectNotebookByName(page: Page, name: string): Promise<void> {
@@ -171,13 +175,54 @@ test.describe("Note editing flow", () => {
     await expect(page.getByText("Hello from E2E test")).toBeVisible({ timeout: 5000 });
   });
 
+  // Reloading fires both `pagehide` and `visibilitychange` (hidden), and either listener
+  // flushes, so this checks the flush as the page unloads. The unit tests check each event.
+  test("a title typed just before a reload is saved by the flush as the page unloads", async ({
+    page,
+  }) => {
+    // Fake timers, running in real time from `clockStart` until the test holds them below.
+    const clockStart = Date.now();
+    await page.clock.install({ time: clockStart });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Notebooks" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible({ timeout: 10000 });
+    const activeNotebook = await getActiveNotebookName(page);
+
+    await page.getByRole("button", { name: "New note", exact: true }).click();
+    const titleInput = page.getByRole("textbox", { name: "Note title" });
+    await expect(titleInput).toBeVisible({ timeout: 5000 });
+    await expect(titleInput).toHaveValue("");
+
+    // Hold the page's timers, so the 500 ms autosave debounce can't fire however long the
+    // reload takes to start: only the flush as the page unloads can save this title. The
+    // target is fixed from the install time, 30 s on (Playwright's default test timeout), so
+    // a slow setup can't carry the page's clock past it first.
+    await page.clock.pauseAt(clockStart + 30_000);
+    const noteTitle = `E2E Reload Flush ${Date.now()}`;
+    await titleInput.fill(noteTitle);
+    await page.reload();
+    // The reloaded page replays the pause; let its timers run again.
+    await page.clock.resume();
+
+    // The keepalive PATCH may land just after the reloaded page fetches its list, so
+    // reload until the row shows up.
+    let attempt = 0;
+    await expect(async () => {
+      if (attempt++ > 0) await page.reload();
+      await expect(page.getByRole("heading", { name: "Notebooks" })).toBeVisible({
+        timeout: 10000,
+      });
+      await selectNotebookByName(page, activeNotebook);
+      await expect(page.getByText(noteTitle)).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout: 20000, intervals: [500, 1000, 2000] });
+  });
+
   test("move a note between notebooks", async ({ page }, testInfo) => {
     // The note starts in a notebook made for this test. One picked from the sidebar
     // can be gone after the reload below: the e2e account can hold more notebooks than
-    // a query returns (Supabase caps it at 1000 rows, most recently updated first), and
-    // creating a notebook re-sorts the sidebar by name, so its first entry can be the
-    // oldest one listed, which the new notebook has already pushed out of the query.
-    // Another worker can also delete a notebook it created.
+    // a query returns (Supabase caps it at 1000 rows, most recently updated first), so a
+    // notebook listed when the page loaded can be pushed out of the query by the ones
+    // created since. Another worker can also delete a notebook it created.
     //
     // The source isn't deleted when the test ends: until Target exists it can be the
     // newest notebook, which other workers' tests open by default. Deleting it could pull
@@ -334,6 +379,36 @@ test.describe("Note editing flow", () => {
     await expect(noteList.getByText(noteTitle)).toBeVisible({ timeout: 5000 });
     // Permanently deleted note should NOT be visible
     await expect(noteList.getByText(noteTitle2)).not.toBeVisible({ timeout: 5000 });
+  });
+
+  test("a note create the server refuses shows an error above the note list", async ({ page }) => {
+    await page.goto("/");
+
+    await expect(page.getByRole("heading", { name: "Notebooks" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible({ timeout: 10000 });
+
+    // The server refuses the create. Everything else (the list reads) goes through.
+    await page.route("**/api/notebooks/*/notes", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.fallback();
+        return;
+      }
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Internal error" }),
+      });
+    });
+
+    await page.getByRole("button", { name: "New note", exact: true }).click();
+
+    const alert = page.getByTestId("notes-pane").getByRole("alert");
+    await expect(alert).toBeVisible({ timeout: 5000 });
+    await expect(alert).toContainText("Couldn't create the note. Try again.");
+
+    // Dismiss clears it.
+    await alert.getByRole("button", { name: "Dismiss" }).click();
+    await expect(alert).toHaveCount(0);
   });
 
   test("create multiple notes and switch between them", async ({ page }) => {

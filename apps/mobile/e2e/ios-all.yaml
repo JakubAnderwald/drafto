@@ -8,6 +8,10 @@ appId: eu.drafto.mobile
 # Self-contained: clean start, never signs in, types only dummy values.
 - runFlow: 09-password-visibility.yaml
 
+# ===== FLOW 12: Sign-up email validation (PrimeTestLab 11035, M-02) =====
+# Self-contained: clean start, never signs in, nothing reaches Supabase.
+- runFlow: 12-signup-email.yaml
+
 # ===== FLOW 01: Login =====
 - clearKeychain
 - stopApp
@@ -59,7 +63,7 @@ appId: eu.drafto.mobile
 - inputText: ${E2E_TEST_EMAIL}
 - tapOn: "Sign in to your Drafto account"
 - tapOn: "Your password"
-- inputText: ${E2E_TEST_PASSWORD}
+- inputText: "${typeof E2E_TEST_PASSWORD !== 'undefined' ? E2E_TEST_PASSWORD : MAESTRO_E2E_TEST_PASSWORD}"
 - tapOn: "Sign in to your Drafto account"
 - tapOn:
     id: "login-button"
@@ -190,13 +194,67 @@ appId: eu.drafto.mobile
     visible: ".*Note ${RUN_ID}.*"
     timeout: 10000
 
+# --- Formatting toolbar with the keyboard closed (PrimeTestLab 11035 S-02;
+# mirrors flow 03) ---
+- extendedWaitUntil:
+    visible: "Bold"
+    timeout: 10000
+- assertVisible: "Italic"
+- takeScreenshot: editor-toolbar-keyboard-closed
+
+# --- Test: a toolbar button on a new, empty note (PrimeTestLab 11035 E2E) ---
+# The keyboard is still closed. Bold must turn enabled once the editor has
+# loaded (an empty note used to keep every button disabled), then focus the
+# body and bring up the keyboard, so the text lands in the body: "Saved" shows
+# and the title keeps its text (Android once left the WebView unfocused, and
+# the text went to the title field).
+- extendedWaitUntil:
+    visible:
+      text: "Bold"
+      enabled: true
+    timeout: 15000
+- tapOn: "Bold"
+- inputText: "Bold ${RUN_ID}"
+- extendedWaitUntil:
+    visible: "Saved"
+    timeout: 10000
+- assertVisible: "Note ${RUN_ID}"
+
 # --- Editor with the keyboard up (check the screenshot: body gutter, toolbar
 # directly on the keyboard, no blank band) ---
-- tapOn:
-    point: "50%,45%"
+# Focus the body by tapping its first paragraph: the Bold text typed above. A
+# tap at a point (50%,45%) landed below the editable area on iOS, so the body
+# text was never typed or saved (#874). The WebView exposes the paragraph's
+# text to accessibility, as flow 08 relies on. Waiting for it first also proves
+# the Bold step typed into the body, not only that something saved.
+- extendedWaitUntil:
+    visible: ".*Bold ${RUN_ID}.*"
+    timeout: 10000
+- tapOn: ".*Bold ${RUN_ID}.*"
 - inputText: "Body ${RUN_ID}"
+# The typing must land in the body: its text shows, and the title keeps exactly
+# its own text (a full match, so a keystroke into the title field fails it).
+# The tap can put the caret inside the Bold text, splitting it, so the Bold
+# text isn't asserted from here on.
+- extendedWaitUntil:
+    visible: ".*Body ${RUN_ID}.*"
+    timeout: 10000
+- assertVisible: "Note ${RUN_ID}"
 - waitForAnimationToEnd
 - takeScreenshot: editor-keyboard-up
+# "Saved" still shows from the Bold save while the body's save waits out the
+# 500 ms autosave debounce, so a "Saved" wait alone could pass before that save
+# even starts. Wait 2 s first: the body's save has then started, so the "Saved"
+# wait covers it and leaving the note doesn't race a pending save. The reopen
+# check below is what proves the body was written.
+- extendedWaitUntil:
+    visible: "never-present-just-wait"
+    timeout: 2000
+    optional: true
+- extendedWaitUntil:
+    visible: "Saved"
+    timeout: 10000
+- assertNotVisible: "Save failed"
 
 # --- Go back (iOS: tap header back button, still labelled "Notes") and rename via long press ---
 - tapOn: "Notes"
@@ -211,6 +269,20 @@ appId: eu.drafto.mobile
 - extendedWaitUntil:
     visible: ".*NoteF ${RUN_ID}.*"
     timeout: 10000
+
+# --- Reopen the note: the body text was saved (#874) ---
+# The notes list shows only titles, so the body text can only come from the
+# editor, which loads the note from the local database.
+- tapOn: ".*NoteF ${RUN_ID}.*"
+- extendedWaitUntil:
+    visible: ".*Body ${RUN_ID}.*"
+    timeout: 15000
+- tapOn: "Notes"
+- extendedWaitUntil:
+    visible: ".*NoteF ${RUN_ID}.*"
+    timeout: 10000
+# iOS keeps the editor in the hierarchy until the pop finishes.
+- waitForAnimationToEnd
 
 # ===== FLOW 04: Navigate back to Notebooks =====
 
@@ -268,6 +340,25 @@ appId: eu.drafto.mobile
     timeout: 10000
 - assertVisible:
     id: "delete-account-row"
+
+# --- The About section (PrimeTestLab 11035 S-01) ---
+# Mirrors 07-delete-account.yaml: the version row and the Privacy policy /
+# Support links. The links aren't tapped: they leave the app for the browser.
+- scrollUntilVisible:
+    element:
+      id: "about-support"
+    direction: DOWN
+    timeout: 10000
+# The section title is uppercased on screen, so match it case-insensitively.
+- assertVisible: "(?i)about"
+- assertVisible:
+    id: "about-version"
+- assertVisible: "(Version )?\\d+\\.\\d+\\.\\d+( \\(\\d+\\))?"
+- assertVisible:
+    id: "about-privacy"
+- assertVisible: "Privacy policy"
+- assertVisible:
+    id: "about-support"
 - tapOn: "Notebooks, tab.*"
 - extendedWaitUntil:
     visible: ".*NB ${RUN_ID}.*"

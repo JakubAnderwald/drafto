@@ -8,7 +8,8 @@
 #                Works in every phase. Phase A's only meaningful mode. Also
 #                replans Plan Review cards on new operator comments, and keeps
 #                the factory-oversize label in step with each plan's size
-#                estimate (ADR-0083).
+#                estimate (ADR-0083). An operator's `/split` comment files the
+#                plan's Proposed split as sub-cards instead (ADR-0104).
 #
 #   --implement  Pick up Status=In Progress items. Phase A: post a stub
 #                "phase=A; implementation skipped" comment per card and
@@ -38,6 +39,8 @@
 #                (Vercel auto-deploys main → prod for web), and release the
 #                slot + worktree. Phase A: no-op. Beta-channel dispatch
 #                (iOS/Android/macOS) is a Phase D concern, not built here.
+#                FACTORY_TRAIN=1: Approved → On Beta instead, no betas; the
+#                release train (scripts/release-train.sh) ships the card.
 #
 #   --browser    The web runs in Chrome (ADR-0051), last in the loop: at most
 #                one of the candidates --watch listed per tick, the Testing
@@ -61,21 +64,23 @@
 #     `state-cli.mjs factory:pause`) — exit 0 silently.
 #   - `factory-pause` label on a board item — bash filters it out before
 #     handing the queue to mode-specific work. `driver:interactive` (an
-#     interactive session owns the card, ADR-0091) is filtered the same way;
-#     see card_opted_out.
+#     interactive session owns the card, ADR-0091) and `release-train` (a
+#     Release issue, which scripts/release-train.sh drives) are filtered the
+#     same way; see card_opted_out.
 #
 # Failure trap (exit code != 0): file a `factory-failure`-labelled GitHub
 # issue (mirrors the `nightly-failure` pattern in support-agent.sh /
 # nightly-support.sh).
 #
 # Claude effort: --implement runs at ultracode (FACTORY_EFFORT — xhigh reasoning
-# + dynamic multi-agent workflows); --watch fix passes run at xhigh
+# + dynamic multi-agent workflows), and a revision run at xhigh
+# (FACTORY_REVISION_EFFORT, ADR-0101); --watch fix passes run at xhigh
 # (FACTORY_WATCH_EFFORT, ADR-0076); the read-only stages (--plan/replan, the
 # code review, the scenario writer, the browser runner, the verification shell
-# lane) run at xhigh (FACTORY_PLAN_EFFORT). See the effort block below. The
-# browser runner and the scenario writer can also run on another model
-# (FACTORY_BROWSER_MODEL / FACTORY_INTEST_MODEL, ADR-0080); see the model
-# block after it.
+# lane) run at xhigh (FACTORY_PLAN_EFFORT). See the effort block below. Every
+# call passes --model: FACTORY_MODEL (opus[1m]), or for the browser runner and
+# the scenario writer FACTORY_BROWSER_MODEL / FACTORY_INTEST_MODEL when set
+# (ADR-0080, ADR-0101); see the model block after it.
 
 set -euo pipefail
 
@@ -222,7 +227,8 @@ fi
 
 # Automatic re-runs per PR head SHA for required checks GitHub cancelled before
 # they could judge the code (no runner acquired). Spent → one comment and a hold.
-# See rerun_infra_failures.
+# See rerun_infra_failures. Red checks a no-op fix pass left as they were spend
+# the same budget, and park the card in Blocked once it is spent (ADR-0102).
 FACTORY_CI_RERUN_MAX="${FACTORY_CI_RERUN_MAX:-2}"
 # No leading zeros: bash arithmetic reads "08" as invalid octal, and a failed
 # -ge comparison would mean an unlimited budget.
@@ -306,27 +312,48 @@ case "$FACTORY_PLAN_EFFORT" in
   *) echo "WARNING: invalid FACTORY_PLAN_EFFORT='$FACTORY_PLAN_EFFORT'; defaulting to xhigh" >&2
      FACTORY_PLAN_EFFORT="xhigh" ;;
 esac
+# A revision run (a card that already has a factory PR, open or closed, plus
+# new owner feedback) is a small change to code that already exists, so it runs
+# at plain xhigh, not ultracode (ADR-0101): at ultracode it fanned out workflows
+# for a one-line change. implement_effort picks between the two for each
+# --implement run, and the run-time facts' `effort` tells the agent which one.
+# Setting this to ultracode alone restores Workflows on revisions.
+FACTORY_REVISION_EFFORT="${FACTORY_REVISION_EFFORT:-xhigh}"  # --implement revision runs
+case "$FACTORY_REVISION_EFFORT" in
+  ultracode|max|xhigh|high|medium|low) : ;;
+  *) echo "WARNING: invalid FACTORY_REVISION_EFFORT='$FACTORY_REVISION_EFFORT'; defaulting to xhigh" >&2
+     FACTORY_REVISION_EFFORT="xhigh" ;;
+esac
 
-# ── Claude model knobs (ADR-0080) ───────────────────────────────────────────
-# Two read-only stages can run on another model than the CLI's default:
-# FACTORY_BROWSER_MODEL for the browser runner (all of its kinds: intest,
-# verify and plan) and FACTORY_INTEST_MODEL for the scenario writer (In Test
-# and Testing). Empty, the default, passes no --model at all, so the call runs
-# exactly as it did before these knobs. A value must be a model alias (opus,
-# sonnet, haiku, fable) or a full claude-… name, optionally with the [1m]
-# suffix; anything else warns and falls back to empty. The pattern also keeps
-# the value one safe argv token (no spaces, no leading dash). Each call site
-# builds its own optional array and expands it as ${arr[@]+"${arr[@]}"}, the
-# form bash 3.2 accepts for an empty array under `set -u`.
+# ── Claude model knobs (ADR-0080, ADR-0101) ─────────────────────────────────
+# Every factory Claude call passes --model, so the factory never runs on
+# whatever model ~/.claude/settings.json or the CLI happens to default to
+# (ADR-0101). FACTORY_MODEL is that model, opus[1m] by default. Two read-only
+# stages can run on another one: FACTORY_BROWSER_MODEL for the browser runner
+# (all of its kinds: intest, verify and plan) and FACTORY_INTEST_MODEL for the
+# scenario writer (In Test and Testing). Empty, their default, means
+# FACTORY_MODEL. A value must be a model alias (opus, sonnet, haiku, fable) or
+# a full claude-… name, optionally with the [1m] suffix; an invalid
+# FACTORY_MODEL warns and falls back to opus[1m], an invalid stage knob warns
+# and falls back to empty (FACTORY_MODEL). The pattern also keeps the value one
+# safe argv token (no spaces, no leading dash). Always quote an expansion:
+# unquoted, opus[1m] is a glob. Functions read "${FACTORY_MODEL:-opus[1m]}",
+# so a test that loads one without this block still runs under `set -u`.
+# scripts/lib/claude-model.mjs holds the same pattern for the node lanes.
 MODEL_KNOB_RE='^(claude-[a-z0-9-]+|opus|sonnet|haiku|fable)(\[1m\])?$'
+FACTORY_MODEL="${FACTORY_MODEL:-opus[1m]}"          # every call, unless a stage knob below says otherwise
+if [[ ! "$FACTORY_MODEL" =~ $MODEL_KNOB_RE ]]; then
+  echo "WARNING: invalid FACTORY_MODEL='$FACTORY_MODEL'; defaulting to opus[1m]" >&2
+  FACTORY_MODEL="opus[1m]"
+fi
 FACTORY_BROWSER_MODEL="${FACTORY_BROWSER_MODEL:-}"  # browser runner, every kind
 if [[ -n "$FACTORY_BROWSER_MODEL" && ! "$FACTORY_BROWSER_MODEL" =~ $MODEL_KNOB_RE ]]; then
-  echo "WARNING: invalid FACTORY_BROWSER_MODEL='$FACTORY_BROWSER_MODEL'; using the CLI's default model" >&2
+  echo "WARNING: invalid FACTORY_BROWSER_MODEL='$FACTORY_BROWSER_MODEL'; using FACTORY_MODEL" >&2
   FACTORY_BROWSER_MODEL=""
 fi
 FACTORY_INTEST_MODEL="${FACTORY_INTEST_MODEL:-}"    # scenario writer (In Test, Testing)
 if [[ -n "$FACTORY_INTEST_MODEL" && ! "$FACTORY_INTEST_MODEL" =~ $MODEL_KNOB_RE ]]; then
-  echo "WARNING: invalid FACTORY_INTEST_MODEL='$FACTORY_INTEST_MODEL'; using the CLI's default model" >&2
+  echo "WARNING: invalid FACTORY_INTEST_MODEL='$FACTORY_INTEST_MODEL'; using FACTORY_MODEL" >&2
   FACTORY_INTEST_MODEL=""
 fi
 
@@ -473,6 +500,15 @@ if ! [[ "$FACTORY_INTEST_BETA_REUSE_MAX_DAYS" =~ ^[1-9][0-9]*$ ]]; then
   echo "WARNING: invalid FACTORY_INTEST_BETA_REUSE_MAX_DAYS='$FACTORY_INTEST_BETA_REUSE_MAX_DAYS'; defaulting to 60" >&2
   FACTORY_INTEST_BETA_REUSE_MAX_DAYS=60
 fi
+
+# ── Production release train ───────────────────────────────────────────────
+# Off by default. With FACTORY_TRAIN=1 a card --release merges goes to On Beta
+# instead of Released and gets no Phase D betas (with no On Beta column on the
+# board, --release merges nothing): scripts/release-train.sh, run by the loop after --release, collects
+# the merged cards on one Release issue, builds the candidates from main and
+# ships them once the operator drags that issue to Approved. Anything but "1"
+# is off, and off is exactly the behaviour before the train existed.
+FACTORY_TRAIN="${FACTORY_TRAIN:-0}"
 
 # ── Browser runner (Claude in Chrome, ADR-0051) ────────────────────────────
 # On by default; FACTORY_BROWSER=0 in the plist turns it off. ONE kind of claude
@@ -675,6 +711,33 @@ if ! [[ "$FACTORY_PLAN_OVERSIZE_LINES" =~ ^(0|[1-9][0-9]{0,6})$ ]]; then
   FACTORY_PLAN_OVERSIZE_LINES=1500
 fi
 OVERSIZE_LABEL="factory-oversize"
+# The oversize hold (ADR-0103): --implement sends a card that hasn't started,
+# whose approved plan estimates at least FACTORY_PLAN_OVERSIZE_LINES, back to
+# Plan Review unless the operator added oversize-approved (oversize_hold).
+# FACTORY_OVERSIZE_HOLD=0, or FACTORY_PLAN_OVERSIZE_LINES=0, turns it off. A bad
+# value warns and falls back to 1.
+FACTORY_OVERSIZE_HOLD="${FACTORY_OVERSIZE_HOLD:-1}"
+case "$FACTORY_OVERSIZE_HOLD" in
+  0|1) ;;
+  *) echo "WARNING: invalid FACTORY_OVERSIZE_HOLD='$FACTORY_OVERSIZE_HOLD'; defaulting to 1" >&2
+     FACTORY_OVERSIZE_HOLD=1 ;;
+esac
+OVERSIZE_APPROVED_LABEL="oversize-approved"
+
+# ── /split: the factory files a plan's Proposed split (ADR-0104) ───────────
+# The operator comments `/split`, alone, on a Plan Review card. The replan
+# sweep then files the plan's Proposed split as sub-cards instead of
+# replanning (split_card): a splitter run with no tools writes each part's
+# issue body, and bash checks every body against the spec gate before it files
+# any. 0 turns it off; a `/split` comment is then ordinary feedback for the
+# planner. A bad value warns and falls back to 1.
+FACTORY_SPLIT="${FACTORY_SPLIT:-1}"
+case "$FACTORY_SPLIT" in
+  0|1) : ;;
+  *) echo "WARNING: invalid FACTORY_SPLIT='$FACTORY_SPLIT'; defaulting to 1" >&2
+     FACTORY_SPLIT=1 ;;
+esac
+SPLIT_LABEL="factory-split"
 
 # ── Pre-In-Test verification, the "Testing" column (ADR-0053) ─────────────
 # Off by default. With FACTORY_VERIFY=1 a converged In Review card moves to
@@ -692,11 +755,13 @@ if [[ "$FACTORY_VERIFY" != "0" && "$FACTORY_VERIFY" != "1" ]]; then
   echo "WARNING: invalid FACTORY_VERIFY='$FACTORY_VERIFY'; defaulting to 0" >&2
   FACTORY_VERIFY=0
 fi
-# Which lanes run, as a comma list of shell|browser. Unknown words are dropped
-# with a warning; the list is re-joined with commas so verify_lane_enabled can
-# match ",word," exactly. Only an unset list gets the default (`-`, not `:-`):
-# set it empty to run no lanes at all (the scenario and betas still move to
-# Testing, and the card promotes on the next sweep).
+# Which lanes run, as a comma list of shell|browser|device. Unknown words are
+# dropped with a warning; the list is re-joined with commas so
+# verify_lane_enabled can match ",word," exactly. Only an unset list gets the
+# default (`-`, not `:-`): set it empty to run no lanes at all (the scenario
+# and betas still move to Testing, and the card promotes on the next sweep).
+# The device lane (ADR-0106) is not in the default: it runs only when it is
+# listed here AND FACTORY_VERIFY_DEVICE=1.
 FACTORY_VERIFY_LANES="${FACTORY_VERIFY_LANES-shell,browser}"
 _vl_out=""
 _vl_rest="$FACTORY_VERIFY_LANES,"
@@ -706,7 +771,7 @@ while [[ -n "$_vl_rest" ]]; do
   _vl_word="${_vl_word// /}"
   [[ -n "$_vl_word" ]] || continue
   case "$_vl_word" in
-    shell|browser) [[ ",$_vl_out," == *",$_vl_word,"* ]] || _vl_out="${_vl_out:+$_vl_out,}$_vl_word" ;;
+    shell|browser|device) [[ ",$_vl_out," == *",$_vl_word,"* ]] || _vl_out="${_vl_out:+$_vl_out,}$_vl_word" ;;
     *) echo "WARNING: unknown FACTORY_VERIFY_LANES entry '$_vl_word'; ignoring it" >&2 ;;
   esac
 done
@@ -770,6 +835,27 @@ for _vk in FACTORY_DEV_INSPECT FACTORY_VERIFY_LIVE_TESTS; do
   fi
 done
 unset _vk
+# The device lane (ADR-0106, scripts/lib/device-lane.mjs): a dev build of the
+# PR head on a headless Android emulator and an iOS simulator, as evidence.
+# Off unless FACTORY_VERIFY_DEVICE is exactly 1 AND `device` is in
+# FACTORY_VERIFY_LANES. It never holds a Testing card longer than
+# FACTORY_VERIFY_DEVICE_WAIT_MIN (the hold cap still wins): a run still going
+# then carries on into In Test and posts its results as one follow-up comment.
+# FACTORY_DEVICE_ACCOUNT_FILE is the lane's own dev account (mode 600, read by
+# device-lane.mjs); bash only hands its path to the report's secret scan. The
+# lane's other knobs (FACTORY_DEVICE_*) are read by device-lane.mjs itself.
+FACTORY_VERIFY_DEVICE="${FACTORY_VERIFY_DEVICE:-0}"
+if [[ "$FACTORY_VERIFY_DEVICE" != "0" && "$FACTORY_VERIFY_DEVICE" != "1" ]]; then
+  echo "WARNING: invalid FACTORY_VERIFY_DEVICE='$FACTORY_VERIFY_DEVICE'; defaulting to 0" >&2
+  FACTORY_VERIFY_DEVICE=0
+fi
+FACTORY_VERIFY_DEVICE_WAIT_MIN="${FACTORY_VERIFY_DEVICE_WAIT_MIN:-30}"
+if ! [[ "$FACTORY_VERIFY_DEVICE_WAIT_MIN" =~ ^[1-9][0-9]*$ ]]; then
+  echo "WARNING: invalid FACTORY_VERIFY_DEVICE_WAIT_MIN='$FACTORY_VERIFY_DEVICE_WAIT_MIN'; defaulting to 30" >&2
+  FACTORY_VERIFY_DEVICE_WAIT_MIN=30
+fi
+FACTORY_DEVICE_ACCOUNT_FILE="${FACTORY_DEVICE_ACCOUNT_FILE:-}"
+case "$FACTORY_DEVICE_ACCOUNT_FILE" in "~/"*) FACTORY_DEVICE_ACCOUNT_FILE="$HOME/${FACTORY_DEVICE_ACCOUNT_FILE#\~/}" ;; esac
 # Exported for the lane modules (verify-lane.mjs reads the switch as its kill
 # switch, like coderabbit-cli.mjs reads FACTORY_CR_CLI).
 export FACTORY_VERIFY FACTORY_VERIFY_LANES FACTORY_VERIFY_ONLY_LABEL FACTORY_VERIFY_HOLD_MAX_MIN \
@@ -1001,6 +1087,9 @@ fi
 echo "$$" > "$LOCK_FILE"
 
 STATE_FILE="$REPO_ROOT/logs/factory-state.json"
+# The release train's own state (scripts/lib/release-train-state.mjs). --release
+# only reads it, for the open Release issue's number in the On Beta comment.
+RELEASE_TRAIN_STATE_FILE="$REPO_ROOT/logs/release-train.json"
 # Browser-run candidates: written by --watch, read by --browser, which the loop
 # runs after --release so a browser session never delays a merge. One
 # "<kind>:<issue>:<pr>:<sha40>" line each: `verify` lines from the Testing
@@ -1173,16 +1262,23 @@ fi
 
 # card_opted_out <labels-csv> — is a card out of the factory's hands? Prints
 # the reason and returns 0 for `factory-pause` (the operator's per-card kill
-# switch) or `driver:interactive` (an interactive Claude Code session owns the
-# card, scripts/drive-issue.mjs, ADR-0091); prints nothing and returns 1
-# otherwise. Every mode that walks a column skips such a card, and a detached
-# implement run that ends meanwhile is held, not collected.
+# switch), `driver:interactive` (an interactive Claude Code session owns the
+# card, scripts/drive-issue.mjs, ADR-0091) or `release-train` (a Release issue:
+# scripts/release-train.sh drives it, and on it Approved means production, not
+# merge); prints nothing and returns 1 otherwise. Every mode that walks a
+# column skips such a card, and a detached implement run that ends meanwhile is
+# held, not collected. The release-train skip doesn't depend on FACTORY_TRAIN:
+# a Release issue left on the board after the train is switched off must still
+# never be planned, implemented or merged as a card.
 card_opted_out() {
   if [[ ",$1," == *",factory-pause,"* ]]; then
     echo "factory-pause label set"; return 0
   fi
   if [[ ",$1," == *",driver:interactive,"* ]]; then
     echo "driver:interactive label set — an interactive session owns it"; return 0
+  fi
+  if [[ ",$1," == *",release-train,"* ]]; then
+    echo "release-train label set — a Release issue, driven by scripts/release-train.sh"; return 0
   fi
   return 1
 }
@@ -1200,6 +1296,8 @@ status_label_for() {
     Testing)       echo "status:testing" ;;
     "In Test")     echo "status:in-test" ;;
     Approved)      echo "status:approved" ;;
+    "On Beta")     echo "status:on-beta" ;;
+    Releasing)     echo "status:releasing" ;;
     Released)      echo "status:released" ;;
     Done)          echo "status:done" ;;
     Blocked)       echo "status:blocked" ;;
@@ -1209,7 +1307,7 @@ status_label_for() {
 
 # All status:* labels — needed so transition_status can strip the previous
 # label without knowing which one it was.
-ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:released,status:done,status:blocked"
+ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:on-beta,status:releasing,status:released,status:done,status:blocked"
 
 # transition_status <item-id> <issue-number> <new-status>
 #
@@ -1879,6 +1977,535 @@ plan_size_label() {
   fi
 }
 
+# ── /split (ADR-0104) ───────────────────────────────────────────────────────
+# The operator comments `/split` on a Plan Review card; the replan sweep hands
+# the card to split_card instead of replanning it. The splitter (a Claude run
+# with no tools, scripts/factory-split-prompt.md) only prints text. Bash does
+# every write: it checks each body (factory-split.mjs parse, then
+# spec_missing_section), files the sub-cards, links them as sub-issues, moves
+# the first to Ready, and parks the parent in Backlog with the factory-split
+# label. One factory comment answers the /split, with an ack marker per
+# directive, so a directive never runs twice and never reads as replan
+# feedback. A run that can't be finished (gh down, a tick killed part-way)
+# resumes on the next tick from what it recorded (splitChildren, the cards
+# file), without a second Claude run.
+
+# split_directive_jq — a jq `def is_split_directive:` for "this comment asks
+# for a split": an OWNER comment whose whole body, trimmed, is `/split`.
+# Anything more (a quote, a code fence, a second line) is not a directive, so
+# it stays ordinary feedback.
+split_directive_jq() {
+  printf '%s' 'def is_split_directive: .authorAssociation == "OWNER" and (((.body // "") | gsub("^\\s+|\\s+$"; "")) == "/split");'
+}
+
+# split_acked_ids <comments-json> — the ids of the comments a factory (OWNER)
+# comment has answered as /split directives, from their
+# `<!-- drafto-factory-split-ack:<id> -->` markers: a JSON array of strings.
+split_acked_ids() {
+  echo "$1" | jq -c '[ .[] | select(.authorAssociation == "OWNER") | (.body // "")
+    | scan("<!-- drafto-factory-split-ack:([0-9]+) -->") | .[0] ] | unique'
+}
+
+# split_trigger_ids <comments-json> <plan-created-at> [<issue>] [<plan-acked-json>]
+# — the /split directives newer than the plan that nothing has answered yet: a
+# JSON array of id strings, "[]" when there are none. A directive is answered
+# by a factory comment's split ack, or by the plan itself (<plan-acked-json>,
+# the plan's replan acks): a `/split` the planner already took as feedback
+# (FACTORY_SPLIT=0 at the time, or a planner from before /split) never files
+# sub-cards later. They pass the same OWNER and support-forward gate as replan
+# feedback (owner_comments_since), so a forwarded email can't split a card.
+split_trigger_ids() {
+  local comments="$1" since="$2" issue="${3:-}" plan_acked="${4:-[]}" cands acked
+  cands=$(owner_comments_since "$comments" "$since" "$issue") || return 1
+  acked=$(split_acked_ids "$comments") || return 1
+  echo "$plan_acked" | jq -e 'type == "array"' >/dev/null 2>&1 || plan_acked='[]'
+  echo "$cands" | jq -c --argjson acked "$acked" --argjson planAcked "$plan_acked" "$(split_directive_jq)"'
+    ($acked + [ $planAcked[] | tostring ]) as $answered
+    | [ .[] | select(is_split_directive) | (.id | tostring)
+      | select(. as $i | ($answered | index($i)) | not) ]'
+}
+
+# split_drop_directives <comments-json> <ids-json> [all] — <ids-json> (the
+# replan sweep's unacked comment ids) without the /split directives in it:
+# every directive with "all" (FACTORY_SPLIT=1: split_card handles them), only
+# the ones a split already answered otherwise. Prints <ids-json> unchanged if
+# the filter fails.
+split_drop_directives() {
+  local comments="$1" ids="$2" mode="${3:-acked}" acked out
+  if acked=$(split_acked_ids "$comments") \
+      && out=$(echo "$comments" | jq -c --argjson ids "$ids" --argjson acked "$acked" --arg mode "$mode" \
+        "$(split_directive_jq)"'
+        [ .[] | select(is_split_directive) | (.id | tostring)
+          | select($mode == "all" or (. as $i | $acked | index($i))) ] as $drop
+        | $ids | map(select(. as $i | ($drop | index($i)) | not))') \
+      && [[ -n "$out" ]]; then
+    echo "$out"
+  else
+    echo "$ids"
+  fi
+}
+
+# split_dir_for <issue> — where split_card keeps the checked sub-cards between
+# ticks: under the factory's own logs/ (gitignored), like the reply dirs.
+split_dir_for() {
+  printf '%s/logs/factory/split/issue-%s' "$REPO_ROOT" "$1"
+}
+
+# split_children_record <issue> — the issue's splitChildren record
+# ("<plan comment id>:<total>:<n1>,<n2>…"), or "" when there is none.
+split_children_record() {
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$1" --state-file "$STATE_FILE" 2>>"$LOG_FILE" \
+    | jq -r '.splitChildren // ""' 2>/dev/null || echo ""
+}
+
+# split_plan_hash <plan-body> — the sha256 of the plan body, "" if shasum fails.
+# A replan edits the plan comment in place and keeps its id, so the saved
+# sub-cards carry this hash too (plan-<id>.sha256) to tell which plan they
+# were split from.
+split_plan_hash() {
+  printf '%s' "$1" | shasum -a 256 2>/dev/null | cut -c1-64 || true
+}
+
+# split_ack_lines <trigger-ids-json> — one ack marker line per directive.
+split_ack_lines() {
+  echo "${1:-[]}" | jq -r '.[] | select(test("^[0-9]+$")) | "<!-- drafto-factory-split-ack:\(.) -->"' 2>/dev/null || true
+}
+
+# split_abort <issue> <trigger-ids-json> <reason> [<retry-advice>] — nothing
+# gets filed: tell the operator why, and ack the directives so the splitter
+# doesn't run again every tick. A new `/split` comment tries again.
+# <retry-advice> replaces the default "fix the plan first" advice, for a
+# failure that says nothing about the plan (a failed run).
+split_abort() {
+  local issue_num="$1" triggers="${2:-[]}" reason="${3%.}" advice="${4:-}"
+  [[ -n "$advice" ]] || advice="To try again, comment what the plan should change (the planner revises it), then comment \`/split\` again."
+  log "Issue #$issue_num: /split not filed: $reason"
+  if printf '%s' "🏭 **Split not filed.** ${reason}.
+
+Nothing was created, and the card stays in **Plan Review**. ${advice} Or file the sub-cards by hand from the plan's **Proposed split**.
+
+$(split_ack_lines "$triggers")" | gh issue comment "$issue_num" --repo JakubAnderwald/drafto --body-file - >>"$LOG_FILE" 2>&1; then
+    return 0
+  fi
+  log "WARNING: posting the /split notice on #$issue_num failed; the next tick tries the split again"
+}
+
+# split_write_cards <issue> <issue-record-json> <plan-body> <trigger-ids-json> <cards-file>
+# Run the splitter and keep its sub-cards in <cards-file> once every one passes
+# factory-split.mjs parse and the spec gate. Returns 1 when there is nothing to
+# file: split_abort has told the operator why, or (bundle or file trouble) the
+# next tick tries again. A session limit pauses the factory and ends the tick,
+# as the plan runs do.
+split_write_cards() {
+  local issue_num="$1" record="$2" plan_body="$3" triggers="${4:-[]}" cards_file="$5"
+  local bundle rc=0 input out_file start_iso parsed n i spec missing
+  bundle=$(jq -n --argjson issue "$record" --arg planBody "$plan_body" '{issue: $issue, planBody: $planBody}' \
+    | node "$SCRIPT_DIR/lib/factory-split.mjs" bundle 2>>"$LOG_FILE") || rc=$?
+  if [[ $rc -eq 3 ]]; then
+    split_abort "$issue_num" "$triggers" "The plan has no **Proposed split** section, so there is nothing to file"
+    return 1
+  elif [[ $rc -ne 0 || -z "$bundle" ]]; then
+    log "WARNING: building the /split bundle for #$issue_num failed; the next tick tries again"
+    return 1
+  fi
+  input=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
+    "$(cat "$SCRIPT_DIR/factory-split-prompt.md")" "$bundle")
+  out_file=$(mktemp -t factory-split-out.XXXXXX)
+  start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  log "Invoking claude for #$issue_num (split, effort=$FACTORY_PLAN_EFFORT, model=${FACTORY_MODEL:-opus[1m]}, cap ${CLAUDE_CALL_TIMEOUT_SEC:-360}s)"
+  rc=0
+  CLAUDE_CALL_TIMEOUT_SEC="${CLAUDE_CALL_TIMEOUT_SEC:-360}" \
+    node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$input" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config \
+      --tools "" --model "${FACTORY_MODEL:-opus[1m]}" >"$out_file" 2>>"$LOG_FILE" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    cat "$out_file" >>"$LOG_FILE" 2>/dev/null || true
+    rm -f "$out_file"
+    if [[ $rc -ne 124 ]] && check_session_limit "$REPO_ROOT" "$start_iso"; then
+      pause_for_session_limit
+      log "=== factory-agent --${MODE_NAME:-plan} completed in $(( $(date +%s) - ${START_TIME:-$(date +%s)} ))s ==="
+      exit 0
+    fi
+    split_abort "$issue_num" "$triggers" "The splitter run failed (exit $rc; the factory log on the Mac mini has the details)" \
+      "This says nothing about the plan, so to try again just comment \`/split\` again."
+    return 1
+  fi
+  cat "$out_file" >>"$LOG_FILE" 2>/dev/null || true
+  parsed=$(node "$SCRIPT_DIR/lib/factory-split.mjs" parse --file "$out_file" 2>>"$LOG_FILE") || parsed=""
+  rm -f "$out_file"
+  if [[ "$(echo "$parsed" | jq -r '.ok' 2>/dev/null || echo "")" != "true" ]]; then
+    split_abort "$issue_num" "$triggers" \
+      "The splitter's sub-cards can't be filed: $(echo "$parsed" | jq -r '.reason // "its output is unreadable"' 2>/dev/null || echo "its output is unreadable")"
+    return 1
+  fi
+  n=$(echo "$parsed" | jq '.cards | length')
+  for ((i=0; i<n; i++)); do
+    spec=$(echo "$parsed" | jq -c ".cards[${i}].spec")
+    missing=$(spec_missing_section "$spec" "")
+    if [[ -n "$missing" ]]; then
+      split_abort "$issue_num" "$triggers" "The splitter's sub-card $((i+1)) fails the spec gate (missing: $missing)"
+      return 1
+    fi
+  done
+  if ! (umask 077 && echo "$parsed" | jq -c '[.cards[] | {title, body}]' >"$cards_file"); then
+    log "WARNING: couldn't save #$issue_num's sub-cards to $cards_file; the next tick tries again"
+    rm -f "$cards_file"
+    return 1
+  fi
+  log "Issue #$issue_num: the splitter wrote $n sub-cards, and all of them pass the spec gate"
+}
+
+# split_file_children <issue> <plan-comment-id> <cards-file> — file each
+# sub-card not filed yet, in order, and print all their numbers,
+# space-separated. splitChildren ("<plan comment id>:<total>:<n1>,<n2>…")
+# records each one as it is filed, so a tick that dies part-way resumes after
+# the last one it recorded. Before filing card i it looks for an OWNER issue
+# that already carries card i's hidden marker: a `gh issue create` whose reply
+# was lost still filed the issue, and a retry must not file it twice. When that
+# lookup fails it stops (returns 1) rather than risk a duplicate. Its stdout
+# is the caller's list of numbers, so it logs with logerr, never log.
+split_file_children() {
+  local issue_num="$1" plan_id="$2" cards_file="$3" total rec done_csv="" i n dep composed title url recent body_file
+  local nums=()
+  total=$(jq 'length' "$cards_file" 2>/dev/null || echo "")
+  if ! [[ "$total" =~ ^[0-9]+$ && "$total" -ge 1 ]]; then
+    logerr "WARNING: #$issue_num's saved sub-cards ($cards_file) are unreadable; remove the file and comment /split again"
+    return 1
+  fi
+  rec=$(split_children_record "$issue_num")
+  if [[ "$rec" == "$plan_id:$total:"* ]]; then
+    done_csv="${rec#"$plan_id:$total:"}"
+    [[ "$done_csv" =~ ^[0-9]+(,[0-9]+)*$ ]] || done_csv=""
+  fi
+  if [[ -n "$done_csv" ]]; then
+    IFS=',' read -ra nums <<<"$done_csv"
+  fi
+  body_file=$(mktemp -t factory-split-body.XXXXXX)
+  for ((i=${#nums[@]}; i<total; i++)); do
+    dep=""
+    if [[ $i -gt 0 ]]; then dep="${nums[$((i-1))]}"; fi
+    if ! composed=$(node "$SCRIPT_DIR/lib/factory-split.mjs" compose --cards-file "$cards_file" --index "$i" \
+        --parent "$issue_num" --plan-comment "$plan_id" --total "$total" ${dep:+--depends-on "$dep"} 2>>"$LOG_FILE"); then
+      logerr "WARNING: composing sub-card $((i+1))/$total of #$issue_num failed; the next tick tries again"
+      rm -f "$body_file"
+      return 1
+    fi
+    if ! recent=$(gh api "repos/JakubAnderwald/drafto/issues?state=all&sort=created&direction=desc&per_page=50" 2>>"$LOG_FILE") \
+        || ! n=$(printf '%s' "$recent" | node "$SCRIPT_DIR/lib/factory-split.mjs" find-child --parent "$issue_num" \
+          --plan-comment "$plan_id" --index "$i" 2>>"$LOG_FILE"); then
+      logerr "WARNING: couldn't check whether sub-card $((i+1))/$total of #$issue_num is already filed; the next tick tries again"
+      rm -f "$body_file"
+      return 1
+    fi
+    if [[ -n "$n" ]]; then
+      logerr "Issue #$issue_num: sub-card $((i+1))/$total is already filed as #$n"
+    else
+      title=$(echo "$composed" | jq -r '.title')
+      echo "$composed" | jq -r '.body' >"$body_file"
+      if ! url=$(gh issue create --repo JakubAnderwald/drafto --title "$title" --body-file "$body_file" 2>>"$LOG_FILE"); then
+        logerr "WARNING: filing sub-card $((i+1))/$total of #$issue_num failed; the next tick tries again"
+        rm -f "$body_file"
+        return 1
+      fi
+      n=$(printf '%s' "${url##*/}" | tr -d '[:space:]')
+      if ! [[ "$n" =~ ^[0-9]+$ ]]; then
+        logerr "WARNING: gh issue create gave no issue number for sub-card $((i+1))/$total of #$issue_num; the next tick looks for it"
+        rm -f "$body_file"
+        return 1
+      fi
+      logerr "Issue #$issue_num: filed sub-card $((i+1))/$total as #$n"
+    fi
+    nums+=("$n")
+    node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" splitChildren \
+      "$plan_id:$total:$(IFS=,; echo "${nums[*]}")" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 \
+      || logerr "WARNING: couldn't record #$n in #$issue_num's splitChildren; the marker check finds it next time"
+  done
+  rm -f "$body_file"
+  echo "${nums[*]}"
+}
+
+# split_link_children <parent> <numbers> — link each sub-card as a GitHub
+# sub-issue of the parent, skipping the ones already linked. Best effort: a
+# link that fails is logged, and the sub-card's "Split from" line still names
+# the parent.
+split_link_children() {
+  local parent="$1" nums="$2" linked n id
+  if ! linked=$(gh api --paginate "repos/JakubAnderwald/drafto/issues/$parent/sub_issues" --jq '.[].number' 2>>"$LOG_FILE"); then
+    log "WARNING: couldn't read #$parent's sub-issues; its sub-cards stay unlinked"
+    return 0
+  fi
+  for n in $nums; do
+    if grep -qx -- "$n" <<<"$linked"; then continue; fi
+    if id=$(gh api "repos/JakubAnderwald/drafto/issues/$n" --jq '.id' 2>>"$LOG_FILE") \
+        && [[ "$id" =~ ^[0-9]+$ ]] \
+        && gh api -X POST "repos/JakubAnderwald/drafto/issues/$parent/sub_issues" -F "sub_issue_id=$id" >>"$LOG_FILE" 2>&1; then
+      log "Issue #$parent: linked #$n as a sub-issue"
+    else
+      log "WARNING: linking #$n as a sub-issue of #$parent failed; its \"Split from\" line still names #$parent"
+    fi
+  done
+}
+
+# split_park_parent <item-id> <issue> — a split card goes to Backlog, which
+# the factory ignores, without its status:* label (Backlog has none).
+split_park_parent() {
+  local item_id="$1" issue_num="$2" current lbl remove_args=()
+  if ! node "$SCRIPT_DIR/lib/factory-project.mjs" set-status --item-id "$item_id" --status Backlog >>"$LOG_FILE" 2>&1; then
+    log "WARNING: moving #$issue_num to Backlog failed; the next tick tries again"
+    return 0
+  fi
+  if current=$(gh issue view "$issue_num" --repo JakubAnderwald/drafto --json labels --jq '.labels[].name' 2>>"$LOG_FILE"); then
+    while IFS= read -r lbl; do
+      if [[ "$lbl" == status:* ]]; then remove_args+=(--remove-label "$lbl"); fi
+    done <<<"$current"
+  fi
+  if [[ ${#remove_args[@]} -gt 0 ]] && ! gh issue edit "$issue_num" --repo JakubAnderwald/drafto \
+      ${remove_args[@]+"${remove_args[@]}"} >>"$LOG_FILE" 2>&1; then
+    log "WARNING: removing #$issue_num's status label failed; the board says Backlog"
+  fi
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field \
+    "$issue_num" lastStatus "Backlog" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  log "Issue #$issue_num: split; moved to Backlog"
+}
+
+# split_finish <item-id> <issue> <plan-comment-id> <trigger-ids-json> <numbers>
+# Put every sub-card on the board, move the first to Ready (unless it has
+# already moved on), label the parent factory-split, post the split comment
+# with the directives' acks, and park the parent in Backlog. Any step that
+# fails returns before the comment, so the directive stays unanswered and the
+# next tick repeats these steps; each one is safe to repeat. Once the comment
+# is posted the split is done: splitChildren becomes "done:<plan comment id>:
+# <n1>,<n2>…" and the saved cards go, so a later /split of the same plan
+# comment (a replan keeps its id) starts afresh instead of reusing them.
+split_finish() {
+  local item_id="$1" issue_num="$2" plan_id="$3" triggers="${4:-[]}" nums="$5"
+  local first="" first_status="Ready" first_line n info child_item child_status list="" count=0 dir
+  local label="${SPLIT_LABEL:-factory-split}"
+  for n in $nums; do
+    count=$((count + 1))
+    if ! info=$(node "$SCRIPT_DIR/lib/factory-project.mjs" ensure-item --issue "$n" 2>>"$LOG_FILE"); then
+      log "WARNING: couldn't put #$n on the board; the next tick tries again"
+      return 0
+    fi
+    child_status=$(echo "$info" | jq -r '.status // ""' 2>/dev/null || echo "")
+    if [[ -z "$first" ]]; then
+      first="$n"
+      child_item=$(echo "$info" | jq -r '.itemId // ""')
+      case "$child_status" in
+        "" | Backlog)
+          if ! transition_status "$child_item" "$n" "Ready"; then
+            log "WARNING: moving #$n to Ready failed; the next tick tries again"
+            return 0
+          fi
+          ;;
+        *)
+          log "Issue #$issue_num: sub-card #$n is already in $child_status; leaving it there"
+          first_status="$child_status"
+          ;;
+      esac
+      list+="- #$n (**$first_status**)"$'\n'
+    else
+      # Where the board says it is: one dragged on by hand before a resumed
+      # split finishes isn't listed as waiting in Backlog.
+      list+="- #$n (**${child_status:-Backlog}**)"$'\n'
+    fi
+  done
+  if [[ "$first_status" == "Ready" ]]; then
+    first_line="#$first is in **Ready**, so the factory plans it next."
+  else
+    first_line="#$first is already in **$first_status**."
+  fi
+  if ! gh issue edit "$issue_num" --repo JakubAnderwald/drafto --add-label "$label" >>"$LOG_FILE" 2>&1; then
+    log "WARNING: adding $label to #$issue_num failed (if the repo lacks it, run scripts/setup-factory-labels.sh)"
+  fi
+  if ! printf '%s' "🏭 **Split into $count sub-cards.**
+
+${list}
+${first_line} Each later sub-card waits in **Backlog** with a \"Depends on\" line: drag it to **Ready** once the one before it has merged. Every sub-card still goes through Plan Review.
+
+This card is now in **Backlog** with the \`$label\` label, and the factory leaves it there. Close it once its sub-cards have shipped.
+
+<!-- drafto-factory-split:$plan_id -->
+$(split_ack_lines "$triggers")" | gh issue comment "$issue_num" --repo JakubAnderwald/drafto --body-file - >>"$LOG_FILE" 2>&1; then
+    log "WARNING: posting the split comment on #$issue_num failed; the next tick tries again"
+    return 0
+  fi
+  log "Issue #$issue_num: split into $count sub-cards ($nums)"
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" splitChildren \
+    "done:$plan_id:$(echo "$nums" | tr ' ' ',')" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 \
+    || log "WARNING: couldn't mark #$issue_num's split done in splitChildren; a later /split of this plan would reuse its sub-cards"
+  dir=$(split_dir_for "$issue_num")
+  rm -f "$dir/plan-$plan_id.json" "$dir/plan-$plan_id.sha256"
+  split_park_parent "$item_id" "$issue_num"
+}
+
+# split_card <item-id> <issue> <issue-record-json> <plan-comment-json> <trigger-ids-json>
+# The /split of one Plan Review card: the sub-cards come from the cards file a
+# run already checked, or from a new splitter run. A cards file saved from an
+# earlier version of the plan (a replan keeps the comment id) is split again,
+# unless some of its sub-cards are already filed: those finish as saved.
+# Never fails the tick.
+split_card() {
+  local item_id="$1" issue_num="$2" record="$3" plan_json="$4" triggers="${5:-[]}"
+  local plan_id plan_body dir cards_file hash_file plan_hash nums nums_re='^[0-9]+( [0-9]+)*$'
+  plan_id=$(echo "$plan_json" | jq -r '.id | tostring' 2>/dev/null || echo "")
+  plan_body=$(echo "$plan_json" | jq -r '.body // ""' 2>/dev/null || echo "")
+  [[ "$plan_id" =~ ^[0-9]+$ ]] || return 0
+  log "Issue #$issue_num: /split in comment(s) $(echo "$triggers" | jq -r 'join(", ")' 2>/dev/null || echo "?") → filing the plan's Proposed split"
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: would split #$issue_num"
+    return 0
+  fi
+  dir=$(split_dir_for "$issue_num")
+  if ! mkdir -p "$(dirname "$dir")" || ! { [[ -d "$dir" ]] || mkdir -m 700 "$dir"; }; then
+    log "WARNING: can't create $dir; the next tick tries the split again"
+    return 0
+  fi
+  cards_file="$dir/plan-$plan_id.json"
+  hash_file="$dir/plan-$plan_id.sha256"
+  plan_hash=$(split_plan_hash "$plan_body")
+  if [[ -s "$cards_file" && -n "$plan_hash" && "$(cat "$hash_file" 2>/dev/null || true)" != "$plan_hash" ]]; then
+    if [[ "$(split_children_record "$issue_num")" == "$plan_id:"* ]]; then
+      log "Issue #$issue_num: the plan changed since its sub-cards were saved, but some are filed; finishing the saved split"
+    else
+      log "Issue #$issue_num: the plan changed since its sub-cards were saved; running the splitter again"
+      rm -f "$cards_file" "$hash_file"
+    fi
+  fi
+  if [[ ! -s "$cards_file" ]]; then
+    split_write_cards "$issue_num" "$record" "$plan_body" "$triggers" "$cards_file" || return 0
+    if ! (umask 077 && printf '%s\n' "$plan_hash" >"$hash_file"); then
+      log "WARNING: couldn't save the plan hash to $hash_file; until a sub-card is filed, the next tick may run the splitter again"
+    fi
+  fi
+  nums=$(split_file_children "$issue_num" "$plan_id" "$cards_file") || return 0
+  if ! [[ "$nums" =~ $nums_re ]]; then
+    log "WARNING: #$issue_num's sub-card numbers came back unreadable; the next tick tries again"
+    return 0
+  fi
+  split_link_children "$issue_num" "$nums"
+  split_finish "$item_id" "$issue_num" "$plan_id" "$triggers" "$nums"
+}
+
+# oversize_hold <issue> <item-id> <labels-csv> <plan-comment-json>
+#   <prior-pr-json|null> <comments-json>
+# The oversize hold (ADR-0103). --implement never starts an unsplit oversize
+# card: when the approved plan's size marker estimates at least
+# FACTORY_PLAN_OVERSIZE_LINES and the issue lacks oversize-approved, the card
+# goes back to Plan Review with one 🏭 comment saying how to release it.
+# Only a card that hasn't started is held: no prior PR, no worktree slot
+# assigned, no implement resume record, no implement run on record
+# (implementSessionId, which every implement start writes), and no
+# factory/issue-<n> branch on origin (an interactive /drive-issue session may
+# have pushed work there and handed the card back without a PR). Not
+# lastImplementAt: the Phase A stub writes it without writing code. Not the
+# attempts counter: --plan shares it, and a failed replan followed by a noop
+# one leaves it above 0 on a card that has never been implemented. A card
+# mid-run (a retry after a timeout, a revision back from In Test) never
+# bounces. Nor is a
+# plan with no size marker, or a dry run (it only logs). The marker carries the
+# plan comment id and the estimate, because a replan edits the plan in place:
+# a new estimate gets a new comment, the same one never gets a second.
+# The comment goes first and the move only once it is on the issue, so a
+# failure in either retries on the next tick without a duplicate.
+# Exit 0 = held (skip the card this tick), 1 = implement it.
+oversize_hold() {
+  local issue_num="$1" item_id="$2" labels_csv="${3:-}" plan_json="${4:-null}"
+  local prior_pr="${5:-null}" comments_json="${6:-[]}"
+  local threshold="${FACTORY_PLAN_OVERSIZE_LINES:-1500}"
+  local approved="${OVERSIZE_APPROVED_LABEL:-oversize-approved}"
+  local size est cls plan_id marker slots record pr_count remote_head
+  [[ "${FACTORY_OVERSIZE_HOLD:-1}" == "1" ]] || return 1
+  [[ "$threshold" =~ ^[0-9]+$ && "$threshold" -gt 0 ]] || return 1
+  [[ -z "$prior_pr" || "$prior_pr" == "null" ]] || return 1
+  [[ ",$labels_csv," != *",$approved,"* ]] || return 1
+  size=$(echo "$plan_json" | jq -r '.body // ""' 2>/dev/null \
+    | node "$SCRIPT_DIR/lib/plan-size.mjs" 2>>"$LOG_FILE" || echo "null")
+  est=$(echo "$size" | jq -r '.estLines // empty' 2>/dev/null || echo "")
+  cls=$(echo "$size" | jq -r '.sizeClass // empty' 2>/dev/null || echo "")
+  [[ "$est" =~ ^[0-9]+$ ]] || return 1
+  [[ "$est" -ge "$threshold" ]] || return 1
+  # Started already? A state read that fails can't tell, so the card waits a
+  # tick: it neither bounces nor starts.
+  if ! slots=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:slot-status \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE"); then
+    log "WARNING: #$issue_num: couldn't read the slots for the oversize hold; deferring the card to the next tick"
+    return 0
+  fi
+  if echo "$slots" | jq -e --arg i "$issue_num" \
+      '.slots // {} | to_entries | any(((.value.issueNumber // "") | tostring) == $i)' >/dev/null 2>&1; then
+    return 1
+  fi
+  if ! record=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE"); then
+    log "WARNING: #$issue_num: couldn't read its state for the oversize hold; deferring the card to the next tick"
+    return 0
+  fi
+  # A resume record, or any implement run on record, means it has started.
+  if [[ -n "$(echo "$record" | jq -r \
+      '[.implementResumeSession, .implementSessionId]
+       | map(select(. != null and . != "")) | first // empty' 2>/dev/null || echo "")" ]]; then
+    return 1
+  fi
+  # The caller defers a card whose find_prior_pr fails, so null means no PR was
+  # found. The hold is the one step that sends a card back, so it lists the
+  # PRs once more before it does: a failure here defers the card a tick too.
+  if ! pr_count=$(gh pr list --repo JakubAnderwald/drafto --head "factory/issue-$issue_num" \
+      --state all --json number --jq 'length' 2>>"$LOG_FILE") \
+      || ! [[ "$pr_count" =~ ^[0-9]+$ ]]; then
+    log "WARNING: #$issue_num: couldn't list its PRs for the oversize hold; deferring the card to the next tick"
+    return 0
+  fi
+  [[ "$pr_count" -eq 0 ]] || return 1
+  # Work pushed to the branch without a PR yet (an interactive session's) means
+  # it has started too. A failed ls-remote can't tell, so the card waits a tick.
+  # It is bounded like a gh call (FACTORY_GH_TIMEOUT_SEC): a stalled transport
+  # would otherwise hold the implement lock. A timeout (exit 124) is a failure.
+  if ! remote_head=$(node "$SCRIPT_DIR/lib/run-with-timeout.mjs" "${FACTORY_GH_TIMEOUT_SEC:-120}" \
+      git -C "$REPO_ROOT" ls-remote --heads origin \
+      "refs/heads/factory/issue-$issue_num" 2>>"$LOG_FILE"); then
+    log "WARNING: #$issue_num: couldn't check origin for factory/issue-$issue_num for the oversize hold; deferring the card to the next tick"
+    return 0
+  fi
+  if echo "$remote_head" | awk -v r="refs/heads/factory/issue-$issue_num" '$2 == r { found = 1 } END { exit !found }'; then
+    return 1
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: would hold #$issue_num in Plan Review (the plan estimates ~$est added lines, at least $threshold; no $approved label)"
+    return 1
+  fi
+  plan_id=$(echo "$plan_json" | jq -r '.id // ""' 2>/dev/null || echo "")
+  marker="drafto-factory-oversize-hold:${plan_id}:${est}"
+  log "Issue #$issue_num: the approved plan estimates ~$est added lines (${cls:-?}), at least $threshold, and the issue has no $approved label → holding it in Plan Review"
+  if ! comments_have_marker "$comments_json" "$marker"; then
+    if ! gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
+        --body "🏭 **Hold — this card is too big to implement in one PR.**
+
+The approved plan estimates ~$est added lines (class ${cls:-?}), at or above \
+the factory's oversize threshold of $threshold. PRs that size time out, \
+conflict with \`main\` and take the most review rounds, so the factory won't \
+start one that hasn't been split. The card is back in **Plan Review**. Either:
+
+- **Split it:** comment \`/split\` to have the factory file the sub-cards from \
+the plan's **Proposed split** (or file them yourself), or
+- **Run it as-is:** add the **\`$approved\`** label, then drag the card back \
+to **In Progress**.
+
+A plain \"approved\" comment doesn't release the hold: it starts a replan, \
+which is a paid planner run, and the card stays here. A replan never moves \
+the card either: once one brings the estimate under $threshold lines, drag \
+the card back to **In Progress** to run it.
+
+<!-- $marker -->" >>"$LOG_FILE" 2>&1; then
+      log "WARNING: couldn't post the oversize-hold comment on #$issue_num; holding the card in In Progress until it is posted (next tick)"
+      return 0
+    fi
+  fi
+  if ! transition_status "$item_id" "$issue_num" "Plan Review"; then
+    log "WARNING: couldn't move #$issue_num back to Plan Review for the oversize hold; the next tick tries again"
+  fi
+  return 0
+}
+
 # Has the issue already received the Phase A implement-stub comment? Used so
 # the --implement loop doesn't spam the comment every 5 minutes.
 issue_already_impl_stubbed() {
@@ -1901,9 +2528,11 @@ issue_already_impl_stubbed() {
 # When the spec says schema changes, the bundle also carries `migrations`
 # (implement_migration_versions, ADR-0079): the versions the implementer names
 # its new migrations with, in order, clear of main and of every other open
-# PR's. If the bundle with them can't be built, the first one (migrations
-# null) is used, with a warning: the prompt's date rule and the post-check
-# cover it.
+# PR's. When the approved plan mentions docs/adr or an ADR, it also carries
+# `adr` (implement_adr_numbers, ADR-0105): the number a new ADR takes, clear
+# of main and of every other open PR's. Each is added in a rebuild of its
+# own; one that can't be is left null, with a warning: the prompt's fallback
+# rules and the conflict pass cover it.
 build_implement_bundle() {
   local issue_entry="$1"
   local approved_plan="${2:-null}"
@@ -1913,7 +2542,7 @@ build_implement_bundle() {
   local screenshot_sources="${6:-[]}"
   local reply_markers="${7:-[]}"
   local reply_dir="${8:-}"
-  local repo_head_ref input bundle migrations with_migrations own_pr
+  local repo_head_ref input bundle migrations adr extra with_extra own_pr
   repo_head_ref=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
   input=$(jq -n \
     --argjson issue "$issue_entry" \
@@ -1953,22 +2582,44 @@ build_implement_bundle() {
        repo: { nameWithOwner: $repoNwo, headRef: $headRef }
      }') || return 1
   bundle=$(node "$SCRIPT_DIR/lib/factory-bundle.mjs" <<<"$input") || return 1
+  # A revision's own PR: its migrations and ADRs raise the floor instead of
+  # being claims.
+  own_pr=$(jq -r 'if type == "object" then (.number // "" | tostring) else "" end' \
+    <<<"$prior_pr" 2>/dev/null || echo "")
+  extra="{}"
   # The spec, as the bundle parses it, decides: the lookup costs a fetch and a
   # gh call per open PR, so only a card that says it changes the schema pays.
   if jq -e '.spec.schemaChanges == true' <<<"$bundle" >/dev/null 2>&1; then
-    # A revision's own PR: its migrations raise the floor instead of being claims.
-    own_pr=$(jq -r 'if type == "object" then (.number // "" | tostring) else "" end' \
-      <<<"$prior_pr" 2>/dev/null || echo "")
     migrations=$(implement_migration_versions "$own_pr")
     if [[ "$migrations" != "null" ]]; then
-      if with_migrations=$(jq -c --argjson migrations "$migrations" '. + {migrations: $migrations}' <<<"$input" \
-          | node "$SCRIPT_DIR/lib/factory-bundle.mjs"); then
-        bundle="$with_migrations"
-      else
-        logerr "WARNING: couldn't add the migration versions to the implement bundle; the implementer falls back to the date rule"
-      fi
+      extra=$(jq -c --argjson migrations "$migrations" '. + {migrations: $migrations}' <<<"$extra")
     fi
   fi
+  # The same sweep for ADR numbers, paid only by a card whose approved plan
+  # mentions an ADR in any case ("a new adr", "docs/adr/", "ADR-0079"): the
+  # spec has no field for it. A plan that only cites an existing ADR pays for
+  # a sweep it doesn't need, which is cheaper than missing one that adds an ADR.
+  if jq -e '(.body // "") | test("docs/adr|\\badrs?\\b"; "i")' <<<"$approved_plan" >/dev/null 2>&1; then
+    adr=$(implement_adr_numbers "$own_pr")
+    if [[ "$adr" != "null" ]]; then
+      extra=$(jq -c --argjson adr "$adr" '. + {adr: $adr}' <<<"$extra")
+    fi
+  fi
+  # Each field is added in its own rebuild, so a problem with one never costs
+  # the other.
+  local field with_input
+  for field in migrations adr; do
+    jq -e --arg f "$field" 'has($f)' <<<"$extra" >/dev/null 2>&1 || continue
+    if with_input=$(jq -c --argjson extra "$extra" --arg f "$field" '. + {($f): $extra[$f]}' <<<"$input") \
+        && with_extra=$(node "$SCRIPT_DIR/lib/factory-bundle.mjs" <<<"$with_input"); then
+      input="$with_input"
+      bundle="$with_extra"
+    elif [[ "$field" == "migrations" ]]; then
+      logerr "WARNING: couldn't add the migration versions to the implement bundle; the implementer falls back to the date rule"
+    else
+      logerr "WARNING: couldn't add the ADR number to the implement bundle; the implementer falls back to the next number on main"
+    fi
+  done
   printf '%s\n' "$bundle"
 }
 
@@ -1997,6 +2648,31 @@ implement_migration_versions() {
     return 0
   fi
   logerr "WARNING: couldn't pick a migration version for the implement bundle (see the log); the implementer falls back to the date rule"
+  echo "null"
+}
+
+# implement_adr_numbers [<own-pr>] — the `adr` field of the implement bundle
+# (ADR-0105): {mainNewest, next, own, claimed, skipped} from adr-allocate.mjs
+# next-adr, which fetches main and lists the ADR files every open PR adds.
+# `next` is the number the card's new ADR takes: one past main's newest, every
+# other open PR's and (with <own-pr>, on a revision) the PR's own. Two PRs that
+# took the same next free number on main conflicted on the README index once
+# one merged. Prints "null" on any failure, with a warning in the log: the
+# prompt then falls back to the next number on main, and the conflict pass
+# still catches a clash. Never fails the implement. Logs only through logerr,
+# because build_implement_bundle's stdout is the bundle.
+implement_adr_numbers() {
+  local own_pr="${1:-}" out own_args=()
+  if [[ "$own_pr" =~ ^[0-9]+$ ]]; then
+    own_args=(--own-pr "$own_pr")
+  fi
+  if out=$(node "$SCRIPT_DIR/lib/adr-allocate.mjs" next-adr --root "$REPO_ROOT" \
+      ${own_args[@]+"${own_args[@]}"} 2>>"$LOG_FILE") \
+      && jq -e '(.next | type) == "string" and (.next | test("^[0-9]{4}$"))' <<<"$out" >/dev/null 2>&1; then
+    jq -c '{mainNewest, next, own, claimed, skipped}' <<<"$out"
+    return 0
+  fi
+  logerr "WARNING: couldn't pick an ADR number for the implement bundle (see the log); the implementer falls back to the next number on main"
   echo "null"
 }
 
@@ -2317,14 +2993,17 @@ implement_park_blocked() {
 
 # ── Implement deadline + session resume (ADR-0084) ──────────────────────────
 # implement_runtime_facts <start-epoch> <resumed 0|1> <worktree-cli add JSON>
-#   <worktree path> — the "Run-time facts" JSON the implementer gets after its
-# bundle: its deadlines (the cap from <start-epoch>; the soft deadline
+#   <worktree path> [<effort>] — the "Run-time facts" JSON the implementer gets
+# after its bundle: its deadlines (the cap from <start-epoch>; the soft deadline
 # FACTORY_IMPLEMENT_SOFT_MARGIN_MIN before it, the margin clamped to the cap
-# minus 5 minutes) and what an earlier attempt left in the worktree. The
-# prompt's Time budget section documents every key, and a test pins them to it.
+# minus 5 minutes), the --effort this run was started at (default
+# FACTORY_EFFORT; the prompt's Revision runs section keys off it, so
+# FACTORY_REVISION_EFFORT=ultracode alone restores Workflows on revisions,
+# ADR-0101) and what an earlier attempt left in the worktree. The prompt's Time
+# budget section documents every key, and a test pins them to it.
 # Prints nothing on failure; the caller then leaves the block out.
 implement_runtime_facts() {
-  local start="$1" resumed="$2" wt_json="$3" wt_path="$4" cap_min margin max_margin branch base unpushed uncommitted porcelain
+  local start="$1" resumed="$2" wt_json="$3" wt_path="$4" effort="${5:-${FACTORY_EFFORT:-ultracode}}" cap_min margin max_margin branch base unpushed uncommitted porcelain
   cap_min=$(( IMPLEMENT_TIMEOUT_SEC / 60 ))
   margin="$FACTORY_IMPLEMENT_SOFT_MARGIN_MIN"
   max_margin=$(( cap_min - 5 ))
@@ -2346,12 +3025,13 @@ implement_runtime_facts() {
   fi
   jq -n --argjson start "$start" --argjson cap "$IMPLEMENT_TIMEOUT_SEC" --argjson margin "$margin" \
     --argjson resumed "$resumed" --argjson unpushed "$unpushed" --argjson uncommitted "$uncommitted" \
-    --argjson wt "${wt_json:-null}" '{
+    --arg effort "$effort" --argjson wt "${wt_json:-null}" '{
       capMinutes: ($cap / 60 | floor),
       startedAt: ($start | todate),
       softDeadlineAt: ($start + $cap - $margin * 60 | todate),
       hardDeadlineAt: ($start + $cap | todate),
       resumed: ($resumed == 1),
+      effort: $effort,
       worktree: {
         reused: ($wt.reused == true),
         leftoversRef: ($wt.leftoversRef // null),
@@ -2631,9 +3311,16 @@ build_watch_bundle() {
 }
 
 # Build the factory_review bundle for the code-review stage. $2 approved-plan
-# obj|null, $3 prior-PR obj, $4 raw PR diff, $5 changed-file list, $6 head SHA.
+# obj|null, $3 prior-PR obj, $4 raw PR diff, $5 changed-file list, $6 head SHA,
+# $7 the PR's file listing (pr_file_stats; "" when it couldn't be fetched).
 # Deliberately carries no comment thread — the reviewer judges the diff, not the
 # conversation about it.
+#
+# The diff and the file lists reach jq through files (--rawfile), never argv: a
+# diff of about 1 MB or more passed with --arg made jq's exec fail with E2BIG
+# (macOS's ARG_MAX). factory-bundle.mjs then decides
+# whether the reviewer gets the diff inline or the file list (reviewDiffMode),
+# so truncateDiff's limits live in one place.
 build_review_bundle() {
   local issue_entry="$1"
   local approved_plan="${2:-null}"
@@ -2641,14 +3328,20 @@ build_review_bundle() {
   local pr_diff="${4:-}"
   local pr_files="${5:-}"
   local head_sha="${6:-}"
-  local repo_head_ref
+  local pr_file_stats="${7:-}"
+  local repo_head_ref tmp_dir rc=0
   repo_head_ref=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+  tmp_dir=$(mktemp -d -t factory-review-bundle.XXXXXX) || return 1
+  printf '%s' "$pr_diff" >"$tmp_dir/diff"
+  printf '%s' "$pr_files" >"$tmp_dir/files"
+  printf '%s' "$pr_file_stats" >"$tmp_dir/stats"
   jq -n \
     --argjson issue "$issue_entry" \
     --argjson plan "$approved_plan" \
     --argjson priorPr "$prior_pr" \
-    --arg prDiff "$pr_diff" \
-    --arg prFiles "$pr_files" \
+    --rawfile prDiff "$tmp_dir/diff" \
+    --rawfile prFiles "$tmp_dir/files" \
+    --rawfile prFileStats "$tmp_dir/stats" \
     --arg headSha "$head_sha" \
     --arg allowlist "$SUPPORT_ALLOWLIST" \
     --arg oauthUserEmail "$OAUTH_USER_EMAIL" \
@@ -2667,6 +3360,7 @@ build_review_bundle() {
        priorPr: $priorPr,
        prDiff: $prDiff,
        prFiles: $prFiles,
+       prFileStats: $prFileStats,
        headSha: $headSha,
        config: {
          phase: $phase,
@@ -2675,7 +3369,9 @@ build_review_bundle() {
        },
        repo: { nameWithOwner: $repoNwo, headRef: $headRef }
      }' \
-    | node "$SCRIPT_DIR/lib/factory-bundle.mjs"
+    | node "$SCRIPT_DIR/lib/factory-bundle.mjs" || rc=$?
+  rm -rf "$tmp_dir"
+  return "$rc"
 }
 
 # Build the factory_intest bundle for the In Review → In Test hand-off. $2
@@ -2846,6 +3542,128 @@ update_pr_branch() {
   local args=(--method PUT "repos/JakubAnderwald/drafto/pulls/$pr_num/update-branch")
   [[ -n "$head_sha" ]] && args+=(-f "expected_head_sha=$head_sha")
   gh api "${args[@]}" >>"$LOG_FILE" 2>&1
+}
+
+# update_behind_pr <issue> <pr> <head-sha> <behind-by> <purpose> — bring a PR
+# that is <behind-by> commits behind main up to date with update_pr_branch,
+# under the FACTORY_MAX_BRANCH_UPDATES budget (ADR-0070). Two callers: the
+# --watch behind-main gate before a promotion, and recover_noop_red_ci before it
+# re-runs or parks red CI a no-op fix pass left, whose cause may be the stale
+# base itself (ADR-0111). <purpose> only words the dry-run log. <reserve>
+# (default 0) is how many updates to leave unspent: the no-op path keeps one for
+# the update before In Test, so a busy main can't use the whole budget on red CI
+# and send the card to In Test behind it. Always returns 0 (callers run under
+# `set -e`) and sets BRANCH_UPDATE_RESULT:
+#   updated — main is merged in; CI re-runs on the merged head
+#   retry   — a dry run, an update from this head already made (GitHub hasn't
+#             shown its merge yet), or update-branch didn't apply because the
+#             head moved or a conflict is pending: look again next tick
+#   skipped — the budget is spent or unreadable, the worktree holds commits the
+#             PR lacks, the budget couldn't be recorded, or update-branch failed
+#             for another reason: go on as the PR stands
+update_behind_pr() {
+  local issue_num="$1" pr_num="$2" head_sha="$3" behind_by="$4" purpose="${5:-before In Test}"
+  local reserve="${6:-0}" record updates live_head recheck_head recheck_mergeable
+  BRANCH_UPDATE_RESULT="skipped"
+  # The budget fails closed: if it can't be read, it counts as spent, so a
+  # broken state file can't turn into an update (and a CI run) every tick.
+  record=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+    --state-file "$STATE_FILE" 2>>"$LOG_FILE" || echo "")
+  updates=$(echo "$record" | jq -r '.branchUpdates // "0"' 2>/dev/null || echo "")
+  if ! [[ "$updates" =~ ^[0-9]+$ ]]; then
+    log "WARNING: couldn't read #$issue_num's branch-update budget; counting it as spent"
+    updates="$FACTORY_MAX_BRANCH_UPDATES"
+  fi
+  # An update from this very head was already accepted. If the live head has
+  # moved, the snapshot (PR view or compare) is only lagging behind the merge:
+  # wait for it, whatever the budget says, so neither a re-run nor a promotion
+  # acts on the head the merge replaced, and no budget is spent on an
+  # update-branch GitHub would refuse (expected_head_sha). If the live head is
+  # still this one, the merge never landed (GitHub runs it after accepting the
+  # request, and can drop it): the budget check below bounds the tries, and a
+  # card whose budget is spent goes on as it stands. A live head that can't be
+  # read proves neither: with budget left the update is tried again, and
+  # expected_head_sha makes GitHub refuse it if the head did move (the
+  # refusal waits, below); with the budget spent nothing would check, so the
+  # card waits until the head can be read rather than act on a head the merge
+  # may have replaced.
+  local same_from=0
+  if [[ -n "$head_sha" && "$(echo "$record" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")" == "$head_sha" ]]; then
+    same_from=1
+    live_head=$(pr_head_oid "$pr_num")
+    if [[ -n "$live_head" && "$live_head" != "$head_sha" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was already updated from ${head_sha:0:12}; waiting for GitHub to show the merged head"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
+  fi
+  if [[ "$((updates + reserve))" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
+    if [[ "$same_from" -eq 1 && -z "$live_head" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} and its live head can't be read; waiting until it can, rather than act on a head the update may have replaced"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
+    if [[ "$reserve" -gt 0 && "$updates" -lt "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
+      log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but it has used $updates of $FACTORY_MAX_BRANCH_UPDATES branch update(s) and the rest are kept for the update before In Test; not updating it $purpose"
+    else
+      log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but its $updates branch update(s) are spent; going on as it stands (--release updates it at merge)"
+    fi
+    return 0
+  fi
+  if [[ "$same_from" -eq 1 ]]; then
+    if [[ -z "$live_head" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} before, and its live head can't be read; trying again"
+    else
+      log "Issue #$issue_num: the update of PR #$pr_num from ${head_sha:0:12} never landed (its head is unchanged); trying again"
+    fi
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: PR #$pr_num is $behind_by commit(s) behind main; would update the branch $purpose"
+    BRANCH_UPDATE_RESULT="retry"
+    return 0
+  fi
+  if ! worktree_within_head "$issue_num" "$head_sha"; then
+    # The worktree or the local branch holds commits the PR lacks (a fix
+    # whose push never landed?). Updating would diverge origin from them,
+    # and every later worktree resume would refuse it. Leave it to the
+    # operator.
+    log "WARNING: PR #$pr_num is $behind_by commit(s) behind main, but issue #$issue_num's worktree has commits the PR lacks; not updating the branch (going on as it stands)"
+    return 0
+  fi
+  if ! node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" branchUpdates \
+      "$((updates + 1))" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1; then
+    log "WARNING: couldn't record a branch update for #$issue_num; not updating PR #$pr_num (going on as it stands)"
+    return 0
+  fi
+  # <head-sha> may itself be an earlier update's merge that never converged (a
+  # red no-op head is updated again). Carry the coverage onto it first, while
+  # branchUpdatedFrom still names the commit it updated; the carry checks that
+  # it is GitHub's own merge, so an ordinary fix commit inherits nothing.
+  carry_across_branch_update "$issue_num" "$head_sha" || true
+  if update_pr_branch "$pr_num" "$head_sha"; then
+    # carry_across_branch_update moves the code review and CodeRabbit coverage
+    # of <head-sha> onto GitHub's merge commit.
+    node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" branchUpdatedFrom \
+      "$head_sha" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+    log "Issue #$issue_num: PR #$pr_num was $behind_by commit(s) behind main; updated the branch (CI re-runs on the merged head)"
+    BRANCH_UPDATE_RESULT="updated"
+    return 0
+  fi
+  # update-branch refuses when the head moved since <head-sha> was read (a push
+  # landed: expected_head_sha), and 422s on a conflict GitHub hasn't flagged
+  # yet. Both resolve on a later tick: a fresh read, or the conflict going to
+  # the fix loop. Anything else is let through, so a failing API can't hold the
+  # card in In Review.
+  recheck_head=$(pr_head_oid "$pr_num")
+  recheck_mergeable=$(gh pr view "$pr_num" --repo JakubAnderwald/drafto \
+    --json mergeable --jq '.mergeable' 2>>"$LOG_FILE" || echo "")
+  if [[ "$recheck_head" != "$head_sha" || "$recheck_mergeable" != "MERGEABLE" ]]; then
+    log "Issue #$issue_num: update-branch for PR #$pr_num didn't apply (head moved, or mergeable=${recheck_mergeable:-unknown}); rechecking next tick"
+    BRANCH_UPDATE_RESULT="retry"
+    return 0
+  fi
+  log "WARNING: update-branch failed for PR #$pr_num ($behind_by commit(s) behind main); going on as it stands (--release updates it at merge)"
+  return 0
 }
 
 # is_update_branch_merge <sha> <first-parent> — 0 when <sha> is the merge
@@ -4015,7 +4833,7 @@ conflict_pass_verified() {
     CONFLICT_PASS_WHY="merge-check failed to run"; return 1
   fi
   if [[ "$(echo "$check" | jq -r '.resolved')" != "true" ]]; then
-    CONFLICT_PASS_WHY="unresolved: $(echo "$check" | jq -c '{inProgress, unmergedFiles, uncommittedFiles, mainIsAncestor, filesWithMarkers, adrCollisions, migrationErrors}')"
+    CONFLICT_PASS_WHY="unresolved: $(echo "$check" | jq -c '{inProgress, unmergedFiles, uncommittedFiles, mainIsAncestor, filesWithMarkers, adrCollisions, adrIndexDuplicates, migrationErrors}')"
     return 1
   fi
   head=$(echo "$check" | jq -r '.head // ""')
@@ -4168,6 +4986,32 @@ pr_failing_required_summary() {
     | join("\n")' 2>/dev/null || echo ""
 }
 
+# job_stopped_step <job-id> — where a GitHub Actions job stopped: "never" when no
+# runner picked it up, "gone" when GitHub answers 404 (its run was deleted, so
+# no later tick could read it either), otherwise the first step that neither
+# succeeded nor was skipped ("" when none). Non-zero when the job can't be read
+# for any other reason, which a later tick may get past.
+job_stopped_step() {
+  local out err rc=0
+  err=$(mktemp "${TMPDIR:-/tmp}/job-step.XXXXXX") || return 1
+  out=$(gh api "repos/JakubAnderwald/drafto/actions/jobs/$1" \
+    --jq 'if ((.steps // []) | length) == 0 and ((.runner_name // "") == "") then "never"
+          else ([(.steps // [])[] | select((.conclusion // "") != "success" and (.conclusion // "") != "skipped")
+                 | .name][0] // "") end' 2>"$err") || rc=$?
+  cat "$err" >>"$LOG_FILE" 2>/dev/null || true
+  if [[ "$rc" -ne 0 ]]; then
+    if grep -q "HTTP 404" "$err" 2>/dev/null; then
+      rm -f "$err"
+      echo "gone"
+      return 0
+    fi
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
 # Did CI judge the code? Prints one word for the failing required checks:
 #   infra   — every one is a GitHub Actions job that never judged the code:
 #             either no runner ever picked it up ("The job was not acquired by
@@ -4193,14 +5037,13 @@ classify_failing_required() {
   jobs=$(echo "$checks" | jq -r '.[] | ((.url | capture("/actions/runs/[0-9]+/job/(?<j>[0-9]+)") | .j) // "none")' 2>/dev/null)
   while IFS= read -r job; do
     [[ "$job" =~ ^[0-9]+$ ]] || { echo "red"; return 0; }
-    # "never" when no runner picked the job up, otherwise the step it stopped
-    # in: the first that neither succeeded nor was skipped ("" when none).
-    if ! cut=$(gh api "repos/JakubAnderwald/drafto/actions/jobs/$job" \
-        --jq 'if ((.steps // []) | length) == 0 and ((.runner_name // "") == "") then "never"
-              else ([(.steps // [])[] | select((.conclusion // "") != "success" and (.conclusion // "") != "skipped")
-                     | .name][0] // "") end' 2>>"$LOG_FILE"); then
+    if ! cut=$(job_stopped_step "$job"); then
       echo "unknown"; return 0
     fi
+    # A deleted job (404) can't be classified either: as before ADR-0111,
+    # "unknown" leaves the card where it is for a later tick, so an Approved
+    # card isn't sent back to In Review on it.
+    [[ "$cut" == "gone" ]] && { echo "unknown"; return 0; }
     [[ "$cut" == "never" ]] && continue
     is_ci_infra_step "$cut" || { echo "red"; return 0; }
     # Only a timeout: a job someone cancelled by hand stays cancelled. The job
@@ -4237,11 +5080,12 @@ is_ci_infra_step() {
 }
 
 # The GitHub Actions run IDs behind the failing required checks, deduped, one per
-# line. Only meaningful once classify_failing_required said "infra", which
-# guarantees every one of them is an Actions job.
+# line. After an "infra" classification every one of them is an Actions job; a
+# red one a no-op fix pass left (ADR-0102) may not be, and a check with no
+# Actions run URL (an outside service's status, or none at all) is skipped.
 pr_infra_rerun_ids() {
   pr_failing_required_checks "$1" | jq -r '
-    [ .[] | (.url | capture("/actions/runs/(?<id>[0-9]+)") | .id) ] | unique[]' 2>/dev/null || true
+    [ .[] | ((.url // "") | capture("/actions/runs/(?<id>[0-9]+)")? | .id) ] | unique[]' 2>/dev/null || true
 }
 
 # Re-runs already spent on <head_sha> (state field ciRerun = "<sha>:<count>"). 0
@@ -4263,10 +5107,18 @@ ci_rerun_count() {
 # the run also carries non-required jobs (Mobile/Desktop Checks), so it waits on
 # the RUN's status, not the required checks'. The attempt is counted BEFORE
 # calling gh, so a re-run GitHub keeps refusing still spends the budget instead
-# of retrying every tick forever.
+# of retrying every tick forever. <kind> (default "infra") only words the log:
+# "noop" is red CI a no-op fix pass left as it was (recover_noop_red_ci,
+# ADR-0102), which spends the same budget.
 rerun_infra_failures() {
-  local issue_num="$1" pr_num="$2" head_sha="$3" pr_view="$4"
-  local run_ids count id status
+  local issue_num="$1" pr_num="$2" head_sha="$3" pr_view="$4" kind="${5:-infra}"
+  local run_ids count id status what why
+  what="cancelled required check(s)"
+  why="were cancelled before they ran the code (no runner, or timed out while setting up)"
+  if [[ "$kind" == "noop" ]]; then
+    what="red required check(s) a no-op fix pass left as they were"
+    why="are still red on the head a no-op fix pass left unchanged (flaky?)"
+  fi
   run_ids=$(pr_infra_rerun_ids "$pr_view")
   [[ -n "$run_ids" ]] || return 1
   while IFS= read -r id; do
@@ -4278,7 +5130,7 @@ rerun_infra_failures() {
       return 0
     fi
     if [[ "$status" != "completed" ]]; then
-      log "Issue #$issue_num: PR #$pr_num has cancelled required check(s) but run $id is still $status; re-running once it finishes"
+      log "Issue #$issue_num: PR #$pr_num has $what but run $id is still $status; re-running once it finishes"
       return 0
     fi
   done <<< "$run_ids"
@@ -4288,12 +5140,12 @@ rerun_infra_failures() {
   fi
   count=$((count + 1))
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "DRY-RUN: would re-run cancelled required checks on PR #$pr_num (run(s) $(echo "$run_ids" | tr '\n' ' '), attempt $count/$FACTORY_CI_RERUN_MAX)"
+    log "DRY-RUN: would re-run $what on PR #$pr_num (run(s) $(echo "$run_ids" | tr '\n' ' '), attempt $count/$FACTORY_CI_RERUN_MAX)"
     return 0
   fi
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" ciRerun "$head_sha:$count" \
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-  log "Issue #$issue_num: PR #$pr_num required check(s) were cancelled before they ran the code (no runner, or timed out while setting up); re-running (attempt $count/$FACTORY_CI_RERUN_MAX)"
+  log "Issue #$issue_num: PR #$pr_num required check(s) $why; re-running (attempt $count/$FACTORY_CI_RERUN_MAX)"
   while IFS= read -r id; do
     gh run rerun "$id" --failed --repo JakubAnderwald/drafto >>"$LOG_FILE" 2>&1 \
       || log "WARNING: gh run rerun $id --failed refused for PR #$pr_num (counted against the re-run budget)"
@@ -4345,6 +5197,294 @@ recover_cancelled_ci() {
   rerun_infra_failures "$issue_num" "$pr_num" "$head_sha" "$pr_view" && return 0
   log "Issue #$issue_num: PR #$pr_num required check(s) still couldn't run after $(ci_rerun_count "$issue_num" "$head_sha") re-run(s); holding in $where"
   comment_ci_infra_hold "$issue_num" "$pr_num" "$head_sha" "$pr_view" "$where"
+}
+
+# ── Red CI a no-op fix pass left as it was (ADR-0102) ───────────────────────
+# A --watch fix pass that ends `noop` on red CI found nothing in the code to
+# change. Another Claude pass on the same head and the same red checks would
+# see the same thing (#899 spent ten of them), so bash records what the pass
+# looked at (state field ciNoop) and, the next time it sees exactly that, re-runs
+# the checks itself under the ciRerun budget (FACTORY_CI_RERUN_MAX). Once that
+# is spent the card goes to Blocked with one comment. A new push changes the
+# head SHA and re-arms the card; so does clearing ciNoop by hand.
+#
+# Two refinements (ADR-0111, after #899 was parked with a green diff): a PR
+# that is behind main gets main merged in before any re-run, because a re-run
+# of a pull_request workflow tests the same stale merge ref again; and the
+# record holds the step each Actions check stopped in, so a re-run that fails
+# somewhere else (#899: SonarCloud's scan crashed, then its quality gate failed
+# on a real verdict) is a new red for the fix loop, not a repeat.
+
+# pr_ci_noop_key <pr-view-json> — "<head sha>:<entries, sorted, newline-joined>",
+# one entry per failing required check: "<name><TAB><step it stopped in>" for a
+# GitHub Actions job (job_stopped_step), "<name><TAB><TAB><job id>" (an empty
+# step, then the id in a field of its own, so no step name can be taken for
+# it) for one whose job couldn't be read this time (ci_noop_repeat reads it
+# again or compares it by id later), or the bare name for a check with no Actions job, a job no runner
+# picked up ("never": a re-run that gets a runner stops in a real step, and
+# that is no new red), a deleted one ("gone"), or one with no unfinished step.
+# With "record" as the second argument (record_ci_noop), a job no runner took
+# or a deleted one is written like an unread job instead: the no-op pass never
+# saw that check fail in a step, so a later failure in a known step must not
+# match it on the name alone.
+# Nothing when the head or the failing set is unknown. Newline, not comma: a
+# matrix job's name ("test (web, mobile)") can hold a comma, and splitting on
+# it would match the halves of a name.
+pr_ci_noop_key() {
+  local pr_view="$1" mode="${2:-}" sha checks name job step entries=""
+  sha=$(echo "$pr_view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
+  [[ -n "$sha" ]] || return 0
+  checks=$(pr_failing_required_checks "$pr_view" | jq -r '
+    .[] | [ .name, ((.url | capture("/actions/runs/[0-9]+/job/(?<j>[0-9]+)") | .j) // "") ] | @tsv' \
+    2>/dev/null || echo "")
+  [[ -n "$checks" ]] || return 0
+  while IFS=$'\t' read -r name job; do
+    [[ -n "$name" ]] || continue
+    step=""
+    if [[ "$job" =~ ^[0-9]+$ ]]; then
+      if ! step=$(job_stopped_step "$job" 2>/dev/null) \
+          || { [[ "$mode" == "record" ]] && [[ "$step" == "never" || "$step" == "gone" ]]; }; then
+        entries+="$name"$'\t\t'"$job"$'\n'
+        continue
+      fi
+      [[ "$step" == "never" || "$step" == "gone" ]] && step=""
+    fi
+    if [[ -n "$step" ]]; then
+      entries+="$name"$'\t'"$step"$'\n'
+    else
+      entries+="$name"$'\n'
+    fi
+  done <<< "$checks"
+  entries=$(printf '%s' "$entries" | LC_ALL=C sort -u)
+  [[ -n "$entries" ]] || return 0
+  echo "$sha:$entries"
+}
+
+# record_ci_noop <issue> <pr-view-json> — called by the noop arm on red CI.
+record_ci_noop() {
+  local issue_num="$1" key
+  # A job that couldn't be read, never got a runner or was deleted keeps its id
+  # ("<name><TAB><TAB><job id>"): ci_noop_repeat reads its step later, and
+  # never takes it for a step-less check.
+  key=$(pr_ci_noop_key "$2" record)
+  [[ -n "$key" ]] || return 0
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: would record ciNoop for #$issue_num ($key)"
+    return 0
+  fi
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" ciNoop "$key" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+}
+
+# ci_noop_repeat <issue> <pr-view-json> — exit 0 when the PR is red on the same
+# head SHA a no-op fix pass already saw, and every failing required check is one
+# that pass saw red. A subset counts: while a re-run is in flight its faster
+# jobs turn red again before the slower ones finish, and a re-run that greens
+# some of the checks leaves red the agent already judged. Both go to
+# rerun_infra_failures, which waits while the run is in progress.
+# Per failing check, against the record's entries of the same name:
+#   - no step on either side (a check with no Actions job, a record written
+#     before ADR-0111; now, also a job no runner took or one deleted): the
+#     same red
+#   - a step on both sides: the same red only in the same step (ADR-0111)
+#   - a job the record couldn't read (its id in a third field) is read again now; still
+#     unreadable, it matches only the same job unread now too, and a step seen
+#     now against it is no match (what the pass saw can't be known)
+#   - a job unreadable now, against a known step or another unread job: unknown
+# Any check with no match, or an unreadable record, is exit 1: the fix loop runs
+# as before. Otherwise any unknown is exit 2: a name match could park a new red
+# in Blocked unseen, and a fix pass would be spent on a GitHub hiccup, so the
+# caller skips the card until the next tick. The record is read first, so a
+# card with none, or one for another head, costs no job lookups.
+ci_noop_repeat() {
+  local issue_num="$1" pr_view="$2" sha key record verdict seen="" line name rest step uid
+  record=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+    --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.ciNoop // ""' 2>/dev/null || echo "")
+  [[ -n "$record" ]] || return 1
+  sha=$(echo "$pr_view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
+  [[ -n "$sha" && "${record%%:*}" == "$sha" ]] || return 1
+  key=$(pr_ci_noop_key "$pr_view")
+  [[ -n "$key" ]] || return 1
+  [[ "$record" == "$key" ]] && return 0
+  # Read again a job the no-op pass's record couldn't. Fields are split by
+  # hand: tab is IFS whitespace, so `read` would merge the empty step field.
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    name="${line%%$'\t'*}"
+    step="" uid=""
+    if [[ "$line" == *$'\t'* ]]; then
+      rest="${line#*$'\t'}"
+      step="$rest"
+      if [[ "$rest" == *$'\t'* ]]; then
+        step="${rest%%$'\t'*}"
+        uid="${rest#*$'\t'}"
+      fi
+    fi
+    if [[ -z "$step" && "$uid" =~ ^[0-9]+$ ]]; then
+      # Still no step for it (unreadable, no runner, deleted): it stays an
+      # unread job, which a step seen now never matches.
+      if ! step=$(job_stopped_step "$uid" 2>/dev/null) || [[ "$step" == "never" || "$step" == "gone" || -z "$step" ]]; then
+        seen+="$name"$'\t\t'"$uid"$'\n'
+        continue
+      fi
+    fi
+    if [[ -n "$step" ]]; then
+      seen+="$name"$'\t'"$step"$'\n'
+    else
+      seen+="$name"$'\n'
+    fi
+  done <<< "${record#*:}"
+  verdict=$(jq -rn --arg now "${key#*:}" --arg seen "$seen" '
+    def entry: split("\t")
+      | { name: .[0],
+          step: (if length >= 2 and .[1] != "" then .[1] else null end),
+          unread: (length >= 3), id: (.[2] // null) };
+    def rel($s; $n):
+      if $n.unread and $s.unread then (if $n.id == $s.id then "match" else "unknown" end)
+      elif $n.unread then (if $s.step == null then "match" else "unknown" end)
+      elif $s.unread then (if $n.step == null then "match" else "no" end)
+      elif $s.step == null or $n.step == null then "match"
+      elif $n.step == $s.step then "match"
+      else "no" end;
+    ($seen | split("\n") | map(select(. != "")) | map(entry)) as $s
+    | ($now | split("\n") | map(select(. != "")) | map(entry)) as $n
+    | [ $n[] | . as $e
+        | [ $s[] | select(.name == $e.name) | rel(.; $e) ] as $r
+        | if ($r | index("match")) != null then "match"
+          elif ($r | index("unknown")) != null then "unknown"
+          else "no" end ] as $v
+    | if ($v | length) == 0 or ($v | index("no")) != null then "no"
+      elif ($v | index("unknown")) != null then "unknown"
+      else "yes" end' 2>/dev/null || echo "no")
+  case "$verdict" in
+    yes) return 0 ;;
+    unknown) return 2 ;;
+  esac
+  return 1
+}
+
+# comment_ci_noop_hold <issue> <item-id> <pr> <head-sha> <pr-view-json>
+# The re-runs are spent and the checks are still red: comment once per head SHA
+# (drafto-factory-ci-noop-hold:<sha12>) with the gh run rerun commands, move the
+# card to Blocked and free its worktree slot. It holds no lock on anything a
+# person needs, and the fix agent has nothing left to try. The slot is kept
+# when the worktree holds commits the PR lacks (worktree_within_head, as
+# free_waiting_slot does): a noop pass may have committed without pushing, and
+# removing the worktree would strand them. A tick that can't
+# read the issue's comments, or can't post, leaves the card for the next tick
+# rather than park it without the notice. Those transient paths still return 0:
+# the --watch loop runs under `set -e`, and a non-zero status there would end
+# the whole tick (every later card skipped) and file a factory-failure issue.
+comment_ci_noop_hold() {
+  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5"
+  local sha12="${head_sha:0:12}" rc=0 summary commands elsewhere count tried
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: would comment on #$issue_num and move it to Blocked (red CI on ${sha12} after a no-op fix pass and the re-runs)"
+    return 0
+  fi
+  issue_marker_check "$issue_num" "drafto-factory-ci-noop-hold:$sha12" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    log "WARNING: couldn't read #$issue_num's comments (transient?); holding the card in In Review until the next tick"
+    return 0
+  fi
+  if [[ "$rc" -eq 1 ]]; then
+    count=$(ci_rerun_count "$issue_num" "$head_sha")
+    # ciRerun is one budget per head, shared with the cancelled-check path
+    # (rerun_infra_failures), so the count may include re-runs of other checks.
+    if [[ "$count" -gt 0 ]]; then
+      tried="The factory has used $count automatic re-run(s) on this commit (\`FACTORY_CI_RERUN_MAX\` is ${FACTORY_CI_RERUN_MAX:-2}, shared with re-runs of cancelled checks), and these checks are still red."
+    else
+      tried="The factory didn't re-run them (\`FACTORY_CI_RERUN_MAX\` is ${FACTORY_CI_RERUN_MAX:-2}, or none of them is a GitHub Actions job)."
+    fi
+    summary=$(pr_failing_required_summary "$pr_view" | sed 's/^/- /')
+    commands=$(pr_infra_rerun_ids "$pr_view" | sed 's/^/gh run rerun /; s/$/ --failed --repo JakubAnderwald\/drafto/')
+    # A red check with no Actions run behind it (an outside service's status)
+    # has no gh command: name it, so the operator re-runs it where it runs.
+    elsewhere=$(pr_failing_required_checks "$pr_view" | jq -r '
+      .[] | select((.url // "") | test("/actions/runs/[0-9]+") | not)
+      | "# " + .name + ": not a GitHub Actions job; re-run it where it runs"' 2>/dev/null || echo "")
+    if [[ -n "$elsewhere" && -n "$commands" ]]; then
+      commands+=$'\n'"$elsewhere"
+    elif [[ -n "$elsewhere" ]]; then
+      commands="$elsewhere"
+    fi
+    if ! gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
+      --body "🏭 **CI is still red on \`$sha12\`, and the fix agent found nothing to change.**
+
+A fix pass on PR #$pr_num ended \`noop\` with these required checks red:
+
+$summary
+
+$tried To try them again:
+
+\`\`\`bash
+$commands
+\`\`\`
+
+The card is in **Blocked** and its worktree slot is free. Push a fix and drag the \
+card back to **In Review** (the new commit re-arms the factory), or re-run the \
+checks and drag the card back once they're green. To give the fix agent another pass on this same commit, clear \
+the record first: \`node scripts/lib/state-cli.mjs factory:set-issue-field $issue_num ciNoop \"\" --state-file logs/factory-state.json\` \
+in \`drafto-factory\`.
+
+<!-- drafto-factory-ci-noop-hold:$sha12 -->" >>"$LOG_FILE" 2>&1; then
+      log "WARNING: couldn't post the red-CI hold notice on #$issue_num (transient?); holding the card in In Review until the next tick"
+      return 0
+    fi
+  fi
+  transition_status "$item_id" "$issue_num" "Blocked" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastError \
+    "red CI on $sha12: a no-op fix pass and the re-runs left it red" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  if ! worktree_within_head "$issue_num" "$head_sha"; then
+    logerr "Issue #$issue_num: parked in Blocked, but its worktree has commits the PR lacks; keeping its slot"
+    return 0
+  fi
+  release_slot_and_worktree "$issue_num"
+}
+
+# clear_ci_noop <issue> — forget the no-op record (ADR-0102) when a card is
+# handed back to In Review for red CI from a later column (--release, the
+# Testing stage). The hand-back promises the fix loop, and without this the
+# record would send the card straight to Blocked on the same head.
+clear_ci_noop() {
+  local issue_num="$1"
+  [[ "${DRY_RUN:-0}" -eq 1 ]] && return 0
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" ciNoop "" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+}
+
+# recover_noop_red_ci <issue> <item-id> <pr> <head-sha> <pr-view-json> — --watch,
+# once ci_noop_repeat matched. A PR behind main gets main merged in first
+# (ADR-0111): code the PR never touched can be red only because main has since
+# changed it, and a re-run would test the same stale merge again. Otherwise,
+# or once the branch-update budget is spent, re-run the red checks (no Claude
+# run, no fix attempt), or, the re-run budget spent too, comment once and park
+# the card in Blocked.
+recover_noop_red_ci() {
+  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5" behind from
+  behind=$(pr_behind_main "$head_sha")
+  # The compare failed on a head an update was already accepted from: the
+  # snapshot may be lagging behind the merge, and a re-run or a park would act
+  # on the head it replaced. Wait for a tick that can tell; with no update from
+  # this head, a failed compare goes on to the re-runs as before.
+  if [[ -z "$behind" ]]; then
+    from=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")
+    if [[ -n "$from" && "$from" == "$head_sha" ]]; then
+      log "Issue #$issue_num: couldn't compare PR #$pr_num with main, and an update from ${head_sha:0:12} was accepted; waiting for a tick that can tell before any re-run"
+      return 0
+    fi
+  fi
+  if [[ -n "$behind" && "$behind" -gt 0 ]]; then
+    log "Issue #$issue_num: PR #$pr_num is red on ${head_sha:0:12} with the checks a no-op fix pass already looked at, and $behind commit(s) behind main; updating the branch before any re-run (ADR-0111)"
+    update_behind_pr "$issue_num" "$pr_num" "$head_sha" "$behind" "instead of re-running a no-op red" 1
+    [[ "$BRANCH_UPDATE_RESULT" == "skipped" ]] || return 0
+  fi
+  log "Issue #$issue_num: PR #$pr_num is red on ${head_sha:0:12} with the checks a no-op fix pass already looked at; re-running them in bash, no Claude run (ADR-0102)"
+  rerun_infra_failures "$issue_num" "$pr_num" "$head_sha" "$pr_view" noop && return 0
+  log "Issue #$issue_num: PR #$pr_num required check(s) still red after $(ci_rerun_count "$issue_num" "$head_sha") re-run(s); moving to Blocked"
+  comment_ci_noop_hold "$issue_num" "$item_id" "$pr_num" "$head_sha" "$pr_view"
 }
 
 # Which beta lanes may be dispatched for an In Test card, given the platforms in
@@ -5492,15 +6632,14 @@ intest_handoff() {
   log "Issue #$issue_num: scenario for ${head_sha:0:12} in $diff_mode mode${mode_reason:+ ($mode_reason)}"
   claude_input=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
     "$(cat "$INTEST_PROMPT_FILE")" "$bundle")
-  # --model only when FACTORY_INTEST_MODEL is set (ADR-0080).
-  local model_args=()
-  if [[ -n "${FACTORY_INTEST_MODEL:-}" ]]; then model_args=(--model "$FACTORY_INTEST_MODEL"); fi
-  log "Invoking claude for #$issue_num (In Test scenario, cap ${INTEST_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT, model=${FACTORY_INTEST_MODEL:-default})"
+  # FACTORY_INTEST_MODEL when set, FACTORY_MODEL otherwise (ADR-0080, ADR-0101).
+  local intest_model="${FACTORY_INTEST_MODEL:-${FACTORY_MODEL:-opus[1m]}}"
+  log "Invoking claude for #$issue_num (In Test scenario, cap ${INTEST_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT, model=$intest_model)"
   out_file=$(mktemp -t factory-agent-intest.XXXXXX)
   start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   # Read-only stage: runs in the factory checkout on main, no worktree, no slot.
   ( cd "$REPO_ROOT" && CLAUDE_CALL_TIMEOUT_SEC="$INTEST_TIMEOUT_SEC" \
-      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$claude_input" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config ${model_args[@]+"${model_args[@]}"} ) \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$claude_input" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config --model "$intest_model" ) \
       >"$out_file" 2>>"$LOG_FILE" || exit_code=$?
 
   if [[ $exit_code -ne 0 ]]; then
@@ -5791,7 +6930,11 @@ run_browser_task() {
   input=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
     "$(cat "$prompt_file")" "$bundle")
   start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  log "Invoking the browser runner ($kind, session $uuid, cap ${FACTORY_BROWSER_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT, model=${FACTORY_BROWSER_MODEL:-default})"
+  # FACTORY_BROWSER_MODEL when set, FACTORY_MODEL otherwise (ADR-0080, ADR-0101).
+  # --setting-sources "" below drops ~/.claude/settings.json, so without
+  # --model the runner would fall back to the CLI's built-in default.
+  local runner_model="${FACTORY_BROWSER_MODEL:-${FACTORY_MODEL:-opus[1m]}}"
+  log "Invoking the browser runner ($kind, session $uuid, cap ${FACTORY_BROWSER_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT, model=$runner_model)"
   # Nothing but this prompt and the guard's settings reach the runner. cwd is
   # an empty directory OUTSIDE the repo (Claude Code walks up from its cwd for
   # CLAUDE.md files and project settings); --setting-sources "" drops the user,
@@ -5813,13 +6956,10 @@ run_browser_task() {
   # account's password, and argv is visible to `ps`.
   # --tools is "" (Chrome only) unless the run has dev-inspect, which adds Bash;
   # the guard's Bash hook allows that one command and nothing else (ADR-0073).
-  # --model only when FACTORY_BROWSER_MODEL is set (ADR-0080).
-  local model_args=()
-  if [[ -n "${FACTORY_BROWSER_MODEL:-}" ]]; then model_args=(--model "$FACTORY_BROWSER_MODEL"); fi
   ( cd "$cwd" && printf '%s' "$input" | PATH="$path_prefix$PATH" CLAUDE_CALL_TIMEOUT_SEC="$FACTORY_BROWSER_TIMEOUT_SEC" \
       node "$SCRIPT_DIR/lib/run-claude.mjs" -p --chrome --permission-mode dontAsk --tools "$tools" \
       --allowedTools "$allowed" --setting-sources "" --strict-mcp-config --settings "$settings" \
-      --session-id "$uuid" ${model_args[@]+"${model_args[@]}"} --effort "$FACTORY_PLAN_EFFORT" ) >"$BROWSER_OUT" 2>>"$LOG_FILE" || exit_code=$?
+      --session-id "$uuid" --model "$runner_model" --effort "$FACTORY_PLAN_EFFORT" ) >"$BROWSER_OUT" 2>>"$LOG_FILE" || exit_code=$?
   browser_capabilities_cleanup "$run_dir"
   # The runner's output becomes a comment: the accounts' emails come out of it
   # here, once, before the report is rendered or read by the verification
@@ -6005,6 +7145,43 @@ evidence_ocr_bin() {
   return 1
 }
 
+# evidence_ocr_provision — build the OCR helper evidence_ocr_bin uses when it
+# is missing or older than ocr.swift, in the background, detached from this
+# tick (evidence_ocr_spawn), so a --watch tick never waits for swiftc. For the
+# device lane (ADR-0106): its screenshots are published from --watch, with
+# --no-compile, and nothing else builds the helper on a Mac mini whose browser
+# runner is off. One build at a time: "$bin.building" younger than 10 minutes
+# means one is under way. The scan itself stays mandatory: without the helper
+# evidence-upload.mjs publishes nothing (ocr-missing). Returns 1 when it
+# can't build (no swiftc, no ocr.swift).
+evidence_ocr_provision() {
+  local src="$REPO_ROOT/apps/desktop/e2e/in-test/lib/ocr.swift" bin="$LOG_DIR/bin/ocr"
+  [[ "$FACTORY_EVIDENCE_UPLOAD" == "1" ]] || return 0
+  [[ ! -x "$bin" || "$src" -nt "$bin" ]] || return 0
+  [[ -f "$src" ]] && type -P swiftc >/dev/null 2>&1 || return 1
+  [[ -z "$(find "$bin.building" -mmin -10 2>/dev/null)" ]] || return 0
+  mkdir -p "$LOG_DIR/bin" 2>>"$LOG_FILE" && : >"$bin.building" 2>>"$LOG_FILE" || return 1
+  if ! evidence_ocr_spawn "$src" "$bin"; then
+    rm -f "$bin.building"
+    return 1
+  fi
+  log "Building the OCR helper that scans screenshots for secrets in the background ($bin)"
+  return 0
+}
+
+# evidence_ocr_spawn <src> <bin> — swiftc -O <src> → <bin> (via <bin>.tmp,
+# under the same 300-second cap as evidence_ocr_bin) in its own process group,
+# so it outlives the tick; it removes <bin>.building when done.
+evidence_ocr_spawn() {
+  # shellcheck disable=SC2016 # expanded by the detached sh, not here
+  local sh='"$0" "$1" 300 swiftc -O -o "$3.tmp" "$2" && mv "$3.tmp" "$3"; rm -f "$3.tmp" "$3.building"'
+  node -e 'const [log, cmd, ...args] = process.argv.slice(1);
+    const fd = require("node:fs").openSync(log, "a");
+    require("node:child_process").spawn(cmd, args, { detached: true, stdio: ["ignore", fd, fd] }).unref();' \
+    "$LOG_FILE" /bin/sh -c "$sh" "$(type -P node)" "$SCRIPT_DIR/lib/run-with-timeout.mjs" "$1" "$2" \
+    2>>"$LOG_FILE"
+}
+
 # browser_guard_log <run-dir> — the run's guard decision log, from the session
 # id run_browser_task wrote; fails when there is none.
 browser_guard_log() {
@@ -6015,8 +7192,10 @@ browser_guard_log() {
 }
 
 # evidence_upload <issue> <head-sha> <run-id> <evidence-dir> <guard-log>
-#   <render-json> <account-file> <out> [<bypass-file> <signin-key-file> [--no-compile]]
-# Publish one browser run's screenshots (evidence-upload.mjs upload). The node
+#   <render-json> <account-file> <out> [<bypass-file> <signin-key-file>
+#   [--no-compile|"" [<source>]]]
+# Publish one run's screenshots (evidence-upload.mjs upload): a browser run's
+# by default, a device run's with <source> device (ADR-0106). The node
 # side refuses for itself when the switch is off, the render was withheld, the
 # selftest hasn't passed or the OCR helper is missing, and writes why to
 # <out>; a retry reuses <out> or the run's ref, so it never pushes twice. Each
@@ -6027,13 +7206,13 @@ browser_guard_log() {
 evidence_upload() {
   local issue_num="$1" head_sha="$2" run_id="$3" evidence_dir="$4" guard_log="$5"
   local render_json="$6" account="$7" out="$8" bypass="${9:-}" signin_key="${10:-}"
-  local compile="${11:-}" ocr="" summary
+  local compile="${11:-}" source="${12:-browser}" ocr="" summary
   if [[ "$FACTORY_EVIDENCE_UPLOAD" == "1" ]] && ! ocr=$(evidence_ocr_bin $compile); then
     ocr=""
     log "WARNING: the OCR helper that scans screenshots for secrets isn't available (swiftc?); #$issue_num's screenshots stay on the Mac mini"
   fi
   if summary=$(node "$SCRIPT_DIR/lib/evidence-upload.mjs" upload --issue "$issue_num" --sha "$head_sha" \
-      --run-id "$run_id" --evidence-dir "$evidence_dir" --source browser --guard-log "$guard_log" \
+      --run-id "$run_id" --evidence-dir "$evidence_dir" --source "$source" --guard-log "$guard_log" \
       --render-json "$render_json" --account-file "$account" --ocr "$ocr" \
       --bypass-file "$bypass" --signin-key-file "$signin_key" \
       --log-dir "$LOG_DIR" --repo-root "$REPO_ROOT" --out "$out" 2>>"$LOG_FILE") && [[ -s "$out" ]]; then
@@ -6908,8 +8087,8 @@ plan_probe_browser_run() {
 # $1 issue, $2 pr-num, $3 pr obj, $4 head sha, $5 changed files.
 review_stage() {
   local issue_num="$1" pr_num="$2" pr_obj="$3" head_sha="$4" diff_files="$5"
-  local issue_record comments_json plan_json pr_diff bundle claude_input
-  local out_file start_iso exit_code=0
+  local issue_record comments_json plan_json pr_diff file_stats bundle claude_input
+  local review_mode out_file start_iso exit_code=0
 
   # Every DETERMINISTIC failure below records the SHA before returning. Skipping
   # the record would leave lastReviewSha != headRefOid forever: the caller
@@ -6932,28 +8111,42 @@ review_stage() {
   [[ -n "$comments_json" ]] || comments_json="[]"
   plan_json=$(extract_plan_comment "$comments_json")
   [[ -n "$plan_json" ]] || plan_json="null"
+  # The file listing is fetched every time, whatever the diff's size: the
+  # bundle, not bash, decides whether the reviewer gets the diff inline or this
+  # list. `gh pr diff` fails with HTTP 406 on a diff over 300 files or 20,000
+  # lines; the listing still works then, so that PR is reviewed from the list.
   pr_diff=$(gh pr diff "$pr_num" --repo JakubAnderwald/drafto 2>>"$LOG_FILE" || echo "")
-  if [[ -z "$pr_diff" ]]; then
+  # A listing cut short by a failed page is dropped, not half-used.
+  file_stats=""
+  if ! file_stats=$(pr_file_stats "$pr_num"); then file_stats=""; fi
+  if [[ -z "$pr_diff" && -z "$file_stats" ]]; then
     log "WARNING: empty diff for PR #$pr_num; skipping review"
     review_record_sha "$issue_num" "$head_sha"
     return 0
   fi
 
   if ! bundle=$(build_review_bundle "$issue_record" "$plan_json" "$pr_obj" "$pr_diff" \
-      "$diff_files" "$head_sha"); then
+      "$diff_files" "$head_sha" "$file_stats"); then
     log "ERROR: build_review_bundle failed for #$issue_num; skipping review"
     review_record_sha "$issue_num" "$head_sha"
     return 0
   fi
+  review_mode=$(printf '%s' "$bundle" | jq -r '.reviewDiffMode // "inline"' 2>/dev/null || echo "inline")
+  if [[ "$review_mode" == "file-list" ]]; then
+    log "Issue #$issue_num: PR #$pr_num's diff is too large to send inline; reviewing in file-list mode ($(printf '%s' "$bundle" | jq -r '(.prFileStats | length) + (.prFileStatsOmitted // 0)' 2>/dev/null || echo '?') files)"
+  fi
 
   claude_input=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
     "$(cat "$REVIEW_PROMPT_FILE")" "$bundle")
-  log "Invoking claude for #$issue_num (code review of PR #$pr_num @ ${head_sha:0:12}, cap ${REVIEW_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT)"
+  log "Invoking claude for #$issue_num (code review of PR #$pr_num @ ${head_sha:0:12}, cap ${REVIEW_TIMEOUT_SEC}s, effort=$FACTORY_PLAN_EFFORT, model=${FACTORY_MODEL:-opus[1m]})"
   out_file=$(mktemp -t factory-agent-review.XXXXXX)
   start_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   # Read-only stage: runs in the factory checkout on main, no worktree, no slot.
-  ( cd "$REPO_ROOT" && CLAUDE_CALL_TIMEOUT_SEC="$REVIEW_TIMEOUT_SEC" \
-      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$claude_input" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config ) \
+  # The prompt goes in on stdin, not argv, as in run_browser_task: an inline
+  # diff of up to 200 KB or a long file list would otherwise ride in one argv
+  # element, and exec fails with E2BIG once the whole prompt passes ARG_MAX.
+  ( cd "$REPO_ROOT" && printf '%s' "$claude_input" | CLAUDE_CALL_TIMEOUT_SEC="$REVIEW_TIMEOUT_SEC" \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config --model "${FACTORY_MODEL:-opus[1m]}" ) \
       >"$out_file" 2>>"$LOG_FILE" || exit_code=$?
 
   if [[ $exit_code -ne 0 ]]; then
@@ -7032,6 +8225,18 @@ review_record_sha() {
   [[ -n "$head_sha" ]] || return 0
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" \
     lastReviewSha "$head_sha" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+}
+
+# Print PR <pr-num>'s changed files as `status<TAB>path<TAB>additions<TAB>
+# deletions` lines, from the REST files endpoint, paginated. That endpoint lists
+# up to 3000 files and never refuses a large diff, where `gh pr diff` (with or
+# without --name-only) fails with HTTP 406 on a diff over 300 files or 20,000
+# lines, and `gh pr view --json files` stops at 100. Same call as
+# claimedVersions in lib/migration-renumber.mjs. Non-zero when the call fails.
+pr_file_stats() {
+  local pr_num="$1"
+  gh api --paginate "repos/JakubAnderwald/drafto/pulls/$pr_num/files" \
+    --jq '.[]|[.status,.filename,.additions,.deletions]|@tsv' 2>>"$LOG_FILE"
 }
 
 # Does PR <pr-num>'s conversation carry <marker>? The PR-comment analogue of
@@ -7208,12 +8413,14 @@ cr_coverage_note() {
 # Seams for the lane waves: verify_lane_states reads each lane's result for the
 # head; verify_work_lanes starts or polls the lanes; verify_stop_lanes kills a
 # lane whose card leaves Testing. VERIFY_BUILT_LANES lists the lanes that
-# exist (both are built): a lane missing from it reads skipped:not-built, so it
-# never holds a Testing card. The shell lane runs detached (verify_shell_*); the
-# browser lane (verify_browser_*) queues a candidate for --browser, where
-# browser_run's verify kind records its result.
+# exist (all three are built): a lane missing from it reads skipped:not-built,
+# so it never holds a Testing card. The shell lane runs detached
+# (verify_shell_*); the browser lane (verify_browser_*) queues a candidate for
+# --browser, where browser_run's verify kind records its result; the device
+# lane (verify_device_*, ADR-0106) runs detached too, but holds the card only
+# FACTORY_VERIFY_DEVICE_WAIT_MIN and reports a late result as a follow-up.
 VERIFY_DIR="$LOG_DIR/verify"
-VERIFY_BUILT_LANES="shell,browser"
+VERIFY_BUILT_LANES="shell,browser,device"
 VERIFY_COLUMN_READY=""  # per-tick cache: "" unknown, 1 ready, 0 not ready
 
 # Can a card be moved into Testing at all? The board needs the Testing option
@@ -7276,9 +8483,11 @@ verify_target_status() {
   [[ "$report_sha" != "$head_sha" ]]
 }
 
-# Is <lane> (shell|browser) in FACTORY_VERIFY_LANES?
+# Is <lane> (shell|browser|device) in FACTORY_VERIFY_LANES? The device lane
+# also needs FACTORY_VERIFY_DEVICE=1 (ADR-0106).
 verify_lane_enabled() {
-  [[ ",$FACTORY_VERIFY_LANES," == *",$1,"* ]]
+  [[ ",$FACTORY_VERIFY_LANES," == *",$1,"* ]] || return 1
+  [[ "$1" != "device" || "${FACTORY_VERIFY_DEVICE:-0}" == "1" ]]
 }
 
 # verify_sha_value <record> <sha> — the "<x>" of a "<sha>:<x>" state record when
@@ -7297,17 +8506,26 @@ verify_sha_count() {
 }
 
 # verify_lane_states <state-json> <head-sha> <enabled 0|1> — the lanes' states
-# for <head-sha> as {"shell":…,"browser":…}, the SHA stripped (the tokens
+# for <head-sha> as {"shell":…,"browser":…,"device":…}, the SHA stripped (the tokens
 # verify-report.mjs renders). A lane's own record for this head wins; without
 # one it is skipped:verification-off when verification is off,
 # skipped:lane-off when FACTORY_VERIFY_LANES leaves it out, skipped:not-built
 # until its wave lands, and `none` (still to run) otherwise. Stdout is the value.
 verify_lane_states() {
   local state_json="$1" head_sha="$2" enabled="$3" lane field rec state out='{}'
-  for lane in shell browser; do
-    case "$lane" in shell) field=verifyShell ;; browser) field=verifyBrowser ;; esac
+  for lane in shell browser device; do
+    case "$lane" in
+      shell) field=verifyShell ;;
+      browser) field=verifyBrowser ;;
+      device) field=verifyDevice ;;
+    esac
     rec=$(echo "$state_json" | jq -r --arg f "$field" '.[$f] // ""' 2>/dev/null || echo "")
     state=$(verify_sha_value "$rec" "$head_sha")
+    # The device lane's lane-off / not-built records (verify_begin_round) are
+    # for the In Test pass: in Testing, they are re-derived from the settings.
+    if [[ "$lane" == "device" && ( "$state" == "skipped:lane-off" || "$state" == "skipped:not-built" ) ]]; then
+      state=""
+    fi
     if [[ -z "$state" ]]; then
       if [[ "$enabled" != "1" ]]; then
         state="skipped:verification-off"
@@ -7350,7 +8568,7 @@ verify_cr_note() {
 # here but at the promotion to In Test, so a card that keeps bouncing between
 # Testing and In Review still spends its fix budget and ends in Blocked (#463).
 verify_begin_round() {
-  local issue_num="$1" head_sha="$2" cr_note="$3" state_json="$4" now hwm
+  local issue_num="$1" head_sha="$2" cr_note="$3" state_json="$4" now hwm dev_rec
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifySha "$head_sha" \
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
@@ -7358,6 +8576,26 @@ verify_begin_round() {
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyCrNote "$head_sha:$cr_note" \
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  # The device lane (ADR-0106) says so for the round when it is off or not
+  # built, so the In Test pass (verify_device_intest_work) can tell a round
+  # that started without the lane from one whose lane recorded nothing yet,
+  # and switching the lane on later starts nothing for this round from In
+  # Test. Only when the head has no device record: a result already there
+  # (a card back in Testing on the same commit) is kept. With the lane on, an
+  # earlier round's lane-off / not-built record for this head is cleared. In
+  # Testing itself verify_lane_states re-derives those two values live.
+  dev_rec=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
+  if ! verify_lane_enabled device || [[ ",$VERIFY_BUILT_LANES," != *",device,"* ]]; then
+    if [[ -z "$dev_rec" ]]; then
+      dev_rec="skipped:lane-off"
+      verify_lane_enabled device && dev_rec="skipped:not-built"
+      node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyDevice \
+        "$head_sha:$dev_rec" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+    fi
+  elif [[ "$dev_rec" == "skipped:lane-off" || "$dev_rec" == "skipped:not-built" ]]; then
+    node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyDevice "" \
+      --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  fi
   hwm=$(echo "$state_json" | jq -r '.lastFeedbackAt // ""' 2>/dev/null || echo "")
   if [[ -z "$hwm" || "$hwm" == "null" ]]; then
     node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastFeedbackAt "$now" \
@@ -7423,7 +8661,8 @@ verify_enter() {
 # Seam: start or poll the verification lanes for one card. The shell lane
 # starts here (verify_shell_work: verify-lane.mjs start when its state for
 # <head-sha> isn't terminal); the browser lane queues its
-# `verify:<issue>:<pr>:<sha>` candidate for --browser (verify_browser_work).
+# `verify:<issue>:<pr>:<sha>` candidate for --browser (verify_browser_work);
+# the device lane starts here too (verify_device_work: device-lane.mjs start).
 # Commentary like the rest of the stage: it must never fail the tick. Args:
 # <issue> <pr> <head-sha> <platforms-json> <lane-states-json>, where the
 # platforms are the verification variant (VERIFY_LANE_PLATFORMS: a
@@ -7431,6 +8670,7 @@ verify_enter() {
 verify_work_lanes() {
   verify_shell_work "$@" || true
   verify_browser_work "$@" || true
+  verify_device_work "$@" || true
   return 0
 }
 
@@ -7440,10 +8680,15 @@ verify_work_lanes() {
 # nothing runs. verify_shell_stop kills the shell lane here; housekeeping also
 # kills a run whose card left Testing, so this is the prompt path, not the only
 # one. verify_browser_stop drops the card's browser candidate (a browser run is
-# never in flight while --watch runs). Args: <issue> <head-sha> <reason>.
+# never in flight while --watch runs). verify_device_stop stops a device run
+# only for the reasons that leave its results without a reader (a hand-back,
+# feedback, verification off); a promotion at the hold cap or with the other
+# lanes done lets it run on into In Test (ADR-0106 decision 6). Args: <issue>
+# <head-sha> <reason>.
 verify_stop_lanes() {
   verify_shell_stop "$@" || true
   verify_browser_stop "$@" || true
+  verify_device_stop "$@" || true
   return 0
 }
 
@@ -7486,7 +8731,8 @@ verify_shell_work() {
       --repo-root "$REPO_ROOT" --run-root "$VERIFY_DIR" --prompt-file "$VERIFY_PROMPT_FILE" \
       --account-file "$FACTORY_BROWSER_ACCOUNT_FILE" \
       --signin-key-file "$FACTORY_BROWSER_SIGNIN_KEY_FILE" --signin-lease-file "$SIGNIN_LEASE_FILE" \
-      --effort "${FACTORY_PLAN_EFFORT:-xhigh}" --install-timeout-sec "${INSTALL_TIMEOUT_SEC:-600}" \
+      --effort "${FACTORY_PLAN_EFFORT:-xhigh}" --model "${FACTORY_MODEL:-opus[1m]}" \
+      --install-timeout-sec "${INSTALL_TIMEOUT_SEC:-600}" \
       --min-free-disk-gb "${FACTORY_MIN_FREE_DISK_GB:-3}" 2>>"$LOG_FILE"); then
     log "WARNING: issue #$issue_num: the verification shell lane couldn't be started (non-fatal; retried next tick)"
     return 0
@@ -7778,6 +9024,935 @@ verify_browser_preflight_reason() {
   esac
 }
 
+# ── The device lane (ADR-0106) ─────────────────────────────────────────────
+# scripts/lib/device-lane.mjs: a node supervisor builds a dev-backed app from
+# the PR head and runs the repo's Maestro flows on a headless Android emulator
+# and an iOS simulator, one at a time. No claude session touches a device.
+# Like the shell lane it never blocks the tick: verify_device_work starts it,
+# verify_device_housekeeping (top of --watch) collects it and posts its
+# follow-up comment, verify_device_stop stops it. Unlike the other lanes it
+# holds a Testing card only FACTORY_VERIFY_DEVICE_WAIT_MIN (verify-decide.mjs's
+# async lanes): a run still going then carries on into In Test, the report's
+# device rows read "running — results follow", and the run's results arrive as
+# one follow-up comment (device_post_followup). Nothing here moves a card, and
+# nothing is posted for a commit that is no longer the PR head.
+
+# The device lane's ledger (device-lane.mjs ledgerPath): {inFlight, attempts,
+# last: {<issue>: {sha, runId, runDir, state, finishedAt}}}. It exists once the
+# lane has started a run, so its absence means there is nothing to collect.
+verify_device_ledger() {
+  printf '%s\n' "$REPO_ROOT/logs/factory/device/ledger.json"
+}
+
+# verify_device_record <issue> <head-sha> <state> [<run-dir>] — the device
+# lane's state for <head-sha> as verify_lane_states reads it
+# (verifyDevice="<sha>:<state>"). A new run's dir goes in the same write
+# (verifyDeviceRunDir, one factory:set-issue-fields), so a run is never
+# recorded without its dir or the other way round; a failed write is tried
+# once more. A state recorded without one (a deferral, a refusal) keeps the
+# last run's dir, so its results stay readable. Nothing reads a dir blindly:
+# verify_compose_report passes it only for a state that has a run, the
+# renderer ignores a device-output.json for another commit, and
+# verify_device_collect matches the ledger's run dir exactly (a run the record
+# never reached is adopted from the ledger: verify_device_work,
+# verify_device_collect). Returns 1 when the state couldn't be written.
+# Nothing in a dry run.
+verify_device_record() {
+  local issue_num="$1" head_sha="$2" st="$3" run_dir="${4:-}" try
+  [[ "$DRY_RUN" -eq 0 ]] || return 0
+  local -a fields=(verifyDevice "$head_sha:$st")
+  [[ -z "$run_dir" ]] || fields+=(verifyDeviceRunDir "$run_dir")
+  for try in 1 2; do
+    if node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-fields "$issue_num" "${fields[@]}" \
+        --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1; then
+      break
+    fi
+    if [[ "$try" -eq 2 ]]; then
+      log "WARNING: couldn't record #$issue_num's device lane state for ${head_sha:0:12} ($st)"
+      return 1
+    fi
+  done
+  log "Issue #$issue_num: device lane for ${head_sha:0:12}: $st"
+  return 0
+}
+
+# verify_device_state_from_run <issue> <head-sha> <state> <run-dir> — did the
+# run in <run-dir> produce the device lane's <state> for <head-sha>? `running`
+# is only ever written by a start, with its run's dir. Any other state must be
+# how the ledger's last run for <issue> ended (verify_device_outcome_state),
+# for that commit and that dir; a refusal recorded later beside the kept dir
+# (unavailable:no-account, …) isn't. Exit 0 yes, 1 no.
+verify_device_state_from_run() {
+  local issue_num="$1" head_sha="$2" st="$3" run_dir="$4" ledger last
+  [[ "$st" != "running" ]] || return 0
+  ledger=$(verify_device_ledger)
+  [[ -f "$ledger" ]] || return 1
+  last=$(jq -c --arg i "$issue_num" '.last[$i] // {}' "$ledger" 2>/dev/null || echo "{}")
+  [[ "$(echo "$last" | jq -r '.sha // ""' 2>/dev/null)" == "$head_sha" \
+    && "$(echo "$last" | jq -r '.runDir // ""' 2>/dev/null)" == "$run_dir" ]] || return 1
+  [[ "$(verify_device_outcome_state "$(echo "$last" | jq -r '.state // ""' 2>/dev/null)")" == "$st" ]]
+}
+
+# verify_device_report_posted <issue> <head-sha> — the verification report for
+# <head-sha> is on the issue. If it showed the device run's finished results
+# (verify_compose_report's report-composed.pending in the round's run dir), mark
+# them as reported, so the follow-up isn't posted as well (verify_device_collect).
+verify_device_report_posted() {
+  local issue_num="$1" head_sha="$2" run_dir
+  run_dir=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" --state-file "$STATE_FILE" \
+    2>>"$LOG_FILE" | jq -r '.verifyDeviceRunDir // ""' 2>/dev/null || echo "")
+  [[ -n "$run_dir" && -f "$run_dir/report-composed.pending" ]] || return 0
+  [[ "$(head -1 "$run_dir/report-composed.pending" 2>/dev/null)" == "$head_sha" ]] || return 0
+  mv "$run_dir/report-composed.pending" "$run_dir/report-composed" 2>>"$LOG_FILE" || true
+  return 0
+}
+
+# verify_device_report_retry_pending <issue> <sha> <run-dir> <state-json> — a
+# report composed for <sha> showing this run's finished results
+# (report-composed.pending) couldn't be posted, and verify_report_retry will
+# try it again: its saved body still carries them, so the follow-up must wait
+# for it rather than post the same results first. Fails once the report is
+# posted (verify_device_report_posted then leaves report-composed and the run
+# is recorded :in-report), the body is gone or the retries are spent.
+verify_device_report_retry_pending() {
+  local issue_num="$1" sha="$2" run_dir="$3" state_json="$4" body_file n
+  [[ -f "$run_dir/report-composed.pending" ]] || return 1
+  [[ "$(head -1 "$run_dir/report-composed.pending" 2>/dev/null)" == "$sha" ]] || return 1
+  [[ "$(echo "$state_json" | jq -r '.verifyReportSha // ""' 2>/dev/null)" != "$sha" ]] || return 1
+  body_file="$VERIFY_DIR/report-$issue_num-$sha.md"
+  [[ -s "$body_file" ]] || return 1
+  n=$(verify_sha_count "$(echo "$state_json" | jq -r '.verifyReportPosts // ""' 2>/dev/null || echo "")" "$sha")
+  [[ "$n" -lt "$VERIFY_REPORT_POST_MAX" ]]
+}
+
+# verify_device_scenario_file <issue> <head-sha> — the In Test scenario's mobile
+# sections for <head-sha> (device-lane.mjs scenario-file: the factory's OWNER
+# scenario comment with this exact full-SHA marker, never the fallback; only
+# its iOS, Android and mobile `###` sections) in a mode-600 temp file under the
+# device lane's log dir. Prints the file's path, or nothing (and leaves no
+# file) when there are no such sections or the comments can't be read: the
+# repo flows run without them. The caller passes it to `start
+# --scenario-file`, which copies the sections into the run, then removes it.
+# Only with FACTORY_DEVICE_SCENARIO=1 (read by device-lane.mjs too): off, it
+# fetches nothing and prints nothing, so the lane runs exactly as without it.
+verify_device_scenario_file() {
+  local issue_num="$1" head_sha="$2" dir file comments_json
+  [[ "${FACTORY_DEVICE_SCENARIO:-0}" == "1" ]] || return 0
+  dir="$(dirname "$(verify_device_ledger)")"
+  mkdir -p "$dir" 2>>"$LOG_FILE" || return 0
+  comments_json=$(fetch_issue_comments "$issue_num" 2>>"$LOG_FILE") || return 0
+  file=$(umask 077 && mktemp "$dir/scenario-${issue_num}-XXXXXX" 2>>"$LOG_FILE") || return 0
+  if printf '%s' "$comments_json" | node "$SCRIPT_DIR/lib/device-lane.mjs" scenario-file \
+      --sha "$head_sha" --out "$file" >/dev/null 2>>"$LOG_FILE" && [[ -s "$file" ]]; then
+    printf '%s\n' "$file"
+  else
+    rm -f "$file"
+  fi
+  return 0
+}
+
+# verify_device_work <issue> <pr> <head-sha> <platforms-json> <lane-states-json>
+# Start the device lane for <head-sha> (device-lane.mjs start --trigger
+# testing) unless its state is terminal or a run is already going. Only a PR
+# that changes the mobile app runs it: <platforms-json> is the verification
+# variant, whose mobile is true for apps/mobile/ or packages/shared/
+# (derive-platforms); anything else ends the lane as skipped:not-applicable at
+# once, without a lookup, so a web card is never held by another card's run.
+# device-lane.mjs re-checks with the device plan (a change only under
+# apps/mobile/store/ is not applicable either). A deferral (deferred:busy,
+# beta-build, memory, disk) is tried again next tick, like the shell lane's;
+# a refusal that waiting can't fix ends the lane. Never fails the tick.
+verify_device_work() {
+  local issue_num="$1" pr_num="$2" head_sha="$3" platforms="${4:-}" lanes="${5:-}"
+  local state mobile out started reason rec run_dir scenario_file
+  local scenario_args=()
+  [[ -n "$platforms" ]] || platforms='{}'
+  [[ -n "$lanes" ]] || lanes='{}'
+  verify_lane_enabled device || return 0
+  [[ ",$VERIFY_BUILT_LANES," == *",device,"* ]] || return 0
+  state=$(echo "$lanes" | jq -r '.device // "none"' 2>/dev/null || echo "none")
+  verify_state_terminal "$state" && return 0
+  # A run is going: housekeeping records how it ended.
+  [[ "$state" != "running" ]] || return 0
+  # A run for this very commit already holds the lane, but its start was never
+  # recorded (the tick ended between `start` and the write): adopt it rather
+  # than start another (a stopping one is left to housekeeping).
+  if [[ "$DRY_RUN" -eq 0 && -f "$(verify_device_ledger)" ]]; then
+    run_dir=$(jq -r --arg i "$issue_num" --arg s "$head_sha" \
+      '.inFlight // {} | select(.issue == $i and .sha == $s and (.stopping // null) == null)
+       | .runDir // ""' "$(verify_device_ledger)" 2>>"$LOG_FILE" || echo "")
+    if [[ -n "$run_dir" ]]; then
+      log "Issue #$issue_num: the device run in flight for ${head_sha:0:12} wasn't recorded; adopting it ($run_dir)"
+      verify_device_record "$issue_num" "$head_sha" "running" "$run_dir" || true
+      return 0
+    fi
+  fi
+  mobile=$(echo "$platforms" | jq -r 'if type == "object" and has("mobile") then (.mobile | tostring) else "unknown" end' \
+    2>/dev/null || echo "unknown")
+  case "$mobile" in
+    true) ;;
+    false)
+      verify_device_record "$issue_num" "$head_sha" "skipped:not-applicable" || true
+      return 0
+      ;;
+    *)
+      # Recorded, so the In Test pass picks it up if the card moves on first.
+      if [[ "$state" != "deferred:platforms-unknown" && "$state" != retry:* ]]; then
+        log "Issue #$issue_num: PR #$pr_num's platforms are unknown this tick; the device lane waits"
+        verify_device_record "$issue_num" "$head_sha" "deferred:platforms-unknown" || true
+      fi
+      return 0
+      ;;
+  esac
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "DRY-RUN: would start the device lane for #$issue_num at ${head_sha:0:12}"
+    return 0
+  fi
+  # The scenario's mobile sections, only with FACTORY_DEVICE_SCENARIO=1: then
+  # they add platforms to the device plan and are the steps the lane's
+  # sessions run. Off, no file (verify_device_scenario_file prints nothing).
+  scenario_file=$(verify_device_scenario_file "$issue_num" "$head_sha")
+  [[ -z "$scenario_file" ]] || scenario_args=(--scenario-file "$scenario_file")
+  # ${arr[@]+...}: an empty array under `set -u` is an error on bash 3.2.
+  if ! out=$(node "$SCRIPT_DIR/lib/device-lane.mjs" start --issue "$issue_num" --pr "$pr_num" \
+      --sha "$head_sha" --trigger testing --repo-root "$REPO_ROOT" \
+      ${scenario_args[@]+"${scenario_args[@]}"} 2>>"$LOG_FILE"); then
+    [[ -z "$scenario_file" ]] || rm -f "$scenario_file"
+    log "WARNING: issue #$issue_num: the device lane couldn't be started (non-fatal; retried next tick)"
+    out='{"started":false,"reason":"start-error"}'
+  fi
+  [[ -z "$scenario_file" ]] || rm -f "$scenario_file"
+  out=$(printf '%s\n' "$out" | tail -1)
+  started=$(echo "$out" | jq -r '.started // false' 2>/dev/null || echo "false")
+  if [[ "$started" == "true" ]]; then
+    run_dir=$(echo "$out" | jq -r '.runDir // ""' 2>/dev/null || echo "")
+    verify_device_record "$issue_num" "$head_sha" "running" "$run_dir" || true
+    log "Issue #$issue_num: device lane started for ${head_sha:0:12}: $out"
+    # Its screenshots are scanned with the OCR helper when the follow-up is
+    # posted, from a --watch tick that never compiles it: build it now, in the
+    # background, while the run takes its 45–90 minutes.
+    evidence_ocr_provision || true
+    return 0
+  fi
+  reason=$(echo "$out" | jq -r '.reason // ""' 2>/dev/null || echo "")
+  case "$reason" in
+    deferred:*) rec="$reason" ;;
+    # A stop arrived while start attached its supervisor: the slot stays
+    # reserved until housekeeping sees it exit. Waiting is all there is to do.
+    stopped) rec="deferred:stopping" ;;
+    attempts) rec="skipped:attempts" ;;
+    not-applicable) rec="skipped:not-applicable" ;;
+    account) rec="unavailable:no-account" ;;
+    *-missing) rec="unavailable:$reason" ;;
+    # Anything else (head-moved, pr-unreadable, fetch-failed, start-failed,
+    # error, a non-zero exit) is tried again next tick, and recorded as a
+    # deferral so a card promoted meanwhile is picked up from In Test.
+    *)
+      if [[ "$reason" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]]; then
+        rec="deferred:$reason"
+      else
+        rec="deferred:start-error"
+      fi
+      ;;
+  esac
+  # A deferral never hides an earlier attempt's outcome (retry:<why>).
+  if [[ "$state" == retry:* && "$rec" == deferred:* ]]; then
+    rec=""
+  fi
+  # Quiet while it keeps waiting for the same thing: one line per change.
+  if [[ -n "$rec" && "$state" == "$rec" ]]; then
+    return 0
+  fi
+  if [[ -n "$rec" ]]; then
+    verify_device_record "$issue_num" "$head_sha" "$rec" || true
+  fi
+  log "Issue #$issue_num: device lane not started (${reason:-no reason}${rec:+ → $rec}): $out"
+  return 0
+}
+
+# verify_device_stop <issue> <head-sha> <reason> — stop <issue>'s device run
+# when the factory moves the card out of Testing or In Test for a reason that
+# leaves the run without a reader: a hand-back (head-moved, ci-red,
+# not-reviewed, threads), feedback (the card rolls back for a revision, from
+# Testing or In Test), an In Test conflict hand-back (conflict) or
+# verification switched off. Such a stop is retried if the card comes back on
+# the same commit (verify_device_outcome_state); a run housekeeping stops for
+# a card moved some other way (left-column) isn't. A
+# promotion at the hold cap or with the other lanes done keeps it running: its
+# results follow as a comment (ADR-0106 decision 6). Housekeeping also stops a
+# run whose head moved or whose card left Testing and In Test, so this is the
+# prompt path. A no-op until the lane has ever run (no ledger).
+verify_device_stop() {
+  local issue_num="$1" reason="${3:-stop}" out state
+  case "$reason" in
+    head-moved|ci-red|not-reviewed|threads|feedback|verification-off|conflict) ;;
+    *) return 0 ;;
+  esac
+  [[ "$DRY_RUN" -eq 0 ]] || return 0
+  [[ -f "$(verify_device_ledger)" ]] || return 0
+  if ! out=$(node "$SCRIPT_DIR/lib/device-lane.mjs" stop --issue "$issue_num" --reason "$reason" \
+      --repo-root "$REPO_ROOT" 2>>"$LOG_FILE"); then
+    log "WARNING: issue #$issue_num: stopping the device lane failed; housekeeping stops it"
+    return 0
+  fi
+  out=$(printf '%s\n' "$out" | tail -1)
+  state=$(echo "$out" | jq -r '.state // ""' 2>/dev/null || echo "")
+  if [[ "$state" == "stopped" ]]; then
+    log "Issue #$issue_num: device lane stopped ($reason): $out"
+  elif [[ "$state" == "stopping" ]]; then
+    # The supervisor got SIGTERM and is shutting the devices down; housekeeping
+    # finalises the slot (and escalates a wedged one) on a later tick.
+    log "Issue #$issue_num: device lane stopping ($reason); housekeeping finalises it"
+  elif [[ "$state" == "error" ]]; then
+    log "WARNING: issue #$issue_num: stopping the device lane: $out"
+  fi
+  return 0
+}
+
+# verify_device_outcome_state <ledger-state> — a finished run's ledger state
+# (device-lane.mjs classifyDeviceRun) as a lane state for verify-decide.mjs:
+# done:<VERDICT> → reported:<verdict>; timeout; failed:<why> →
+# unavailable:<why>; unavailable[:<why>] as is; retry:<why> as is (a beta
+# build or memory pressure made the run yield: refunded, started again later).
+# A stop the factory itself made (verify_device_stop's reasons, and
+# housekeeping's head-moved) → retry:stopped-<why>, not terminal, so a card
+# that comes back to Testing on the same commit starts the lane again, like
+# the shell lane's retry:stopped; its attempt was given back (device-lane.mjs
+# REFUNDED_STOPS). Any other stop (by hand, a signal, the card dragged out of
+# Testing and In Test) → skipped:stopped-<why>, terminal: an operator's stop
+# sticks. Nothing for anything else. Stdout is the value.
+verify_device_outcome_state() {
+  local st="$1" v
+  case "$st" in
+    done:*)
+      v=$(printf '%s' "${st#done:}" | tr '[:upper:]' '[:lower:]')
+      printf 'reported:%s\n' "$v"
+      ;;
+    timeout|unavailable|unavailable:*|retry:*) printf '%s\n' "$st" ;;
+    failed:*) printf 'unavailable:%s\n' "${st#failed:}" ;;
+    stopped:head-moved|stopped:ci-red|stopped:not-reviewed|stopped:threads|stopped:feedback|stopped:verification-off|stopped:conflict)
+      printf 'retry:stopped-%s\n' "${st#stopped:}"
+      ;;
+    stopped:*) printf 'skipped:stopped-%s\n' "${st#stopped:}" ;;
+  esac
+  return 0
+}
+
+# verify_device_collect <issue> <sha> <run-id> <run-dir> <ledger-state> — one
+# finished run from the ledger's `last`: record its outcome as the card's
+# device lane state when it is the run the round is waiting for (the round's
+# run dir, a state that isn't terminal yet), then post its follow-up comment
+# once (deviceReportPosted="<sha>:<run-id>[:<why not>]"). A stopped or retried
+# run posts nothing. The round's own run (verifySha = <sha>) is held while no
+# verification report has been posted for <sha> and the card is in Testing or
+# In Review (after a hand-back): that report carries its results. Once the
+# report is posted showing them (verify_device_report_posted left
+# "<run-dir>/report-composed") the run is recorded as ":in-report" and nothing
+# more is posted. It holds too while that report was composed with them but
+# couldn't be posted, and the In Test sweep's retry will post its saved body
+# (verify_device_report_retry_pending). The hold is released, and the
+# follow-up posted, by a report
+# without them, by the card being anywhere else, or once
+# FACTORY_VERIFY_HOLD_MAX_MIN + 60 minutes have passed since the run finished
+# (<finished-at>); a head that moves releases it too, and device_post_followup
+# then records it as stale. "<run-dir>/followup.done" says it is all settled,
+# so the run costs no state read on later ticks. A run for the round's commit
+# whose start never reached the record is adopted as the round's. The hold
+# reads the card's board column (device_card_column), not its status:* label,
+# which a drag by hand leaves behind. Never fails the tick.
+verify_device_collect() {
+  local issue_num="$1" sha="$2" run_id="$3" run_dir="$4" lstate="$5" finished_at="${6:-}"
+  local state_json cur mapped posted rc round=0 pr_num column rec_dir vsha
+  [[ "$issue_num" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ && -n "$run_id" && -n "$run_dir" ]] || return 0
+  [[ -d "$run_dir" && ! -e "$run_dir/followup.done" ]] || return 0
+  if ! state_json=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE") || [[ -z "$state_json" ]]; then
+    return 0
+  fi
+  cur=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$sha")
+  rec_dir=$(echo "$state_json" | jq -r '.verifyDeviceRunDir // ""' 2>/dev/null || echo "")
+  vsha=$(echo "$state_json" | jq -r '.verifySha // ""' 2>/dev/null || echo "")
+  # The ledger's latest run for the round's commit, but the record names
+  # another dir and isn't waiting on a run: its start was never recorded (the
+  # tick ended between `start` and the write). Adopt it, so its outcome is the
+  # round's and the lane isn't started again on this commit.
+  if [[ "$rec_dir" != "$run_dir" && "$vsha" == "$sha" && "$cur" != "running" ]] \
+      && ! verify_state_terminal "${cur:-none}"; then
+    log "Issue #$issue_num: device run $run_id for ${sha:0:12} was never recorded for the round; adopting it"
+    rec_dir="$run_dir"
+    cur="${cur:-none}"
+  fi
+  if [[ "$rec_dir" == "$run_dir" && "$vsha" == "$sha" ]]; then
+    round=1
+  fi
+  if [[ -n "$cur" ]] && ! verify_state_terminal "$cur" && [[ "$rec_dir" == "$run_dir" ]]; then
+    mapped=$(verify_device_outcome_state "$lstate")
+    if [[ -n "$mapped" && "$mapped" != "$cur" ]]; then
+      verify_device_record "$issue_num" "$sha" "$mapped" "$run_dir" || return 0
+    fi
+  fi
+  posted=$(echo "$state_json" | jq -r '.deviceReportPosted // ""' 2>/dev/null || echo "")
+  if [[ "$posted" != "$sha:$run_id" && "$posted" != "$sha:$run_id:"* ]]; then
+    case "$lstate" in
+      done:*|timeout|failed:*|unavailable|unavailable:*)
+        if [[ "$round" -eq 1 ]]; then
+          # The In Test sweep's report retry still carries these results: hold
+          # for it while the card is in In Test (where that retry runs).
+          if verify_device_report_retry_pending "$issue_num" "$sha" "$run_dir" "$state_json"; then
+            column=$(device_card_column "$issue_num")
+            [[ -n "$column" && "$column" != "In Test" ]] || return 0
+          fi
+          if [[ "$(echo "$state_json" | jq -r '.verifyReportSha // ""' 2>/dev/null)" == "$sha" ]]; then
+            if [[ -e "$run_dir/report-composed" ]]; then
+              log "Issue #$issue_num: device run $run_id's results went out in the verification report; no follow-up"
+              verify_device_posted "$issue_num" "$sha:$run_id:in-report" || return 0
+              : >"$run_dir/followup.done" 2>>"$LOG_FILE" || true
+              return 0
+            fi
+          elif [[ "$(iso_age_min "$finished_at")" -lt $(( ${FACTORY_VERIFY_HOLD_MAX_MIN:-60} + 60 )) ]]; then
+            # The round's report for this commit is still to come, and carries
+            # them: hold, while the card is where that report comes from and
+            # its head hasn't moved (then it never comes).
+            column=$(device_card_column "$issue_num")
+            if [[ -z "$column" || "$column" == "Testing" || "$column" == "In Review" ]]; then
+              pr_num=$(jq -r '.pr // "" | tostring' "$run_dir/device-output.json" 2>/dev/null || echo "")
+              rc=0
+              [[ "$pr_num" =~ ^[1-9][0-9]*$ ]] && { device_pr_head_is "$pr_num" "$sha" || rc=$?; }
+              [[ "$rc" -eq 1 ]] || return 0
+            fi
+          fi
+        fi
+        rc=0
+        device_post_followup "$issue_num" "$run_dir" || rc=$?
+        case "$rc" in
+          0) ;;
+          2) verify_device_posted "$issue_num" "$sha:$run_id:no-output" ;;
+          *) return 0 ;;
+        esac
+        ;;
+      stopped:*|retry:*)
+        # A run the operator asked for (factory-device-run) that was cut off
+        # posts no results: say so once, so the request doesn't vanish.
+        if [[ "$(jq -r '.trigger // ""' "$run_dir/device-output.json" 2>/dev/null)" == "on-demand" ]]; then
+          device_ondemand_cutoff_notice "$issue_num" "$sha" "$run_id" "$lstate" || return 0
+        fi
+        ;;
+    esac
+  fi
+  : >"$run_dir/followup.done" 2>>"$LOG_FILE" || true
+  return 0
+}
+
+# device_ondemand_cutoff_notice <issue> <sha> <run-id> <ledger-state> — an
+# on-demand run ended without results (stopped by a hand-back, feedback, a
+# moved head, a beta build that needed the machine…): one factory comment
+# saying so, then deviceReportPosted="<sha>:<run-id>:cut-off". Returns 1 when
+# the comment couldn't be posted (the next tick tries again).
+device_ondemand_cutoff_notice() {
+  local issue_num="$1" sha="$2" run_id="$3" why="${4#*:}"
+  if ! printf '%s\n\n🏭 **Device lane:** the run you asked for with `%s` on `%s` was cut off before it finished (%s), so it has no results. Add the label again to run it once more.\n' \
+      "<!-- drafto-factory-device-run -->" "$(device_run_label)" "${sha:0:12}" "$why" \
+      | gh issue comment "$issue_num" --repo JakubAnderwald/drafto --body-file - >>"$LOG_FILE" 2>&1; then
+    log "WARNING: issue #$issue_num: couldn't post that the on-demand device run was cut off; the next tick tries again"
+    return 1
+  fi
+  verify_device_posted "$issue_num" "$sha:$run_id:cut-off" || true
+  log "Issue #$issue_num: the on-demand device run $run_id was cut off ($why); said so on the issue"
+  return 0
+}
+
+# verify_device_posted <issue> <value> — record deviceReportPosted.
+verify_device_posted() {
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$1" deviceReportPosted "$2" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1
+}
+
+# verify_device_housekeeping — top of every --watch tick, beside
+# verify_shell_housekeeping, and like it NOT gated on FACTORY_VERIFY: a run
+# started before the switch was flipped off still holds the devices. Runs
+# device-lane.mjs housekeeping (collects a finished run, stops one whose head
+# moved, PR closed or card left Testing and In Test, reaps a dead run's
+# devices and old run dirs), then settles every finished run in the ledger
+# (verify_device_collect). Does nothing at all until the lane is switched on
+# or has run once (no ledger), so a factory without it never touches adb or
+# simctl. Never fails the tick.
+verify_device_housekeeping() {
+  local ledger out state busy issue sha run_id run_dir lstate finished_at
+  ledger=$(verify_device_ledger)
+  [[ "${FACTORY_VERIFY_DEVICE:-0}" == "1" || -f "$ledger" ]] || return 0
+  if ! out=$(node "$SCRIPT_DIR/lib/device-lane.mjs" housekeeping --repo-root "$REPO_ROOT" \
+      --dry-run "${DRY_RUN:-0}" 2>>"$LOG_FILE"); then
+    log "WARNING: device-lane housekeeping failed (non-fatal; retried next tick)"
+    return 0
+  fi
+  out=$(printf '%s\n' "$out" | tail -1)
+  state=$(echo "$out" | jq -r '.state // ""' 2>/dev/null || echo "")
+  busy=$(echo "$out" | jq -r '(.reaped // {}) | ((.lock // false) or (.devices != null)
+    or ((.runDirs // []) | length > 0) or ((.privateDirs // []) | length > 0))' 2>/dev/null || echo "false")
+  case "$state" in
+    idle|starting|running) [[ "$busy" != "true" ]] || log "Device lane: $out" ;;
+    error) log "WARNING: device-lane housekeeping error (non-fatal; retried next tick): $out" ;;
+    "") ;;
+    *) log "Device lane: $out" ;;
+  esac
+  [[ "${DRY_RUN:-0}" -eq 0 && -f "$ledger" ]] || return 0
+  # Unit-separated, not tab-separated: read folds runs of tabs, so an empty
+  # field would shift the ones after it.
+  while IFS=$'\x1f' read -r issue sha run_id run_dir lstate finished_at; do
+    verify_device_collect "$issue" "$sha" "$run_id" "$run_dir" "$lstate" "$finished_at" || true
+  done < <(jq -r '(.last // {}) | to_entries[] | select(.value | type == "object")
+      | [.key, (.value.sha // ""), (.value.runId // ""), (.value.runDir // ""), (.value.state // ""),
+         (.value.finishedAt // "")]
+      | map(tostring) | join("\u001f")' "$ledger" 2>>"$LOG_FILE" || true)
+  return 0
+}
+
+# verify_device_intest_work — the device lane after promotion (ADR-0106
+# decision 6). Betas are dispatched at Testing entry and come first, so on most
+# mobile cards the device run can't start while the card is in Testing
+# (deferred:beta-build), and the card is promoted once the lane's wait is over.
+# This keeps starting it, every --watch tick, for cards in In Test that came
+# through Testing for their PR head (verifySha = the head, and verify_promote
+# recorded verifyPromotedSha for it, or its report was posted) and whose
+# device state for that head isn't terminal: deferred:*, retry:*, or
+# no record at all, which since verify_begin_round records skipped:lane-off /
+# not-built for a round that started without the lane means the lane was on
+# but nothing ran yet. So switching the lane on starts nothing for cards that
+# reached In Test without it. A running run is left to
+# housekeeping, which records how it ended and posts its follow-up comment
+# (verify_device_collect). A card whose head moved, that left In Test, or whose
+# lane is terminal is not looked at again. It runs after the In Test feedback
+# sweep, so a card rolled back for feedback this tick has already left In Test.
+# Per card it honours the kill switches and the verification switch and canary
+# like the Testing sweep, and starts nothing for a card with actionable
+# feedback pending (has_actionable_feedback, as the feedback sweep reads it).
+# It never moves a card and touches nothing else the In Test sweep does.
+# Never fails the tick.
+verify_device_intest_work() {
+  local items count idx item issue_num item_labels state_json head_sha st pr_obj pr_num view platforms
+  local comments hwm
+  verify_lane_enabled device || return 0
+  [[ ",$VERIFY_BUILT_LANES," == *",device,"* ]] || return 0
+  if ! items=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items --status "In Test" \
+      2>>"$LOG_FILE"); then
+    log "WARNING: query-status-items 'In Test' failed (transient?); the device lane's In Test pass waits"
+    return 0
+  fi
+  count=$(echo "$items" | jq 'length' 2>/dev/null || echo "0")
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
+  for ((idx=0; idx<count; idx++)); do
+    if node "$SCRIPT_DIR/lib/state-cli.mjs" factory:paused? --state-file "$STATE_FILE" 2>/dev/null; then
+      return 0
+    fi
+    item=$(echo "$items" | jq -c ".[${idx}]")
+    issue_num=$(echo "$item" | jq -r '.issueNumber')
+    item_labels=$(echo "$item" | jq -r '.labels // [] | join(",")')
+    [[ "$issue_num" =~ ^[0-9]+$ ]] || continue
+    if CARD_OPT_OUT=$(card_opted_out "$item_labels"); then
+      log "Issue #$issue_num: device lane in In Test: skipping ($CARD_OPT_OUT)"; continue
+    fi
+    if [[ ",$item_labels," == *",support,"* ]]; then
+      log "Issue #$issue_num: device lane in In Test: skipping (support label — nightly-support.sh owns these)"; continue
+    fi
+    verify_switched_on "$item_labels" || continue
+    state_json=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE") || continue
+    head_sha=$(echo "$state_json" | jq -r '.verifySha // ""' 2>/dev/null || echo "")
+    [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || continue
+    # Promoted from Testing for this head: the handoff's own record, so a
+    # report that could never be posted doesn't strand the run. A posted
+    # report for the head says the same.
+    [[ "$(echo "$state_json" | jq -r '.verifyPromotedSha // ""' 2>/dev/null)" == "$head_sha" \
+      || "$(echo "$state_json" | jq -r '.verifyReportSha // ""' 2>/dev/null)" == "$head_sha" ]] || continue
+    st=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
+    # A round that started with the lane off recorded skipped:lane-off (or
+    # not-built), so no record means the lane was on but nothing ran yet.
+    case "$st" in
+      deferred:*|retry:*) ;;
+      "") st="none" ;;
+      *) continue ;;
+    esac
+    pr_obj=$(find_prior_pr "$issue_num" || echo "")
+    pr_num=$(echo "$pr_obj" | jq -r '.number // ""' 2>/dev/null || echo "")
+    [[ "$pr_num" =~ ^[0-9]+$ ]] || continue
+    # Only the head the round was for: after a push the card is the In Test
+    # sweep's, and a new round (Testing again) starts the lane afresh.
+    view=$(gh pr view "$pr_num" --repo JakubAnderwald/drafto --json state,headRefOid 2>>"$LOG_FILE") || continue
+    [[ "$(echo "$view" | jq -r '.state // ""' 2>/dev/null)" == "OPEN" \
+      && "$(echo "$view" | jq -r '.headRefOid // ""' 2>/dev/null)" == "$head_sha" ]] || continue
+    # A card about to roll back for feedback gets no run: the feedback sweep
+    # may not have seen it this tick (its board query or the card's comments
+    # failed). The same rule as that sweep (has_actionable_feedback since
+    # lastFeedbackAt); comments that can't be read skip the card this tick.
+    if ! comments=$(fetch_issue_comments "$issue_num" 2>>"$LOG_FILE") || [[ -z "$comments" ]]; then
+      log "Issue #$issue_num: device lane in In Test: couldn't read the comments; trying again next tick"
+      continue
+    fi
+    hwm=$(echo "$state_json" | jq -r '.lastFeedbackAt // ""' 2>/dev/null || echo "")
+    if has_actionable_feedback "$comments" "$hwm" "$issue_num"; then
+      log "Issue #$issue_num: device lane in In Test: actionable feedback pending; not starting a run for a commit about to be superseded"
+      continue
+    fi
+    # A deferral or retry already passed the mobile check in Testing.
+    platforms='{"mobile":true}'
+    if [[ "$st" == "none" ]]; then
+      verify_pr_platforms "$pr_num" || continue
+      platforms="$VERIFY_LANE_PLATFORMS"
+    fi
+    verify_device_work "$issue_num" "$pr_num" "$head_sha" "$platforms" "{\"device\":\"$st\"}" || true
+  done
+  return 0
+}
+
+# device_card_column <issue> — the card's column on the board (Testing, In
+# Review, In Test, or other for any other column, no column, or no card), read
+# from the board itself (factory-project.mjs item-status): a drag by hand moves
+# the card without touching its status:* label. Nothing when the board
+# couldn't say, which is not the same as a confirmed move.
+device_card_column() {
+  local out status
+  out=$(node "$SCRIPT_DIR/lib/factory-project.mjs" item-status --issue "$1" 2>>"$LOG_FILE") || return 0
+  [[ -n "$out" ]] || return 0
+  status=$(echo "$out" | jq -r 'if type == "object" then (.status // "") else "" end' 2>/dev/null) \
+    || return 0
+  case "$status" in
+    Testing|"In Review"|"In Test") echo "$status" ;;
+    *) echo "other" ;;
+  esac
+}
+
+# The label an operator puts on a card in Testing or In Test to run the device
+# lane on its PR head now (ADR-0106 decision 7). A comment can't do this: an
+# owner comment on an In Test card is feedback and rolls the card back.
+# device_run_label — prints the label's name. A function rather than a global,
+# so every caller (and a harness that loads functions alone) sees the same one.
+device_run_label() { echo "factory-device-run"; }
+
+# device_run_label_remove <issue> — take the on-demand label off once it has
+# been acted on. Returns 1 when GitHub refused (the next tick sees it again).
+device_run_label_remove() {
+  if gh issue edit "$1" --repo JakubAnderwald/drafto --remove-label "$(device_run_label)" \
+      >>"$LOG_FILE" 2>&1; then
+    return 0
+  fi
+  log "WARNING: removing $(device_run_label) from #$1 failed; the next tick tries again"
+  return 1
+}
+
+# device_run_label_refuse <issue> <head-sha> <why> — the on-demand run can't
+# happen: say so on the issue (a factory comment, so it is never read as
+# feedback), record it, and take the label off. When the comment can't be
+# posted, nothing is recorded and the label stays: the next tick says it again.
+device_run_label_refuse() {
+  local issue_num="$1" head_sha="$2" why="$3"
+  if printf '%s\n\n🏭 **Device lane:** the run you asked for with `%s` can'"'"'t start: %s. Remove the cause and add the label again.\n' \
+      "<!-- drafto-factory-device-run -->" "$(device_run_label)" "$why" \
+      | gh issue comment "$issue_num" --repo JakubAnderwald/drafto --body-file - >>"$LOG_FILE" 2>&1; then
+    :
+  else
+    log "WARNING: issue #$issue_num: couldn't post why the on-demand device run can't start ($why); keeping $(device_run_label), the next tick tries again"
+    return 1
+  fi
+  device_ondemand_request "$issue_num" "${head_sha:-none}:refused"
+  device_run_label_remove "$issue_num" || true
+  log "Issue #$issue_num: on-demand device run refused ($why)"
+}
+
+# device_ondemand_request <issue> <value> — record deviceRunRequest: what the
+# factory-device-run label last led to. "<sha>:<run-id>" (started),
+# "<sha>:<run-id>:label-stuck" (started, but the label wouldn't come off),
+# "<sha>:waiting:<why>", "<sha>:round" (the Testing round runs it), or
+# "<sha>:refused" / "none:refused" (refused before the head was known).
+device_ondemand_request() {
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$1" deviceRunRequest "$2" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+}
+
+# device_ondemand_wait <issue> <head-sha> <why> <previous-request> — the run
+# can't start yet: keep the label, record and log the wait once per reason.
+device_ondemand_wait() {
+  [[ "$4" != "$2:waiting:$3" ]] || return 0
+  device_ondemand_request "$1" "$2:waiting:$3"
+  log "Issue #$1: on-demand device run waits ($3); the label stays and it's tried each tick"
+}
+
+# verify_device_ondemand_work — the factory-device-run label (ADR-0106
+# decision 7). For each card in Testing or In Test carrying it, start the device
+# lane on its PR head now, with one allowance past the per-commit attempt cap
+# (--force-attempt), whatever FACTORY_VERIFY_DEVICE says: the operator asked.
+#   - started: record deviceRunRequest="<sha>:<run-id>" and take the label off;
+#     housekeeping posts the run's follow-up comment when it ends, or says it
+#     was cut off (device_ondemand_cutoff_notice).
+#   - the label wouldn't come off after a start: the next tick only retries the
+#     removal (never a second forced run for the same label).
+#   - a run for this head already going, or a Testing card whose verification
+#     round runs the lane for this head anyway: take the label off.
+#   - can't start yet (busy, a beta build, memory, disk, a stop settling, or a
+#     transient git / GitHub / spawn failure): keep the label and try again
+#     next tick, logging once per reason. A failed PR lookup waits too.
+#   - can't happen (no account, a missing tool, no open PR, nothing the app is
+#     built from changed): say why on the issue and take the label off.
+# Honours the global pause and the per-card kill switches, skips support
+# cards, never moves a card. Never fails the tick.
+verify_device_ondemand_work() {
+  local status items count idx item issue_num item_labels pr_obj pr_num view head_sha
+  local ledger inflight out started reason run_id state_json prev st seen="," scenario_file
+  local scenario_args=()
+  [[ ",$VERIFY_BUILT_LANES," == *",device,"* ]] || return 0
+  for status in "Testing" "In Test"; do
+    if ! items=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items --status "$status" \
+        2>>"$LOG_FILE"); then
+      log "WARNING: query-status-items '$status' failed (transient?); on-demand device runs wait"
+      continue
+    fi
+    count=$(echo "$items" | jq 'length' 2>/dev/null || echo "0")
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
+    for ((idx=0; idx<count; idx++)); do
+      if node "$SCRIPT_DIR/lib/state-cli.mjs" factory:paused? --state-file "$STATE_FILE" 2>/dev/null; then
+        return 0
+      fi
+      item=$(echo "$items" | jq -c ".[${idx}]")
+      issue_num=$(echo "$item" | jq -r '.issueNumber')
+      item_labels=$(echo "$item" | jq -r '.labels // [] | join(",")')
+      [[ "$issue_num" =~ ^[0-9]+$ ]] || continue
+      [[ ",$item_labels," == *",$(device_run_label),"* ]] || continue
+      # Once per issue per tick, whichever column lists it.
+      [[ "$seen" != *",$issue_num,"* ]] || continue
+      seen="$seen$issue_num,"
+      if CARD_OPT_OUT=$(card_opted_out "$item_labels"); then
+        log "Issue #$issue_num: on-demand device run: skipping ($CARD_OPT_OUT)"; continue
+      fi
+      if [[ ",$item_labels," == *",support,"* ]]; then
+        log "Issue #$issue_num: on-demand device run: skipping (support label — nightly-support.sh owns these)"; continue
+      fi
+      state_json=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+        --state-file "$STATE_FILE" 2>/dev/null || echo "{}")
+      prev=$(echo "$state_json" | jq -r '.deviceRunRequest // ""' 2>/dev/null || echo "")
+      # Started earlier, but the label wouldn't come off: only that is left,
+      # whatever the PR's head is now (a run already went for this label).
+      # A label added again after it came off starts a new run.
+      if [[ "$prev" == *:label-stuck ]]; then
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+          log "DRY-RUN: would take $(device_run_label) off #$issue_num (its run already started)"
+        else
+          device_run_label_remove "$issue_num" && device_ondemand_request "$issue_num" "${prev%:label-stuck}"
+        fi
+        continue
+      fi
+      # find_prior_pr prints "null" for no PR and nothing when GitHub failed.
+      pr_obj=$(find_prior_pr "$issue_num" || echo "")
+      [[ -n "$pr_obj" ]] || continue   # GitHub couldn't say: next tick
+      pr_num=$(echo "$pr_obj" | jq -r '.number // ""' 2>/dev/null || echo "")
+      if [[ ! "$pr_num" =~ ^[0-9]+$ ]]; then
+        device_run_label_refuse "$issue_num" "" "the card has no open PR" || true; continue
+      fi
+      if ! view=$(gh pr view "$pr_num" --repo JakubAnderwald/drafto --json state,headRefOid \
+          2>>"$LOG_FILE") || [[ -z "$view" ]]; then
+        continue   # GitHub couldn't say: next tick
+      fi
+      if [[ "$(echo "$view" | jq -r '.state // ""' 2>/dev/null)" != "OPEN" ]]; then
+        device_run_label_refuse "$issue_num" "" "PR #$pr_num isn't open" || true; continue
+      fi
+      head_sha=$(echo "$view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
+      [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || continue
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "DRY-RUN: would start an on-demand device run for #$issue_num at ${head_sha:0:12}"
+        continue
+      fi
+      # A Testing card whose round runs the device lane for this head anyway:
+      # one run, whose results come with the report or as its follow-up.
+      if [[ "$status" == "Testing" ]] && verify_lane_enabled device \
+          && verify_switched_on "$item_labels" \
+          && [[ "$(echo "$state_json" | jq -r '.verifySha // ""' 2>/dev/null)" == "$head_sha" ]]; then
+        st=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
+        if [[ -z "$st" ]] || ! verify_state_terminal "$st"; then
+          log "Issue #$issue_num: on-demand device run: the verification round runs the device lane for ${head_sha:0:12}; its results follow"
+          device_ondemand_request "$issue_num" "$head_sha:round"
+          device_run_label_remove "$issue_num" || true
+          continue
+        fi
+      fi
+      ledger="$(verify_device_ledger)"
+      # A run that is stopping ends without results: it doesn't answer the label.
+      inflight=$(jq -r --arg i "$issue_num" \
+        '.inFlight // {} | select((.issue|tostring) == $i and (.stopping == null)) | .sha // ""' \
+        "$ledger" 2>/dev/null || echo "")
+      if [[ "$inflight" == "$head_sha" ]]; then
+        log "Issue #$issue_num: on-demand device run: one is already going for ${head_sha:0:12}; its results follow"
+        device_run_label_remove "$issue_num" || true
+        continue
+      fi
+      scenario_args=()
+      scenario_file=$(verify_device_scenario_file "$issue_num" "$head_sha")
+      [[ -z "$scenario_file" ]] || scenario_args=(--scenario-file "$scenario_file")
+      if ! out=$(node "$SCRIPT_DIR/lib/device-lane.mjs" start --issue "$issue_num" --pr "$pr_num" \
+          --sha "$head_sha" --trigger on-demand --force-attempt --repo-root "$REPO_ROOT" \
+          ${scenario_args[@]+"${scenario_args[@]}"} 2>>"$LOG_FILE"); then
+        [[ -z "$scenario_file" ]] || rm -f "$scenario_file"
+        device_ondemand_wait "$issue_num" "$head_sha" "start-error" "$prev"
+        continue
+      fi
+      [[ -z "$scenario_file" ]] || rm -f "$scenario_file"
+      out=$(printf '%s\n' "$out" | tail -1)
+      started=$(echo "$out" | jq -r '.started // false' 2>/dev/null || echo "false")
+      if [[ "$started" == "true" ]]; then
+        run_id=$(echo "$out" | jq -r '.runId // ""' 2>/dev/null || echo "")
+        if device_run_label_remove "$issue_num"; then
+          device_ondemand_request "$issue_num" "$head_sha:$run_id"
+        else
+          device_ondemand_request "$issue_num" "$head_sha:$run_id:label-stuck"
+        fi
+        # Its follow-up upload runs with --no-compile: build the OCR helper now.
+        evidence_ocr_provision || true
+        log "Issue #$issue_num: on-demand device run started for ${head_sha:0:12}: $out"
+        continue
+      fi
+      reason=$(echo "$out" | jq -r '.reason // ""' 2>/dev/null || echo "")
+      case "$reason" in
+        # Waits, and transient git / GitHub / spawn failures: next tick.
+        deferred:*|stopped|fetch-failed|pr-unreadable|start-failed|abandoned|error|"")
+          device_ondemand_wait "$issue_num" "$head_sha" "${reason:-no-answer}" "$prev" ;;
+        head-moved) ;;   # the PR moved between the two reads: next tick
+        account) device_run_label_refuse "$issue_num" "$head_sha" "the factory has no device-lane account (FACTORY_DEVICE_ACCOUNT_FILE)" || true ;;
+        *-missing) device_run_label_refuse "$issue_num" "$head_sha" "a tool the lane needs is missing on the Mac mini (${reason})" || true ;;
+        not-applicable) device_run_label_refuse "$issue_num" "$head_sha" "the PR changes nothing the mobile app is built from" || true ;;
+        *) device_run_label_refuse "$issue_num" "$head_sha" "device-lane.mjs answered ${reason}" || true ;;
+      esac
+    done
+  done
+  return 0
+}
+
+# device_pr_head_is <pr> <sha> — is <sha> still the head of open PR <pr>?
+# Returns 0 yes, 1 no (moved, merged or closed), 2 when GitHub couldn't say.
+device_pr_head_is() {
+  local view
+  if ! view=$(gh pr view "$1" --repo JakubAnderwald/drafto --json state,headRefOid 2>>"$LOG_FILE") \
+      || [[ -z "$view" ]]; then
+    return 2
+  fi
+  [[ "$(echo "$view" | jq -r '.state // ""' 2>/dev/null)" == "OPEN" \
+    && "$(echo "$view" | jq -r '.headRefOid // ""' 2>/dev/null)" == "$2" ]] || return 1
+  return 0
+}
+
+# verify_device_account_file <run-dir> — the device account file whose
+# password every scan of <run-dir>'s results looks for: the one the run itself
+# used (meta.json paths.accountFile, as device-lane.mjs renderSecrets reads
+# it), so changing FACTORY_DEVICE_ACCOUNT_FILE after a run started never takes
+# that run's password out of the scan. FACTORY_DEVICE_ACCOUNT_FILE only when
+# the run recorded none. Stdout is the path, or nothing.
+verify_device_account_file() {
+  local file=""
+  if [[ -n "${1:-}" && -f "$1/meta.json" ]]; then
+    file=$(jq -r '.paths.accountFile // "" | strings' "$1/meta.json" 2>/dev/null || echo "")
+  fi
+  [[ -n "$file" ]] || file="${FACTORY_DEVICE_ACCOUNT_FILE:-}"
+  printf '%s\n' "$file"
+}
+
+# device_post_followup <issue> <run-dir> — the device lane's follow-up comment
+# for one finished run (ADR-0106 decision 6), posted once, from the factory's
+# own identity, like the verification report. In order: the run's commit must
+# still be its open PR's head (else it is recorded as stale and nothing is
+# posted, ever); the comment is composed (verify-report.mjs --kind device
+# --run-ended 1: the run is over, so a platform whose scenario session never
+# recorded its end reads as cut off rather than still running; scanned for the
+# device account's password); unless that withheld it, the
+# run's supervisor-captured screenshots are published (evidence-upload.mjs
+# --source device: device images are only ever uploaded here) and the comment
+# composed again with them; an OWNER comment with the run's marker means it
+# is already there; the head is checked once more, last, just before posting.
+# The password scanned for is the one of the account file the run itself used
+# (verify_device_account_file). Records
+# deviceReportPosted="<sha>:<run-id>" (":stale" or ":render-failed" when it
+# settled without posting). Never moves the card. Returns 0 when settled, 1 to
+# try again next tick, 2 when the run left no readable device-output.json.
+device_post_followup() {
+  local issue_num="$1" run_dir="$2" output sha pr_num run_id acct="" body dry withheld out rc
+  local render_json marker comments
+  output="$run_dir/device-output.json"
+  sha=$(jq -r '.sha // ""' "$output" 2>/dev/null || echo "")
+  pr_num=$(jq -r '.pr // "" | tostring' "$output" 2>/dev/null || echo "")
+  run_id=$(jq -r '.runId // ""' "$output" 2>/dev/null || echo "")
+  if ! [[ "$sha" =~ ^[0-9a-f]{40}$ && "$pr_num" =~ ^[1-9][0-9]*$ && "$run_id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    log "WARNING: issue #$issue_num: device run $run_dir left no usable device-output.json; no follow-up"
+    return 2
+  fi
+  rc=0
+  device_pr_head_is "$pr_num" "$sha" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    log "WARNING: issue #$issue_num: couldn't read PR #$pr_num to post the device lane's results; trying again next tick"
+    return 1
+  elif [[ "$rc" -ne 0 ]]; then
+    log "Issue #$issue_num: device run $run_id is for ${sha:0:12}, no longer PR #$pr_num's open head; its results aren't posted (stale)"
+    verify_device_posted "$issue_num" "$sha:$run_id:stale" || true
+    return 0
+  fi
+  acct=$(verify_device_account_file "$run_dir")
+  body="$run_dir/followup.md"
+  local -a render_args=(render --kind device --issue "$issue_num" --pr "$pr_num" --sha "$sha"
+    --device-out "$output" --device-account-file "$acct" --run-ended 1)
+  if ! dry=$(node "$SCRIPT_DIR/lib/verify-report.mjs" "${render_args[@]}" --out "$body" 2>>"$LOG_FILE") \
+      || [[ ! -s "$body" ]]; then
+    log "WARNING: issue #$issue_num: composing the device lane's follow-up for $run_id failed; it isn't posted"
+    verify_device_posted "$issue_num" "$sha:$run_id:render-failed" || true
+    return 0
+  fi
+  dry=$(printf '%s\n' "$dry" | tail -1)
+  # Anything but a clean "false" (jq failed, odd JSON) keeps the screenshots local.
+  withheld=$(echo "$dry" | jq -r '(.withheld.device == true) or any(.secretHits[]?; startswith("body:"))' \
+    2>/dev/null || echo unknown)
+  if [[ "$withheld" != "false" ]]; then
+    log "Issue #$issue_num: the device lane's follow-up withheld its text (or its body), so its screenshots stay on the Mac mini"
+  elif [[ -d "$run_dir/evidence" ]]; then
+    render_json="$run_dir/followup-render.json"
+    if printf '%s\n' "$dry" >"$render_json" 2>>"$LOG_FILE" \
+        && evidence_upload "$issue_num" "$sha" "device-$run_id" "$run_dir/evidence" "" "$render_json" \
+          "$acct" "$run_dir/upload.json" "" "" --no-compile device; then
+      rm -f "$body.images"
+      if out=$(node "$SCRIPT_DIR/lib/verify-report.mjs" "${render_args[@]}" \
+          --device-images "$run_dir/upload.json" --out "$body.images" 2>>"$LOG_FILE") \
+          && [[ -s "$body.images" ]] && mv "$body.images" "$body" 2>>"$LOG_FILE"; then
+        log "Issue #$issue_num: device lane follow-up for $run_id composed with its screenshots: $(printf '%s\n' "$out" | tail -1)"
+      else
+        rm -f "$body.images"
+        log "WARNING: composing #$issue_num's device lane follow-up with its screenshots failed; it goes out without them"
+      fi
+    fi
+  fi
+  marker="drafto-factory-device-sha:$sha:$run_id"
+  if ! comments=$(fetch_issue_comments "$issue_num" 2>>"$LOG_FILE") || [[ -z "$comments" ]]; then
+    log "WARNING: couldn't read #$issue_num's comments to post the device lane's follow-up once; trying again next tick"
+    return 1
+  fi
+  if echo "$comments" | jq -e --arg m "$marker" \
+      'any(.[]; .authorAssociation == "OWNER" and ((.body // "") | contains($m)))' >/dev/null 2>&1; then
+    log "Issue #$issue_num: device lane follow-up for $run_id is already on the issue"
+    verify_device_posted "$issue_num" "$sha:$run_id" || true
+    return 0
+  fi
+  # The upload and the comment lookup take a while: the head is checked again
+  # last, just before posting.
+  rc=0
+  device_pr_head_is "$pr_num" "$sha" || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    return 1
+  elif [[ "$rc" -ne 0 ]]; then
+    log "Issue #$issue_num: PR #$pr_num's head moved off ${sha:0:12} while device run $run_id's follow-up was composed; it isn't posted (stale)"
+    verify_device_posted "$issue_num" "$sha:$run_id:stale" || true
+    return 0
+  fi
+  if gh issue comment "$issue_num" --repo JakubAnderwald/drafto --body-file "$body" >>"$LOG_FILE" 2>&1; then
+    log "Issue #$issue_num: device lane follow-up for ${sha:0:12} ($run_id) posted: $dry"
+  else
+    log "WARNING: posting the device lane's follow-up on #$issue_num failed; trying again next tick (body in $body)"
+    return 1
+  fi
+  verify_device_posted "$issue_num" "$sha:$run_id" || true
+  return 0
+}
+
 # verify_hand_back <item-id> <issue> <pr> <head-sha> <reason> <state-json>
 #   [<open-threads>]
 # Testing → In Review, for a reason about the commit rather than the evidence:
@@ -7810,6 +9985,8 @@ verify_hand_back() {
   else
     log "Issue #$issue_num: Testing → In Review ($reason, ${head_sha:0:12})"
   fi
+  # A red hand-back promises the fix loop: forget an earlier no-op record.
+  [[ "$reason" == "ci-red" ]] && clear_ci_noop "$issue_num"
   case "$reason" in
     head-moved) why="PR #$pr_num's head moved to \`${head_sha:0:12}\` while the previous commit was being verified." ;;
     ci-red) why="A required check is red on PR #$pr_num at \`${head_sha:0:12}\`." ;;
@@ -7928,13 +10105,17 @@ verify_scenario_file() {
 # exception is the bypass secret of a shell run that was given it: its path is
 # passed even if the file has gone since, so the composer fails closed instead
 # of skipping a literal the lane did hold. The shell run's own facts also add
-# their coverage gaps (no bypass secret, no preview, no session). Returns 1
-# when the composer fails.
+# their coverage gaps (no bypass secret, no preview, no session). When the
+# device lane (ADR-0106) has a run for this commit, its device-output.json goes
+# in with the device account file (finished or still running: a platform
+# still running reads "running — results follow"); its screenshots never do,
+# they go out with the follow-up comment. Returns 1 when the composer fails.
 verify_compose_report() {
   local issue_num="$1" pr_num="$2" head_sha="$3" platforms="$4" lanes="$5" cr_note="$6"
   local comments_json="$7" state_json="$8" gaps="$9" body_file="${10}"
   local scenario_file beta_lanes="" bypass="" account="" signin_key="" shell_dir="" browser_dir="" out
-  local lane_facts merged beta_reused="[]"
+  local lane_facts merged beta_reused="[]" device_dir="" device_state device_done=0
+  local render_state device_run
   mkdir -p "$VERIFY_DIR" 2>>"$LOG_FILE" || return 1
   scenario_file="$VERIFY_DIR/report-$issue_num-$head_sha.scenario.md"
   verify_scenario_file "$comments_json" "$head_sha" "$scenario_file" || scenario_file=""
@@ -7960,6 +10141,9 @@ verify_compose_report() {
   if [[ -n "$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyBrowser // ""' 2>/dev/null)" "$head_sha")" ]]; then
     browser_dir=$(echo "$state_json" | jq -r '.verifyBrowserRunDir // ""' 2>/dev/null || echo "")
   fi
+  if [[ -n "$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")" ]]; then
+    device_dir=$(echo "$state_json" | jq -r '.verifyDeviceRunDir // ""' 2>/dev/null || echo "")
+  fi
   if [[ -n "$shell_dir" && -d "$shell_dir" ]] \
       && lane_facts=$(node "$SCRIPT_DIR/lib/verify-lane.mjs" gaps --run-dir "$shell_dir" 2>>"$LOG_FILE"); then
     lane_facts=$(printf '%s\n' "$lane_facts" | tail -1)
@@ -7980,12 +10164,68 @@ verify_compose_report() {
     --browser-dir "$browser_dir" --gaps "$gaps" --cr-note "$cr_note"
     --account-file "$account" --bypass-file "$bypass"
     --signin-key-file "$signin_key")
+  # The device lane: its run's output only for a state that run produced,
+  # still running or finished (verify_device_state_from_run). A run the
+  # promotion stops (feedback, verification off), one stopped or retried
+  # before it (retry:*, read here as skipped:after-*), and a refusal recorded
+  # beside an earlier run's kept dir (unavailable:no-account, …) have no
+  # results to promise. Its state goes in either way (--device-state), so with
+  # no output for this commit the device rows say why. The device account file
+  # is the one the run used (verify_device_account_file): every run had one
+  # (the lane refuses to start without it), so a file gone since fails closed.
+  # A run whose follow-up comment already went out (its hold ran out while the
+  # card was still in Testing) isn't shown again: the rows point at that
+  # comment (skipped:in-followup).
+  device_state=$(echo "$lanes" | jq -r '.device // ""' 2>/dev/null || echo "")
+  render_state="$device_state"
+  case "${device_state%%:*}" in
+    running|reported|timeout|unavailable)
+      if [[ -n "$device_dir" && -f "$device_dir/device-output.json" ]] \
+          && verify_device_state_from_run "$issue_num" "$head_sha" "$device_state" "$device_dir"; then
+        device_run=$(jq -r '.runId // "" | strings' "$device_dir/device-output.json" 2>/dev/null || echo "")
+        if [[ -n "$device_run" ]] \
+            && [[ "$(echo "$state_json" | jq -r '.deviceReportPosted // ""' 2>/dev/null)" == "$head_sha:$device_run" ]]; then
+          render_state="skipped:in-followup"
+        else
+          render_args+=(--device-out "$device_dir/device-output.json"
+            --device-account-file "$(verify_device_account_file "$device_dir")")
+          # A finished run whose results this report shows: once the report is
+          # posted, its follow-up isn't needed (verify_device_report_posted).
+          # The renderer agrees: with finishedAt set it reads the run as over,
+          # so no platform there says results follow (a supervisor that ended
+          # normally left every platform's state terminal, its scenario
+          # session's included). A run that died has no finishedAt, so its
+          # follow-up is posted.
+          if jq -e '.finishedAt != null and ([.platforms[]?.state] | all(. != "running"))' \
+              "$device_dir/device-output.json" >/dev/null 2>&1; then
+            device_done=1
+          fi
+        fi
+      fi
+      ;;
+  esac
+  case "$render_state" in
+    ""|none|skipped:lane-off|skipped:not-built) ;;
+    *) render_args+=(--device-state "$render_state") ;;
+  esac
+  # A new composition replaces any earlier one: its marker must not outlive
+  # that body, or a minimal notice posted after a failed render would mark the
+  # results as reported (verify_device_report_posted). A retry of a saved body
+  # (verify_report_retry) doesn't compose, so it keeps the marker.
+  [[ -z "$device_dir" ]] || rm -f "$device_dir/report-composed.pending"
   # Composed without screenshots first: that render's scan decides whether the
   # Web lane's may be published at all (verify_publish_screenshots).
   if ! out=$(node "$SCRIPT_DIR/lib/verify-report.mjs" "${render_args[@]}" --out "$body_file" 2>>"$LOG_FILE"); then
     return 1
   fi
   [[ -s "$body_file" ]] || return 1
+  # Only when the report shows them: the device lane's text not withheld.
+  if [[ -n "$device_dir" ]]; then
+    if [[ "$device_done" -eq 1 ]] \
+        && [[ "$(printf '%s\n' "$out" | tail -1 | jq -r '.withheld.device == false' 2>/dev/null)" == "true" ]]; then
+      printf '%s\n' "$head_sha" >"$device_dir/report-composed.pending" 2>>"$LOG_FILE" || true
+    fi
+  fi
   log "Issue #$issue_num: verification report for ${head_sha:0:12} composed: $(printf '%s\n' "$out" | tail -1)"
   verify_publish_screenshots "$issue_num" "$head_sha" "$lanes" "$browser_dir" \
     "$bypass" "$signin_key" "$out" "$body_file" "${render_args[@]}"
@@ -8069,6 +10309,7 @@ verify_post_report() {
       log "Issue #$issue_num: verification report for ${head_sha:0:12} is already on the issue"
       node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyReportSha "$head_sha" \
         --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+      verify_device_report_posted "$issue_num" "$head_sha"
       return 0
     fi
     if [[ -s "$body_file" ]] && gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
@@ -8076,6 +10317,7 @@ verify_post_report() {
       log "Issue #$issue_num: verification report for ${head_sha:0:12} posted"
       node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyReportSha "$head_sha" \
         --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+      verify_device_report_posted "$issue_num" "$head_sha"
       return 0
     fi
     log "WARNING: posting the verification report on #$issue_num failed; it stays in $body_file"
@@ -8137,6 +10379,11 @@ verify_promote() {
     return 1
   fi
   log "Issue #$issue_num: Testing → In Test ($reason)"
+  # The handoff itself, apart from the report's receipt (verifyReportSha): the
+  # device lane's In Test pass continues a round promoted for this head even
+  # when its report could never be posted (verify_device_intest_work).
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyPromotedSha "$head_sha" \
+    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
   # The minimal notice carries no browser result: the In Test run reports.
   [[ "$minimal" -eq 0 ]] || verify_browser_unclaim "$issue_num" "$head_sha" "$state_json"
   verify_post_report "$issue_num" "$head_sha" "$body_file" || true
@@ -8256,12 +10503,13 @@ verify_sweep_card() {
     --argjson bounceMax "$FACTORY_VERIFY_BOUNCE_MAX" --argjson newFeedback "$feedback" \
     --argjson lanes "$lanes" \
     --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson holdMaxMin "$FACTORY_VERIFY_HOLD_MAX_MIN" \
+    --argjson deviceWaitMin "${FACTORY_VERIFY_DEVICE_WAIT_MIN:-30}" \
     '{enabled: $enabled, prState: $prState, headSha: $headSha,
       verifySha: (.verifySha // ""), verifyReportSha: (.verifyReportSha // ""),
       requiredCi: $requiredCi, lastReviewSha: (.lastReviewSha // ""),
       openThreads: $openThreads, bounces: $bounces, bounceMax: $bounceMax,
       newFeedback: $newFeedback, lanes: $lanes, startedAt: (.verifyStartedAt // ""),
-      now: $now, holdMaxMin: $holdMaxMin}' 2>>"$LOG_FILE" || echo "")
+      now: $now, holdMaxMin: $holdMaxMin, deviceWaitMin: $deviceWaitMin}' 2>>"$LOG_FILE" || echo "")
   out=""
   if [[ -n "$facts" ]]; then
     out=$(node "$SCRIPT_DIR/lib/verify-decide.mjs" decide --facts "$facts" 2>>"$LOG_FILE" | tail -1 || true)
@@ -8604,12 +10852,12 @@ See \`docs/features/dark-factory.md\` for the spec contract.
 
     CLAUDE_INPUT=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
       "$PROMPT_TEXT" "$BUNDLE")
-    log "Invoking claude for #$ISSUE_NUM (--plan, phase=$PHASE, effort=$FACTORY_PLAN_EFFORT, cap ${PLAN_CALL_TIMEOUT}s)"
+    log "Invoking claude for #$ISSUE_NUM (--plan, phase=$PHASE, effort=$FACTORY_PLAN_EFFORT, model=$FACTORY_MODEL, cap ${PLAN_CALL_TIMEOUT}s)"
     CLAUDE_OUTPUT_FILE=$(mktemp -t factory-agent-out.XXXXXX)
     CLAUDE_START_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     EXIT_CODE=0
     CLAUDE_CALL_TIMEOUT_SEC="$PLAN_CALL_TIMEOUT" \
-      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config --model "$FACTORY_MODEL" \
         >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
     # A run that failed produced no plan to probe for.
     [[ $EXIT_CODE -eq 0 ]] || plan_probe_finalize "$ISSUE_NUM" discard
@@ -8764,9 +11012,35 @@ and drag the card back to **Ready** to retry.
     # since, is caught up without waiting for another replan.
     plan_size_label "$ISSUE_NUM" "$ITEM_LABELS" "$PLAN_BODY"
 
+    # /split (ADR-0104), before any replan: the operator's `/split` comment
+    # files the plan's Proposed split as sub-cards, and the card leaves Plan
+    # Review for Backlog. A card already split (its label and its split
+    # comment) that is back in Plan Review only goes back to Backlog.
     ACKED_JSON=$(extract_acked_comment_ids "$PLAN_BODY")
     if [[ -z "$ACKED_JSON" ]]; then ACKED_JSON='[]'; fi
+    if [[ "${FACTORY_SPLIT:-1}" -eq 1 ]]; then
+      if [[ ",$ITEM_LABELS," == *",$SPLIT_LABEL,"* ]] \
+          && comments_have_marker "$COMMENTS_JSON" "drafto-factory-split:$PLAN_COMMENT_ID"; then
+        log "Issue #$ISSUE_NUM: already split ($SPLIT_LABEL); moving it back to Backlog"
+        [[ "$DRY_RUN" -eq 1 ]] || split_park_parent "$ITEM_ID" "$ISSUE_NUM"
+        continue
+      fi
+      SPLIT_TRIGGERS=$(split_trigger_ids "$COMMENTS_JSON" "$PLAN_CREATED_AT" "$ISSUE_NUM" "$ACKED_JSON") || SPLIT_TRIGGERS="[]"
+      if [[ "$(echo "$SPLIT_TRIGGERS" | jq 'length' 2>/dev/null || echo 0)" != "0" ]]; then
+        split_card "$ITEM_ID" "$ISSUE_NUM" "$ISSUE_RECORD" "$PLAN_COMMENT_JSON" "$SPLIT_TRIGGERS"
+        continue
+      fi
+    fi
+
     UNACKED_JSON=$(unacked_owner_comments "$COMMENTS_JSON" "$PLAN_CREATED_AT" "$ACKED_JSON" "$ISSUE_NUM")
+    # A /split directive is never replan feedback: with FACTORY_SPLIT=1
+    # split_card handles it above, and one a split already answered stays
+    # answered even with the knob off.
+    if [[ "${FACTORY_SPLIT:-1}" -eq 1 ]]; then
+      UNACKED_JSON=$(split_drop_directives "$COMMENTS_JSON" "$UNACKED_JSON" all)
+    else
+      UNACKED_JSON=$(split_drop_directives "$COMMENTS_JSON" "$UNACKED_JSON")
+    fi
     UNACKED_COUNT=$(echo "$UNACKED_JSON" | jq 'length' 2>/dev/null || echo "0")
     # A finished plan-stage probe the plan hasn't folded in yet is a trigger of
     # its own, with no comment to answer (ADR-0071). Its report and notices
@@ -8839,12 +11113,12 @@ and drag the card back to **Ready** to retry.
     if [[ "$PROBE_FOLD_JSON" != "null" ]]; then
       plan_probe fold-begin --issue "$ISSUE_NUM" >>"$LOG_FILE" || true
     fi
-    log "Invoking claude for #$ISSUE_NUM (--plan replan, phase=$PHASE, effort=$FACTORY_PLAN_EFFORT, cap ${PLAN_CALL_TIMEOUT}s)"
+    log "Invoking claude for #$ISSUE_NUM (--plan replan, phase=$PHASE, effort=$FACTORY_PLAN_EFFORT, model=$FACTORY_MODEL, cap ${PLAN_CALL_TIMEOUT}s)"
     CLAUDE_OUTPUT_FILE=$(mktemp -t factory-agent-out.XXXXXX)
     CLAUDE_START_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     EXIT_CODE=0
     CLAUDE_CALL_TIMEOUT_SEC="$PLAN_CALL_TIMEOUT" \
-      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_PLAN_EFFORT" --no-chrome --strict-mcp-config --model "$FACTORY_MODEL" \
         >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
 
     # Whatever the run returned, a trigger it acked has been handled, so it
@@ -9362,6 +11636,22 @@ implement_lane_precheck() {
   return 1
 }
 
+# implement_effort <is_revision> — the effort for this --implement run:
+# FACTORY_REVISION_EFFORT for a revision run (1: the card already has a
+# factory PR, open or closed, and new owner feedback since lastFeedbackAt),
+# FACTORY_EFFORT otherwise (ADR-0101). A resume never crosses between the two
+# kinds: the resume task key includes the revision comments
+# (implement-resume.mjs). It does take the knob's current value, so a knob
+# changed between a run and its resume starts the resume at the new effort;
+# the run-time facts' `effort` tells the agent which.
+implement_effort() {
+  if [[ "${1:-0}" == "1" ]]; then
+    printf '%s\n' "${FACTORY_REVISION_EFFORT:-xhigh}"
+  else
+    printf '%s\n' "${FACTORY_EFFORT:-ultracode}"
+  fi
+}
+
 # implement_lane_start — start this card's claude call detached, with the
 # claude input and the flags the synchronous call would use (implement-lane.mjs
 # buildImplementArgv; a test pins the two together). The slot passes to the
@@ -9380,12 +11670,13 @@ implement_lane_start() {
   out=""
   if ctx=$(implement_lane_ctx "$start_iso" 2>>"$LOG_FILE") \
      && jq -n --arg issue "$ISSUE_NUM" --arg slot "$SLOT" --arg worktree "$WT_PATH" --arg inputFile "$input" \
-          --arg effort "$FACTORY_EFFORT" --arg mode "$mode" --arg sessionId "$IMPL_SESSION_ID" \
+          --arg effort "${IMPL_EFFORT:-${FACTORY_EFFORT:-ultracode}}" --arg model "${FACTORY_MODEL:-opus[1m]}" \
+          --arg mode "$mode" --arg sessionId "$IMPL_SESSION_ID" \
           --arg timeoutSec "$IMPLEMENT_TIMEOUT_SEC" --arg termGraceSec "$FACTORY_IMPLEMENT_TERM_GRACE_SEC" \
           --arg killGraceSec "$FACTORY_IMPLEMENT_KILL_GRACE_SEC" --arg maxRunning "$FACTORY_IMPLEMENT_MAX_RUNNING" \
           --argjson ctx "$ctx" \
           '{issue: $issue, slot: ($slot | tonumber), worktree: $worktree, inputFile: $inputFile,
-            effort: $effort, mode: $mode, sessionId: $sessionId, timeoutSec: $timeoutSec,
+            effort: $effort, model: $model, mode: $mode, sessionId: $sessionId, timeoutSec: $timeoutSec,
             termGraceSec: $termGraceSec, killGraceSec: $killGraceSec, maxRunning: $maxRunning,
             ctx: $ctx}' >"$spec" 2>>"$LOG_FILE"; then
     out=$(node "$SCRIPT_DIR/lib/implement-lane.mjs" start --spec-file "$spec" --run-root "$IMPLEMENT_RUN_ROOT" \
@@ -9396,7 +11687,7 @@ implement_lane_start() {
     run_id=$(jq -r '.runId // ""' <<<"$out")
     pid=$(jq -r '.pid // ""' <<<"$out")
     deadline=$(jq -r '.deadlineAt // ""' <<<"$out")
-    log "Issue #$ISSUE_NUM: started detached implement run $run_id (pid $pid, slot $SLOT, cap ${IMPLEMENT_TIMEOUT_SEC}s until $deadline, effort=$FACTORY_EFFORT, $IMPL_SESSION_FLAG $IMPL_SESSION_ID); a later tick collects it"
+    log "Issue #$ISSUE_NUM: started detached implement run $run_id (pid $pid, slot $SLOT, cap ${IMPLEMENT_TIMEOUT_SEC}s until $deadline, effort=${IMPL_EFFORT:-${FACTORY_EFFORT:-ultracode}}, model=${FACTORY_MODEL:-opus[1m]}, $IMPL_SESSION_FLAG $IMPL_SESSION_ID); a later tick collects it"
     lock_error=$(jq -r '.lockError // ""' <<<"$out")
     [[ -z "$lock_error" ]] || log "WARNING: #$ISSUE_NUM: couldn't git-worktree-lock $WT_PATH ($lock_error); the run goes on"
     return 0
@@ -9425,7 +11716,7 @@ implement_lane_start() {
 # implement_lane_card_check <issue> — where an ended run's card stands now,
 # re-read before its result is acted on: the tick that collects can come long
 # after the one that started it. Prints "ok" (open, in In Progress, In Review
-# or Testing, no factory-pause or driver:interactive), "paused" (either is set), "left" (closed,
+# or Testing, no factory-pause, driver:interactive or release-train), "paused" (one is set), "left" (closed,
 # or in any other column) or "unknown" (the issue or its column can't be read).
 implement_lane_card_check() {
   local view
@@ -9434,7 +11725,7 @@ implement_lane_card_check() {
     return 0
   fi
   jq -r '
-    if ((.labels // []) | map(.name) | (index("factory-pause") != null or index("driver:interactive") != null)) then "paused"
+    if ((.labels // []) | map(.name) | (index("factory-pause") != null or index("driver:interactive") != null or index("release-train") != null)) then "paused"
     elif (.state // "") != "OPEN" then "left"
     else ([(.projectItems // [])[] | select(.title == "Drafto Factory")] | .[0].status.name // "") as $col
       | if $col == "" then "unknown"
@@ -9844,7 +12135,23 @@ Drag it back to **Ready** so the factory can plan it first.
       continue
     fi
 
-    PRIOR_PR=$(find_prior_pr "$ISSUE_NUM"); [[ -n "$PRIOR_PR" ]] || PRIOR_PR="null"
+    # A failed lookup (gh down, pipefail) would end the whole tick under set -e,
+    # and passing it on as null would read as "no PR". Defer the card instead.
+    if ! PRIOR_PR=$(find_prior_pr "$ISSUE_NUM"); then
+      log "WARNING: #$ISSUE_NUM: couldn't look up its PR; deferring the card to the next tick"
+      continue
+    fi
+    [[ -n "$PRIOR_PR" ]] || PRIOR_PR="null"
+
+    # Oversize hold (ADR-0103): a card that hasn't started, whose approved plan
+    # is oversize and which has no oversize-approved label, goes back to Plan
+    # Review before a slot or a worktree is spent on it. The labels are the
+    # board item's plus the issue's own, read just above.
+    if oversize_hold "$ISSUE_NUM" "$ITEM_ID" \
+        "$ITEM_LABELS,$(echo "$ISSUE_RECORD" | jq -r '.labels // [] | join(",")' 2>/dev/null || true)" \
+        "$PLAN_COMMENT_JSON" "$PRIOR_PR" "$COMMENTS_JSON"; then
+      continue
+    fi
 
     # Migration approval (ADR-0078), before Claude runs on a card that came back
     # with an open PR (a revision from In Test, a retry): the label covers the
@@ -9883,6 +12190,10 @@ Drag it back to **Ready** so the factory can plan it first.
         FEEDBACK_CONSUMED_AT=$(echo "$REVISION_COMMENTS" | jq -r 'sort_by(.createdAt) | .[-1].createdAt // ""' 2>/dev/null || echo "")
       fi
     fi
+    # A revision run is a small change to existing code: FACTORY_REVISION_EFFORT
+    # (xhigh), not the ultracode a fresh implementation gets (ADR-0101). Both the
+    # synchronous call and the detached start use it; meta.effort records it.
+    IMPL_EFFORT=$(implement_effort "$IS_REVISION")
 
     # Acquire a slot (reuse the issue's own slot on a retry).
     # Skip to the next card, never stop the sweep: a card further down may
@@ -9992,7 +12303,7 @@ Drag it back to **Ready** so the factory can plan it first.
     # (or, resuming, the short resume note), then the run-time facts: the
     # deadlines from now and what an earlier attempt left in the worktree.
     IMPL_START_EPOCH=$(date +%s)
-    IMPL_FACTS=$(implement_runtime_facts "$IMPL_START_EPOCH" "$IMPL_RESUMED" "$WT_JSON" "$WT_PATH")
+    IMPL_FACTS=$(implement_runtime_facts "$IMPL_START_EPOCH" "$IMPL_RESUMED" "$WT_JSON" "$WT_PATH" "$IMPL_EFFORT")
     IMPL_FACTS_BLOCK=""
     if [[ -n "$IMPL_FACTS" ]]; then
       IMPL_FACTS_BLOCK=$(printf '\n## Run-time facts\n\n```json\n%s\n```\n' "$IMPL_FACTS")
@@ -10015,13 +12326,13 @@ Drag it back to **Ready** so the factory can plan it first.
       implement_lane_start || true
       continue
     fi
-    log "Invoking claude for #$ISSUE_NUM (--implement, slot $SLOT, cap ${IMPLEMENT_TIMEOUT_SEC}s, effort=$FACTORY_EFFORT)"
+    log "Invoking claude for #$ISSUE_NUM (--implement, slot $SLOT, cap ${IMPLEMENT_TIMEOUT_SEC}s, effort=$IMPL_EFFORT, model=$FACTORY_MODEL)"
     CLAUDE_OUTPUT_FILE=$(mktemp -t factory-agent-out.XXXXXX)
     CLAUDE_START_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     EXIT_CODE=0
     ( cd "$WT_PATH" && CLAUDE_CALL_TIMEOUT_SEC="$IMPLEMENT_TIMEOUT_SEC" CLAUDE_CALL_KILL_GRACE_SEC="$FACTORY_IMPLEMENT_TERM_GRACE_SEC" CLAUDE_CALL_KILL_GROUP=1 \
-        node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_EFFORT" --no-chrome --strict-mcp-config \
-        "$IMPL_SESSION_FLAG" "$IMPL_SESSION_ID" ) >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
+        node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$IMPL_EFFORT" --no-chrome --strict-mcp-config \
+        --model "$FACTORY_MODEL" "$IMPL_SESSION_FLAG" "$IMPL_SESSION_ID" ) >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
 
     implement_handle_result
   done
@@ -10147,6 +12458,12 @@ if [[ "$MODE_WATCH" -eq 1 ]]; then
     log "=== factory-agent --$MODE_NAME completed in $(( $(date +%s) - START_TIME ))s ==="
     exit 0
   fi
+
+  # ── 1d. Device-lane housekeeping (ADR-0106) ──
+  # Collect a finished device run before the Testing sweep decides, and post
+  # the follow-up comment of any run that ended since the last tick (never
+  # moving its card). A no-op until the lane is switched on or has run once.
+  verify_device_housekeeping
 
   # ── 2. In Review → In Test ──
   if ! REVIEW_JSON=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items \
@@ -10288,6 +12605,28 @@ if [[ "$MODE_WATCH" -eq 1 ]]; then
           log "WARNING: couldn't look up PR #$PR_NUM's cancelled jobs (transient?); skipping this tick"
           continue ;;
       esac
+      # Red CI a no-op fix pass already looked at, on the same head with the
+      # same failing checks or some of them (ADR-0102): another Claude pass
+      # would find nothing new. Re-run the checks in bash, or park the card in
+      # Blocked once the re-runs are spent. `|| true`: this loop runs under
+      # `set -e`, and one card's hiccup must not end the tick for the rest.
+      # The migration renumber gate (ADR-0077) runs first, as it does before a
+      # fix pass: main may have merged a newer migration since the noop pass,
+      # and a re-run can't fix that. A failing job that can't be read this tick
+      # (ci_noop_repeat exit 2) skips the card: neither a park nor a fix pass
+      # should rest on a GitHub hiccup (ADR-0111).
+      NOOP_REPEAT=0
+      ci_noop_repeat "$ISSUE_NUM" "$PR_VIEW" || NOOP_REPEAT=$?
+      if [[ "$NOOP_REPEAT" -eq 2 ]]; then
+        log "WARNING: couldn't read PR #$PR_NUM's failing jobs to compare with its no-op record (transient?); skipping this tick"
+        continue
+      fi
+      if [[ "$NOOP_REPEAT" -eq 0 ]]; then
+        migration_renumber_gate "$ISSUE_NUM" "$PR_NUM" "$WATCH_HEAD_SHA" "In Review" || true
+        [[ "$MIGRATION_RENUMBER_RESULT" == "renumbered" ]] && continue
+        recover_noop_red_ci "$ISSUE_NUM" "$ITEM_ID" "$PR_NUM" "$WATCH_HEAD_SHA" "$PR_VIEW" || true
+        continue
+      fi
     fi
 
     if [[ "$FAILING" -gt 0 || "$THREAD_COUNT" -gt 0 || "$CONFLICTING" -eq 1 ]]; then
@@ -10419,7 +12758,10 @@ A human should take a look. Reset with \
       # the agent's checks run against the merged lockfile. What git merges on
       # its own is pushed without a Claude run or an attempt; the agent gets
       # the merge only when it stopped on conflicts or left two ADRs sharing a
-      # number. Every way out of the pass below rolls back what didn't land.
+      # number. The ADR index merges with git's union driver (ADR-0105), so two
+      # new index rows no longer stop it; an ADR the merged index lists twice
+      # goes to the agent like a number clash. Every way out of the pass below
+      # rolls back what didn't land.
       MERGE_JSON=""
       MERGE_BEFORE=""
       if [[ "$CONFLICTING" -eq 1 ]]; then
@@ -10434,7 +12776,10 @@ A human should take a look. Reset with \
         rm -f "$MERGE_ERR_FILE"
         MERGE_STATUS=$(echo "$MERGE_JSON" | jq -r '.status // ""' 2>/dev/null || echo "")
         MERGE_BEFORE=$(echo "$MERGE_JSON" | jq -r '.before // ""' 2>/dev/null || echo "")
-        ADR_CLASHES=$(echo "$MERGE_JSON" | jq '(.adrCollisions // []) | length' 2>/dev/null || echo "0")
+        # An ADR clash is two ADR files sharing a number, or the ADR index
+        # listing one ADR twice: the union merge (ADR-0105) keeps both sides'
+        # version of a row they both edited.
+        ADR_CLASHES=$(echo "$MERGE_JSON" | jq '((.adrCollisions // []) | length) + ((.adrIndexDuplicates // []) | length)' 2>/dev/null || echo "0")
         [[ "$ADR_CLASHES" =~ ^[0-9]+$ ]] || ADR_CLASHES=0
         log "Issue #$ISSUE_NUM: merged origin/main into PR #$PR_NUM's branch: $MERGE_STATUS (conflicted: $(echo "$MERGE_JSON" | jq -r '(.conflictedFiles // []) | join(", ")'); ADR clashes: $ADR_CLASHES)"
         case "$MERGE_STATUS" in
@@ -10508,12 +12853,12 @@ A human should take a look. Reset with \
 
       CLAUDE_INPUT=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
         "$WATCH_PROMPT_TEXT" "$BUNDLE")
-      log "Invoking claude for #$ISSUE_NUM (--watch fix, slot $SLOT, cap ${WATCH_TIMEOUT_SEC}s, effort=$FACTORY_WATCH_EFFORT)"
+      log "Invoking claude for #$ISSUE_NUM (--watch fix, slot $SLOT, cap ${WATCH_TIMEOUT_SEC}s, effort=$FACTORY_WATCH_EFFORT, model=$FACTORY_MODEL)"
       CLAUDE_OUTPUT_FILE=$(mktemp -t factory-agent-out.XXXXXX)
       CLAUDE_START_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       EXIT_CODE=0
       ( cd "$WT_PATH" && CLAUDE_CALL_TIMEOUT_SEC="$WATCH_TIMEOUT_SEC" \
-          node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_WATCH_EFFORT" --no-chrome --strict-mcp-config ) \
+          node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --effort "$FACTORY_WATCH_EFFORT" --no-chrome --strict-mcp-config --model "$FACTORY_MODEL" ) \
           >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
 
       if [[ $EXIT_CODE -ne 0 ]]; then
@@ -10576,9 +12921,13 @@ A human should take a look. Reset with \
           # runner checks never get here (re-run above), so what's left is a red
           # the agent can't fix: spend an attempt so it ends in Blocked, not an
           # endless loop (--release hands red Approved cards back here — ADR-0041).
+          # Also record the head and the red checks (ciNoop): the next tick that
+          # sees the same re-runs them in bash instead of another Claude pass,
+          # and parks the card in Blocked once the re-runs are spent (ADR-0102).
           if [[ "$FAILING" -gt 0 ]]; then
             log "Issue #$ISSUE_NUM: no-op fix pass on $FAILING failing required check(s); spending one attempt"
             node "$SCRIPT_DIR/lib/state-cli.mjs" factory:bump-attempts "$ISSUE_NUM" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+            record_ci_noop "$ISSUE_NUM" "$PR_VIEW"
           fi
           ;;
         blocked)
@@ -10609,7 +12958,14 @@ A human should take a look. Reset with \
     # Required CI green. The changed files decide what "testable" even means
     # here, so fetch them once and derive the platforms.
     if ! INTEST_DIFF_FILES=$(gh pr diff "$PR_NUM" --repo JakubAnderwald/drafto --name-only 2>>"$LOG_FILE"); then
-      log "WARNING: gh pr diff #$PR_NUM failed (transient?); skipping this tick"; continue
+      # --name-only still fetches the whole diff, so a diff GitHub finds too
+      # large (HTTP 406: over 300 files or 20,000 lines) fails here on every
+      # tick and the card never reaches its code review. The files endpoint has
+      # no such limit; only when it fails too is this a transient skip.
+      if ! INTEST_DIFF_FILES=$(pr_file_stats "$PR_NUM" | cut -f2) || [[ -z "$INTEST_DIFF_FILES" ]]; then
+        log "WARNING: gh pr diff #$PR_NUM failed (transient?); skipping this tick"; continue
+      fi
+      log "Issue #$ISSUE_NUM: gh pr diff refused PR #$PR_NUM's diff (too large?); took its changed files from the files API"
     fi
     INTEST_PLATFORMS=$(printf '%s\n' "$INTEST_DIFF_FILES" | node "$SCRIPT_DIR/lib/dispatch-release.mjs" derive-platforms --diff-file - 2>>"$LOG_FILE" || echo '{}')
     WEB_TOUCHED=$(echo "$INTEST_PLATFORMS" | jq -r '.web // false' 2>/dev/null || echo "false")
@@ -10697,52 +13053,11 @@ A human should take a look. Reset with \
       # red CI.
       migration_renumber_gate "$ISSUE_NUM" "$PR_NUM" "$HEAD_SHA" "In Review" "$INTEST_DIFF_FILES" || true
       [[ "$MIGRATION_RENUMBER_RESULT" == "renumbered" ]] && continue
-      # The budget fails closed: if it can't be read, it counts as spent, so a
-      # broken state file can't turn into an update (and a CI run) every tick.
-      BRANCH_UPDATES=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$ISSUE_NUM" \
-        --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.branchUpdates // "0"' 2>/dev/null || echo "")
-      if ! [[ "$BRANCH_UPDATES" =~ ^[0-9]+$ ]]; then
-        log "WARNING: couldn't read #$ISSUE_NUM's branch-update budget; counting it as spent"
-        BRANCH_UPDATES="$FACTORY_MAX_BRANCH_UPDATES"
-      fi
-      if [[ "$BRANCH_UPDATES" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
-        log "Issue #$ISSUE_NUM: PR #$PR_NUM is $BEHIND_BY commit(s) behind main, but its $BRANCH_UPDATES branch update(s) are spent; going on as it stands (--release updates it at merge)"
-      elif [[ "$DRY_RUN" -eq 1 ]]; then
-        log "DRY-RUN: PR #$PR_NUM is $BEHIND_BY commit(s) behind main; would update the branch before In Test"
-        continue
-      elif ! worktree_within_head "$ISSUE_NUM" "$HEAD_SHA"; then
-        # The worktree or the local branch holds commits the PR lacks (a fix
-        # whose push never landed?). Updating would diverge origin from them,
-        # and every later worktree resume would refuse it. Leave it to the
-        # operator.
-        log "WARNING: PR #$PR_NUM is $BEHIND_BY commit(s) behind main, but issue #$ISSUE_NUM's worktree has commits the PR lacks; not updating the branch (going on as it stands)"
-      elif ! node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" branchUpdates \
-          "$((BRANCH_UPDATES + 1))" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1; then
-        log "WARNING: couldn't record a branch update for #$ISSUE_NUM; not updating PR #$PR_NUM (going on as it stands)"
-      else
-        if update_pr_branch "$PR_NUM" "$HEAD_SHA"; then
-          node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" branchUpdatedFrom \
-            "$HEAD_SHA" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-          # The card keeps its slot and worktree: CI may still send it to the
-          # fix loop, and a resume fast-forwards the worktree to the merge,
-          # setting any uncommitted leftovers aside (worktree-cli).
-          log "Issue #$ISSUE_NUM: PR #$PR_NUM was $BEHIND_BY commit(s) behind main; updated the branch (CI re-runs on the merged head)"
-          continue
-        fi
-        # update-branch refuses when the head moved since PR_VIEW (a push
-        # landed: expected_head_sha), and 422s on a conflict GitHub hasn't
-        # flagged yet. Both resolve on a later tick: a fresh read, or the
-        # conflict going to the fix loop. Anything else is let through, so a
-        # failing API can't hold the card in In Review.
-        RECHECK_HEAD=$(pr_head_oid "$PR_NUM")
-        RECHECK_MERGEABLE=$(gh pr view "$PR_NUM" --repo JakubAnderwald/drafto \
-          --json mergeable --jq '.mergeable' 2>>"$LOG_FILE" || echo "")
-        if [[ "$RECHECK_HEAD" != "$HEAD_SHA" || "$RECHECK_MERGEABLE" != "MERGEABLE" ]]; then
-          log "Issue #$ISSUE_NUM: update-branch for PR #$PR_NUM didn't apply (head moved, or mergeable=${RECHECK_MERGEABLE:-unknown}); rechecking next tick"
-          continue
-        fi
-        log "WARNING: update-branch failed for PR #$PR_NUM ($BEHIND_BY commit(s) behind main); going on as it stands (--release updates it at merge)"
-      fi
+      # The card keeps its slot and worktree after an update: CI may still send
+      # it to the fix loop, and a resume fast-forwards the worktree to the
+      # merge, setting any uncommitted leftovers aside (worktree-cli).
+      update_behind_pr "$ISSUE_NUM" "$PR_NUM" "$HEAD_SHA" "$BEHIND_BY" "before In Test"
+      [[ "$BRANCH_UPDATE_RESULT" == "skipped" ]] || continue
     fi
 
     # Pre-In-Test verification (ADR-0053). With FACTORY_VERIFY=1 (and the canary
@@ -10818,6 +13133,10 @@ A human should take a look. Reset with \
   # is treated as noise here — never a ship signal.
   if ! INTEST_JSON=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items \
       --status "In Test" 2>>"$LOG_FILE"); then
+    # The device lane's In Test pass and its factory-device-run label pass
+    # run their own queries, so they still run.
+    verify_device_intest_work
+    verify_device_ondemand_work
     log "WARNING: query-status-items 'In Test' failed (transient?); skipping feedback sweep this tick"
     # The Testing sweep's verify candidates still go to --browser.
     browser_write_candidates
@@ -10889,6 +13208,7 @@ A human should take a look. Reset with \
         # so the reporter's comments are never dropped.
         if [[ "$INTEST_PENDING_FEEDBACK" -eq 0 ]] \
             && [[ "$(echo "${INTEST_PR_VIEW:-}" | jq -r '.mergeable // ""' 2>/dev/null)" == "CONFLICTING" ]]; then
+          verify_device_stop "$ISSUE_NUM" "$INTEST_HEAD_SHA" conflict || true
           conflict_handback "$ITEM_ID" "$ISSUE_NUM" "$INTEST_PR_NUM" "$INTEST_HEAD_SHA" "In Test" || true
           continue
         fi
@@ -11002,6 +13322,9 @@ A human should take a look. Reset with \
     # Do NOT advance lastFeedbackAt here — the next --implement tick consumes the
     # comments and advances the mark, so the feedback actually reaches the
     # implementer. Reset attempts so the revision gets a fresh budget.
+    # A device run for this card (ADR-0106) is the factory's to stop, so it is
+    # retried if the card comes back on the same commit, not read as a drag.
+    verify_device_stop "$ISSUE_NUM" "" feedback || true
     transition_status "$ITEM_ID" "$ISSUE_NUM" "In Progress" || true
     node "$SCRIPT_DIR/lib/state-cli.mjs" factory:reset-attempts "$ISSUE_NUM" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
     gh issue comment "$ISSUE_NUM" --repo JakubAnderwald/drafto \
@@ -11014,6 +13337,15 @@ instead, drag the card to **Approved**.)
 
 <!-- drafto-factory-revising -->" >>"$LOG_FILE" 2>&1 || true
   done
+
+  # ── The device lane on In Test cards (ADR-0106 decision 6) ──
+  # After the feedback sweep, so a card it just rolled back has left In Test. A
+  # card promoted while its device run waited for the betas: start that run now
+  # (never moves a card). A no-op while the device lane is off.
+  verify_device_intest_work
+  # The factory-device-run label on a Testing or In Test card: run the device
+  # lane on its head now (never moves a card).
+  verify_device_ondemand_work
 
   browser_write_candidates
 
@@ -11116,6 +13448,7 @@ if [[ "$MODE_BROWSER" -eq 1 ]]; then
         '[.[] | select(.issueNumber == $n)
               | select(((.labels // []) | index("factory-pause")) == null)
               | select(((.labels // []) | index("driver:interactive")) == null)
+              | select(((.labels // []) | index("release-train")) == null)
               | select(((.labels // []) | index("support")) == null)] | length' 2>/dev/null)" != "1" ]]; then
       log "Issue #$BROWSER_ISSUE: no longer a $BROWSER_COLUMN candidate; skipping its browser run"
       continue
@@ -11133,6 +13466,92 @@ if [[ "$MODE_BROWSER" -eq 1 ]]; then
   exit 0
 fi
 
+# ── Release train hooks for --release ───────────────────────────────────────
+# With FACTORY_TRAIN=1 a merged card waits in On Beta for the release train
+# (scripts/release-train.sh) instead of going to Released, and --release
+# dispatches no Phase D betas for it: the train builds its candidates from
+# main. Every other value leaves --release exactly as it was.
+
+# release_train_column_check — sets RELEASE_TRAIN_COLUMN for this tick: "off"
+# (FACTORY_TRAIN isn't 1: today's path, Released and the Phase D betas), "on"
+# (merged cards go to On Beta), "missing" (the train is on but the board has no
+# On Beta option) or "unknown" (the train is on but the board lookup failed).
+# On "missing" and "unknown" the caller merges nothing this tick rather than
+# send a card past the train. With the train off it makes no call at all. Never call it from a command substitution: the
+# result is a global.
+RELEASE_TRAIN_COLUMN="off"
+release_train_column_check() {
+  local out present
+  RELEASE_TRAIN_COLUMN="off"
+  [[ "$FACTORY_TRAIN" == "1" ]] || return 0
+  # has-status-option exits 1 when the option is absent AND when the lookup
+  # fails; only its JSON tells the two apart.
+  out=$(node "$SCRIPT_DIR/lib/factory-project.mjs" has-status-option --name "On Beta" \
+    2>>"$LOG_FILE") || true
+  present=$(echo "$out" | jq -r 'if type == "object" and has("present") then (.present | tostring) else "" end' \
+    2>/dev/null || echo "")
+  case "$present" in
+    true) RELEASE_TRAIN_COLUMN="on" ;;
+    false)
+      RELEASE_TRAIN_COLUMN="missing"
+      log "WARNING: FACTORY_TRAIN=1 but the board has no On Beta column; merging nothing until it exists (run scripts/setup-factory-board.sh, runbook: Release train), or set FACTORY_TRAIN=0" ;;
+    *)
+      RELEASE_TRAIN_COLUMN="unknown"
+      log "WARNING: FACTORY_TRAIN=1 but the board's On Beta column couldn't be looked up (transient?)" ;;
+  esac
+  return 0
+}
+
+# release_train_open_issue — prints the open Release issue's number from the
+# train's state file when a merged card would still ship with it (the train
+# isn't approved or releasing yet), or nothing.
+release_train_open_issue() {
+  [[ -f "$RELEASE_TRAIN_STATE_FILE" ]] || return 0
+  jq -r '(.train // null) as $t
+    | if $t == null or ($t.issue | type) != "number" then empty
+      elif ($t.approval // null) != null or $t.state == "releasing" then empty
+      else ($t.issue | tostring) end' "$RELEASE_TRAIN_STATE_FILE" 2>/dev/null || true
+}
+
+# release_train_finish_merged <item-id> <issue> — the train's twin of the
+# "already merged; finishing Released transition" step: a prior tick merged the
+# PR but couldn't move the card, or the PR merged out of band.
+release_train_finish_merged() {
+  local item_id="$1" issue_num="$2"
+  log "Issue #$issue_num: PR already merged; finishing the On Beta transition (release train)"
+  [[ "$DRY_RUN" -eq 0 ]] || return 0
+  transition_status "$item_id" "$issue_num" "On Beta" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  release_slot_and_worktree "$issue_num" "MERGED"
+}
+
+# release_train_after_merge <item-id> <issue> <pr> <merge-sha> — after a fresh
+# squash-merge with the train on: On Beta, teardown, the head branch deleted
+# and the merged comment. No Phase D dispatch, and no word of Vercel deploying
+# production: web ships with the train too. The comment keeps the
+# drafto-factory-released marker, so whatever reads it still finds it.
+release_train_after_merge() {
+  local item_id="$1" issue_num="$2" pr_num="$3" merge_sha="$4" train_issue train_note
+  transition_status "$item_id" "$issue_num" "On Beta" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  release_slot_and_worktree "$issue_num" "MERGED"
+  gh api --method DELETE "repos/JakubAnderwald/drafto/git/refs/heads/factory/issue-$issue_num" >>"$LOG_FILE" 2>&1 || true
+  train_issue=$(release_train_open_issue)
+  if [[ "$train_issue" =~ ^[0-9]+$ ]]; then
+    train_note="with the release train (#$train_issue)"
+  else
+    train_note="with the next release train"
+  fi
+  log "Issue #$issue_num: on beta; it ships $train_note"
+  gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
+    --body "🏭 **Merged — on beta.**
+
+PR #$pr_num is squash-merged into \`main\`${merge_sha:+ (\`${merge_sha:0:12}\`)}. All review threads were answered \
+and resolved before merge. It ships to production $train_note: you'll get a \"Now live\" note per platform.
+
+<!-- drafto-factory-released -->" >>"$LOG_FILE" 2>&1 || true
+}
+
 # ── --release mode (Phase B+) ───────────────────────────────────────────────
 # Approved → Released. For each card a human (or an allowlisted reporter) has
 # dragged to Approved: confirm the open factory PR is green + mergeable, enforce
@@ -11140,7 +13559,12 @@ fi
 # label), squash-merge via the GitHub API (gh pr merge --delete-branch is broken
 # in worktrees — CLAUDE.md), advance the card to Released, and release the slot +
 # worktree. Vercel auto-deploys main → prod for web. Beta-channel dispatch
-# (iOS/Android/macOS) is a Phase D concern and is NOT done here.
+# (iOS/Android/macOS) is a Phase D concern and is NOT done here. With the
+# release train on (FACTORY_TRAIN=1) a merged card goes to On Beta instead,
+# with no Phase D betas: scripts/release-train.sh ships it. With the train on
+# and no On Beta column on the board, nothing merges.
+# A release-train-labelled issue (a Release issue) is never merged here:
+# card_opted_out skips it, because on it Approved means production approval.
 #
 # The Approved drag is the human merge-authorisation gate (ADR-0026); --release
 # only ever acts on a card a human already moved. Anything that can't merge
@@ -11180,6 +13604,18 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
   # Cards a detached implement run still holds (ADR-0085) don't merge until
   # --implement has collected the run; unreadable, none merges this tick.
   if [[ "$APPROVED_COUNT" -gt 0 ]]; then implement_lane_held_issues || true; fi
+  # Release train (FACTORY_TRAIN=1): does a merged card go to On Beta? Off, this
+  # is a no-op and every card takes the path below unchanged. A missing On Beta
+  # column or a lookup that failed merges nothing: a card sent to Released would
+  # miss the train.
+  if [[ "$APPROVED_COUNT" -gt 0 ]]; then
+    release_train_column_check
+    if [[ "$RELEASE_TRAIN_COLUMN" == "unknown" || "$RELEASE_TRAIN_COLUMN" == "missing" ]]; then
+      log "WARNING: release train on, On Beta column $RELEASE_TRAIN_COLUMN; skipping --release this tick"
+      log "=== factory-agent --release completed in $(( $(date +%s) - START_TIME ))s ==="
+      exit 0
+    fi
+  fi
 
   for ((IDX=0; IDX<APPROVED_COUNT; IDX++)); do
     ITEM=$(echo "$APPROVED_JSON" | jq ".[${IDX}]")
@@ -11211,8 +13647,10 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
 
     # Idempotency: a prior tick may have merged the PR but failed to advance the
     # card (e.g. a transient board-write error). Never re-merge — just finish the
-    # Released transition + teardown.
-    if [[ "$PR_STATE" == "MERGED" ]]; then
+    # Released transition + teardown. With the train on, a merged card falls
+    # through to the fresh PR_VIEW below, which checks the PR merged into main
+    # before the card goes to On Beta.
+    if [[ "$PR_STATE" == "MERGED" && "$RELEASE_TRAIN_COLUMN" != "on" ]]; then
       log "Issue #$ISSUE_NUM: PR #$PR_NUM already merged; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
         transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
@@ -11240,6 +13678,15 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
     # now (a human clicking Merge, or a prior tick racing). Trust the fresh state.
     PR_VIEW_STATE=$(echo "$PR_VIEW" | jq -r '.state // ""')
     if [[ "$PR_VIEW_STATE" == "MERGED" ]]; then
+      if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+        # On Beta is what the train ships from main: a PR merged into another
+        # branch would be listed on a Release issue for a change no build has.
+        MERGED_BASE=$(echo "$PR_VIEW" | jq -r '.baseRefName // ""')
+        if [[ "$MERGED_BASE" != "main" ]]; then
+          log "Issue #$ISSUE_NUM: PR #$PR_NUM was merged into '$MERGED_BASE', not main; leaving it in Approved until the change is on main"; continue
+        fi
+        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
+      fi
       log "Issue #$ISSUE_NUM: PR #$PR_NUM merged out-of-band; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
         transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
@@ -11409,7 +13856,9 @@ comes back to In Test for your approval once CI is green again.
       fi
       # Same hand-back as an unresolved review thread (below): --watch is the
       # only mode that runs the fix loop and it never looks at Approved cards.
+      # The comment promises the fix loop, so forget an earlier no-op record.
       transition_status "$ITEM_ID" "$ISSUE_NUM" "In Review" || true
+      clear_ci_noop "$ISSUE_NUM"
       continue
     fi
     if ! ci_required_green "$PR_VIEW"; then
@@ -11556,6 +14005,12 @@ retry next cycle; if it keeps failing, merge it by hand. The card stays in \
     fi
     MERGE_SHA=$(echo "${MERGE_OUT:-}" | jq -r '.sha // ""' 2>/dev/null || echo "")
     log "Issue #$ISSUE_NUM: PR #$PR_NUM squash-merged${MERGE_SHA:+ (${MERGE_SHA:0:12})}"
+
+    # Release train: On Beta, no Phase D betas, the on-beta comment.
+    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+      release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"
+      continue
+    fi
 
     transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
     node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true

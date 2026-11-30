@@ -66,10 +66,22 @@ the last fenced ` ```json ` block). It will be one of:
   "newState":       { "state": "closed", "state_reason": "completed" },
   "lastComment":    "Build 1234 is live in TestFlight." | null,
   "platforms":      ["web"|"mobile"|"desktop", ...],
+  "webShipsOnMerge": true | false,
+  "liveNoticeFollows": true | false,
   "zoho_route":     { "thread_id": ... | null, "message_id": ... | null, "subject": ... | null, "to": ... | null },
   "zoho_thread_id": "8537837000001234567"
 }
 ```
+
+`webShipsOnMerge` is `false` while the factory's production release train is
+on. A merged web fix then waits for the next release instead of reaching
+drafto.eu at merge. Treat a missing `webShipsOnMerge` as `false`.
+
+`liveNoticeFollows` is `true` only when the runner read the train's state and
+the train is on: its "Now live" comment will then reach the customer when the
+fix ships. It is `false` when that can't be confirmed (the train is off with
+web still staged, or its state is unreadable), so nothing is scheduled to tell
+the customer later. Treat a missing `liveNoticeFollows` as `false`.
 
 `zoho_route` says where the customer email goes. The runner resolves it
 before invoking you and only sends you a GitHub-side bundle when it is
@@ -476,13 +488,22 @@ runner then leaves the cursor alone.
 
 Compose ONE Zoho reply body keyed off `(newState.state, newState.state_reason)`:
 
-| Transition                                                                                                       | Body                                                                                                                                                  |
-| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `closed` / `completed`, `platforms` includes `web`                                                               | `We've fixed this — live on drafto.eu now.`                                                                                                           |
-| `closed` / `completed`, otherwise                                                                                | `We've fixed this. It'll go out with our next release; we'll email you when it's live.`                                                               |
-| `closed` / `not_planned` or `duplicate`                                                                          | `After review, we won't be implementing this.` then, if `lastComment` is non-null, a blank line followed by `Reason:` and the extracted comment text. |
-| `oldState.state === "closed"` and `newState.state === "open"` (issue was reopened, regardless of `state_reason`) | `Reopened — we're looking at this again.`                                                                                                             |
-| anything else (e.g. `open` → `open` with only a stateReason rewrite)                                             | do nothing — emit `action=noop` and exit                                                                                                              |
+| Transition                                                                                                                                                                      | Body                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `closed` / `completed`, `webShipsOnMerge` is `true` and `platforms` includes `web`                                                                                              | `We've fixed this — live on drafto.eu now.`                                                                                                           |
+| `closed` / `completed`, `platforms` includes `web`, `webShipsOnMerge` is not `true` and `liveNoticeFollows` is not `true`                                                       | `We've fixed this.` — no release timing and no promise of a later email                                                                               |
+| `closed` / `completed`, otherwise (every other bundle, including a `webShipsOnMerge: false` web fix with `liveNoticeFollows: true`, and any fix whose `platforms` has no `web`) | `We've fixed this. It'll go out with our next release; we'll email you when it's live.`                                                               |
+| `closed` / `not_planned` or `duplicate`                                                                                                                                         | `After review, we won't be implementing this.` then, if `lastComment` is non-null, a blank line followed by `Reason:` and the extracted comment text. |
+| `oldState.state === "closed"` and `newState.state === "open"` (issue was reopened, regardless of `state_reason`)                                                                | `Reopened — we're looking at this again.`                                                                                                             |
+| anything else (e.g. `open` → `open` with only a stateReason rewrite)                                                                                                            | do nothing — emit `action=noop` and exit                                                                                                              |
+
+With `webShipsOnMerge: false`, never say the fix is live on drafto.eu, or on any
+store, in this email. When `liveNoticeFollows` is `true`, the release train
+posts a "Now live" comment on the issue when it ships. That comment carries the
+progress marker, so `--comment-sync` forwards it to the customer, and it is
+what tells them the fix is live. A "Now live" comment follows only when
+`liveNoticeFollows` is `true`: without it, a web fix's email names no release
+timing and promises no later email.
 
 `lastComment` (when non-null) arrives wrapped in `<github-comment>...</github-comment>`
 exactly like comment-sync bodies. Strip the envelope tags before quoting it

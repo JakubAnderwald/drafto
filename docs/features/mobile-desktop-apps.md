@@ -25,6 +25,7 @@ Both link the same `@nozbe/watermelondb@0.28.x` native module and reuse the
 | Mobile app routes (expo-router)    | `apps/mobile/app/`                                                                                                            |
 | Mobile source tree                 | `apps/mobile/src/{components,db,hooks,lib,providers,screens,theme}/`                                                          |
 | Mobile Expo config plugins         | `apps/mobile/plugins/with-android-{optimizations,gradle-memory,signing}.js`, `with-ios-*.js`                                  |
+| Mobile local Expo modules          | `apps/mobile/modules/backup-exclusion/` (iOS only, autolinked from `./modules`)                                               |
 | Mobile Fastlane                    | `apps/mobile/fastlane/{Fastfile,Appfile,Matchfile,Pluginfile}`                                                                |
 | Mobile release-notes scripts       | `apps/mobile/scripts/{generate-release-notes.sh,post-release-notes.mjs}`                                                      |
 | Mobile tests                       | `apps/mobile/__tests__/{components,hooks,lib,performance,providers,screens}/`                                                 |
@@ -49,6 +50,7 @@ Both link the same `@nozbe/watermelondb@0.28.x` native module and reuse the
 - [0016 — Local Fastlane Builds](../adr/0016-local-fastlane-builds.md) (supersedes [0011](../adr/0011-app-store-deployment-strategy.md))
 - [0062 — Desktop PKCE Draws From a Native CSPRNG](../adr/0062-desktop-pkce-native-csprng.md) (in-project native modules)
 - [0087 — Android Navigation Bar Follows the In-App Theme](../adr/0087-android-navigation-bar-follows-in-app-theme.md)
+- [0107 — Mobile Attachment Cache Excluded from Device Backups](../adr/0107-mobile-attachment-cache-excluded-from-backups.md) (mobile's first local Expo module)
 
 ## Cross-platform notes
 
@@ -71,7 +73,9 @@ Both link the same `@nozbe/watermelondb@0.28.x` native module and reuse the
   (`expo-secure-store`, `expo-file-system`, `expo-image-picker`) are not
   available on macOS — desktop substitutes `react-native-keychain`,
   `react-native-fs`, and `react-native-document-picker-macos`.
-- **Native shell**: mobile has no custom native code beyond Expo plugins;
+- **Native shell**: mobile has no custom native code beyond Expo plugins and
+  the iOS-only local Expo module `apps/mobile/modules/backup-exclusion/`
+  ([ADR-0107](../adr/0107-mobile-attachment-cache-excluded-from-backups.md));
   desktop has Swift/Obj-C in `apps/desktop/macos/Drafto-macOS/` for the app
   menu (`DraftoMenuManager`), the PKCE random source and SHA-256
   (`DraftoCrypto`, [ADR-0062](../adr/0062-desktop-pkce-native-csprng.md)),
@@ -113,6 +117,43 @@ Unlike on Android, `setColorScheme` is safe here: `ThemeProvider` reads `useColo
 for System, and setting `nil` gives the OS scheme back to it. Until AsyncStorage returns the
 stored preference at launch, the chrome follows macOS. See
 [ADR-0089](../adr/0089-macos-native-appearance-follows-in-app-theme.md).
+
+**Settings → About (PrimeTestLab 11035 S-01):** the report asked for the app
+version and links to the privacy policy and support. Each platform shows them:
+
+- **iOS and Android.** The Settings tab ends with an "About" section
+  (`apps/mobile/src/components/about-section.tsx`): a Version row
+  (`about-version`) and two link rows, Privacy policy (`about-privacy`) and
+  Support (`about-support`). The version comes from `getAppVersionLabel()`
+  (`apps/mobile/src/lib/app-version.ts`): `Constants.expoConfig.version`
+  (`app.config.ts` takes it from `package.json`), plus the binary's build number
+  in parentheses, e.g. "1.7.0 (82)". expo-constants reads the build number
+  (`CFBundleVersion`) only on iOS. On Android it exposes no `versionCode`, and
+  `expo-application` isn't a dependency, so Android shows the version alone.
+  The rows open `PRIVACY_POLICY_URL` and `SUPPORT_URL` from `@drafto/shared`
+  (always `https://drafto.eu/...`, even in dev builds) through
+  `openExternalUrl()` (`apps/mobile/src/lib/open-external-url.ts`): the in-app
+  browser, then `Linking.openURL`, then an alert with the address when both fail.
+  `openAttachment()` uses the same helper.
+- **Web.** `/settings` ends with an About card
+  (`apps/web/src/components/settings/about-section.tsx`) below Delete account.
+  It links `/privacy` and `/support` on the current origin, so a preview links
+  its own copy, and holds the "Build <sha>" line, which used to sit below the
+  Delete account card. The links come from `LEGAL_PAGES`
+  (`apps/web/src/components/legal/legal-pages.ts`), the same list the
+  signed-out `LegalLinks` renders, built on `PRIVACY_POLICY_PATH` and
+  `SUPPORT_PATH` from `@drafto/shared`. The mobile URLs use those paths too, on
+  `DRAFTO_WEB_ORIGIN` (`packages/shared/src/web-origin.ts`), which the sign-up
+  redirect and the Apple revocation origin also derive from.
+- **macOS: no change.** The desktop app has no settings window. The standard
+  Drafto → About Drafto panel already shows the version and build, and
+  Help → Drafto Help opens the support page (`supportUrl` in
+  `apps/desktop/src/lib/config.ts`). The support page links the privacy policy.
+  So the app already gives everything the About section shows, in the places
+  macOS users look for it. A Settings… item would need a new settings window
+  for three rows that would only repeat those menus.
+
+No new data leaves the app, so the privacy policy needs no update.
 
 **Backend routing (from `CLAUDE.md` "Mobile Build Environment Mapping"):**
 

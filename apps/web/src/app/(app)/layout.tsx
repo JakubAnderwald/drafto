@@ -3,6 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { AppShell } from "@/components/layout/app-shell";
 import { ActivityPing } from "@/components/layout/activity-ping";
+import { NOTE_COUNT_FILTER_COLUMN, withNoteCount } from "@/lib/api/notebook-note-count";
+import { reportError } from "@/lib/report-error";
 
 async function ensureDefaultNotebook(
   supabase: Awaited<ReturnType<typeof createClient>>,
@@ -71,12 +73,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // the client-side fetch waterfall (saves ~600ms of sequential API calls).
   const { data: notebooks, error: notebooksError } = await supabase
     .from("notebooks")
-    .select("id, name, created_at, updated_at")
+    .select("id, name, created_at, updated_at, notes(count)")
     .eq("user_id", userId)
+    .eq(NOTE_COUNT_FILTER_COLUMN, false)
     .order("updated_at", { ascending: false });
 
   if (notebooksError) {
-    console.error("[layout] Failed to prefetch notebooks:", notebooksError.message);
+    // Falls back to an empty prefetch: the sidebar fetches the notebooks itself.
+    reportError(notebooksError, "app-layout:prefetch-notebooks");
   }
 
   const firstNotebookId = notebooks?.[0]?.id ?? null;
@@ -91,7 +95,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       .eq("is_trashed", false)
       .order("updated_at", { ascending: false });
     if (notesError) {
-      console.error("[layout] Failed to prefetch notes:", notesError.message);
+      reportError(notesError, "app-layout:prefetch-notes");
     }
     initialNotes = notes ?? [];
   }
@@ -101,7 +105,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       {/* Records today's activity day from the browser (ADR 0088); renders nothing. */}
       <ActivityPing userId={userId} />
       <AppShell
-        initialNotebooks={notebooks ?? []}
+        initialNotebooks={(notebooks ?? []).map(withNoteCount)}
         initialNotebookId={firstNotebookId}
         initialNotes={initialNotes}
         isAdmin={isAdmin}

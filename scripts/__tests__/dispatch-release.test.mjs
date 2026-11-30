@@ -19,6 +19,8 @@ import {
   parseReleaseIssues,
   laneNeedsRebuild,
   laneRebuildTriggers,
+  assertTrainStoreLane,
+  TRAIN_ROLLOUT_RE,
   _setSpawnForTests,
 } from "../lib/dispatch-release.mjs";
 
@@ -230,6 +232,22 @@ describe("assertBetaOnly (prod-never invariant)", () => {
     // the real lane (apps/desktop defaults to :mac).
     assert.throws(
       () => assertBetaOnly({ command: "bundle", args: ["exec", "fastlane", "production"] }),
+      /non-beta/,
+    );
+  });
+
+  it("PrimeTestLab 11035 release: throws on the Play closed-testing (alpha) lane", () => {
+    assert.throws(
+      () => assertBetaOnly({ command: "pnpm", args: ["release:alpha:android"] }),
+      /non-beta/,
+    );
+    assert.throws(
+      () => assertBetaOnly({ command: "bundle", args: ["exec", "fastlane", "android", "alpha"] }),
+      /non-beta/,
+    );
+    // Android is the mobile Fastfile's default_platform.
+    assert.throws(
+      () => assertBetaOnly({ command: "bundle", args: ["exec", "fastlane", "alpha"] }),
       /non-beta/,
     );
   });
@@ -971,5 +989,261 @@ describe("lane-reuse CLI", () => {
     const none = run(["lane-reuse", "--lane", "mobile"]);
     assert.equal(none.status, 1);
     assert.match(none.stderr, /requires --files-file/);
+  });
+});
+
+describe("assertBetaOnly refuses the release train's production-rollout lanes", () => {
+  it("throws on the rollout, halt and phased-release lanes in every spelling", () => {
+    for (const lane of [
+      { command: "pnpm", args: ["release:rollout:android", "version_code:95", "rollout:0.5"] },
+      { command: "pnpm", args: ["release:halt:android", "version_code:95"] },
+      { command: "pnpm", args: ["release:phased:ios", "action:pause", "version:1.8.0"] },
+      { command: "pnpm", args: ["release:phased", "action:resume", "version:0.6.0"] },
+      { command: "bundle", args: ["exec", "fastlane", "android", "set_rollout"] },
+      { command: "bundle", args: ["exec", "fastlane", "android", "halt"] },
+      { command: "bundle", args: ["exec", "fastlane", "ios", "phased_release"] },
+      { command: "bundle", args: ["exec", "fastlane", "phased_release"] },
+      { command: "pnpm", args: ["release:promote:android", "version_code:95"] },
+      { command: "bundle", args: ["exec", "fastlane", "android", "promote"] },
+    ]) {
+      assert.throws(
+        () => assertBetaOnly(lane),
+        /non-beta/,
+        `${lane.command} ${lane.args.join(" ")}`,
+      );
+    }
+  });
+
+  it("still allows the read-only status lanes and the beta lanes", () => {
+    for (const args of [
+      ["release:status:android"],
+      ["release:status:ios", "version:1.8.0"],
+      ["release:status", "version:0.6.0"],
+      ["release:beta:all"],
+      ["release:beta"],
+    ]) {
+      assert.doesNotThrow(() => assertBetaOnly({ command: "pnpm", args }));
+    }
+  });
+});
+
+describe("assertTrainStoreLane (the release train's exact allowlist)", () => {
+  const ok = (cwd, line) => assertTrainStoreLane({ cwd, command: "pnpm", args: line.split(" ") });
+  const refused = (cwd, line, re = /refusing a non-allowlisted train store lane/) =>
+    assert.throws(() => ok(cwd, line), re, `${cwd}: ${line}`);
+  const APPLE = "require_tag:true submit:true automatic_release:true phased_release:true";
+
+  it("allows exactly the train's lanes", () => {
+    const allowed = [
+      ["apps/mobile", `release:promote:ios build_number:92 ${APPLE}`],
+      ["apps/mobile", "release:promote:android version_code:95 rollout:0.2 require_tag:true"],
+      [
+        "apps/mobile",
+        "release:promote:android version_code:95 rollout:0.2 require_tag:true dry_run:true",
+      ],
+      ["apps/mobile", "release:promote:android version_code:95 rollout:1 require_tag:true"],
+      ["apps/mobile", "release:rollout:android version_code:95 rollout:0.5"],
+      ["apps/mobile", "release:rollout:android version_code:95 rollout:1.0"],
+      ["apps/mobile", "release:rollout:android version_code:95 rollout:0.05"],
+      ["apps/mobile", "release:halt:android version_code:95"],
+      ["apps/mobile", "release:status:android"],
+      ["apps/mobile", "release:status:ios version:1.8.0"],
+      ["apps/mobile", "release:phased:ios action:pause version:1.8.0"],
+      ["apps/mobile", "release:phased:ios action:resume version:1.8.0"],
+      ["apps/desktop", `release:promote build_number:112 ${APPLE}`],
+      ["apps/desktop", "release:status version:0.6.0"],
+      ["apps/desktop", "release:phased action:pause version:0.6.0"],
+      ["apps/desktop", "release:phased action:resume version:0.6.0"],
+    ];
+    for (const [cwd, line] of allowed) {
+      assert.doesNotThrow(() => ok(cwd, line), `${cwd}: ${line}`);
+    }
+    assert.deepEqual(ok("apps/mobile", "release:status:android"), {
+      app: "mobile",
+      script: "release:status:android",
+    });
+  });
+
+  it("accepts the app directory in any spelling of a checkout path", () => {
+    for (const cwd of [
+      "apps/mobile",
+      "./apps/mobile/",
+      "/Volumes/DraftoFactory/drafto-beta-mobile/apps/mobile",
+    ]) {
+      assert.doesNotThrow(() => ok(cwd, "release:status:android"));
+    }
+    for (const cwd of ["apps", "mobile", "apps/web", "apps/mobile/../desktop", "", undefined]) {
+      refused(cwd, "release:status:android");
+    }
+  });
+
+  it("always refuses the rebuild, beta, alpha and screenshot lanes, whatever their arguments", () => {
+    for (const script of [
+      "release:prod:ios",
+      "release:prod:android",
+      "release:production",
+      "release:beta",
+      "release:beta:all",
+      "release:beta:ios",
+      "release:alpha:android",
+      "store:screenshots:upload:ios",
+      "store:screenshots",
+    ]) {
+      for (const cwd of ["apps/mobile", "apps/desktop"]) {
+        refused(cwd, `${script} build_number:92 ${APPLE}`, /a build, beta or prod lane/);
+        refused(cwd, script, /a build, beta or prod lane/);
+      }
+    }
+  });
+
+  it("pins every argument and their order", () => {
+    refused("apps/mobile", "release:promote:ios build_number:92");
+    refused(
+      "apps/mobile",
+      "release:promote:ios build_number:92 require_tag:true submit:true automatic_release:false phased_release:true",
+    );
+    refused(
+      "apps/mobile",
+      "release:promote:ios build_number:92 require_tag:false submit:true automatic_release:true phased_release:true",
+    );
+    refused("apps/mobile", `release:promote:ios ${APPLE} build_number:92`);
+    refused("apps/mobile", `release:promote:ios build_number:92 ${APPLE} extra:1`);
+    refused("apps/mobile", `release:promote:ios build_number:0 ${APPLE}`);
+    refused("apps/mobile", `release:promote:ios build_number:92a ${APPLE}`);
+    refused("apps/mobile", `release:promote:ios build_number: ${APPLE}`);
+    refused("apps/mobile", "release:promote:android version_code:95 rollout:0.2");
+    refused(
+      "apps/mobile",
+      "release:promote:android version_code:95 rollout:0.2 require_tag:true dry_run:false",
+    );
+    refused(
+      "apps/mobile",
+      "release:promote:android version_code:95 rollout:0.2 require_tag:true dry_run:true x:1",
+    );
+    refused("apps/mobile", "release:status:ios");
+    refused("apps/mobile", "release:status:ios version:1.8");
+    refused("apps/mobile", "release:status:ios version:v1.8.0");
+    refused("apps/mobile", "release:status:android verbose:true");
+    refused("apps/mobile", "release:phased:ios action:complete version:1.8.0");
+    refused("apps/mobile", "release:halt:android version_code:95 rollout:0");
+  });
+
+  it("allows a rollout only in (0, 1] with at most three decimals", () => {
+    for (const r of ["0.2", "0.5", "1", "1.0", "1.000", "0.001", "0.999"]) {
+      assert.doesNotThrow(
+        () => ok("apps/mobile", `release:rollout:android version_code:95 rollout:${r}`),
+        r,
+      );
+    }
+    for (const r of [
+      "0",
+      "0.0",
+      "0.000",
+      "1.5",
+      "2",
+      "1.01",
+      "0.0001",
+      "-0.2",
+      ".5",
+      "0.5e0",
+      "NaN",
+    ]) {
+      refused("apps/mobile", `release:rollout:android version_code:95 rollout:${r}`);
+    }
+    assert.ok(TRAIN_ROLLOUT_RE.test("0.25"));
+  });
+
+  it("keeps each app's lanes in its own directory", () => {
+    refused("apps/desktop", `release:promote:ios build_number:92 ${APPLE}`);
+    refused("apps/mobile", `release:promote build_number:112 ${APPLE}`);
+    refused("apps/desktop", "release:halt:android version_code:95");
+    refused("apps/mobile", "release:status version:0.6.0");
+  });
+
+  it("refuses anything that isn't a plain pnpm script with clean arguments", () => {
+    assert.throws(
+      () =>
+        assertTrainStoreLane({
+          cwd: "apps/mobile",
+          command: "bundle",
+          args: ["exec", "fastlane", "android", "halt"],
+        }),
+      /only pnpm scripts run/,
+    );
+    assert.throws(
+      () => assertTrainStoreLane({ cwd: "apps/mobile", command: "pnpm", args: [] }),
+      /no script/,
+    );
+    assert.throws(
+      () =>
+        assertTrainStoreLane({
+          cwd: "apps/mobile",
+          command: "pnpm",
+          args: ["release:halt:android", "version_code:95 rollout:1"],
+        }),
+      /whitespace/,
+    );
+    assert.throws(
+      () =>
+        assertTrainStoreLane({
+          cwd: "apps/mobile",
+          command: "pnpm",
+          args: ["release:halt:android version_code:95"],
+        }),
+      /whitespace/,
+    );
+    assert.throws(
+      () =>
+        assertTrainStoreLane({
+          cwd: "apps/mobile",
+          command: "pnpm",
+          args: ["release:halt:android", "version_code:95;rm"],
+        }),
+      /not allowed/,
+    );
+    assert.throws(() => assertTrainStoreLane(), /only pnpm scripts run/);
+  });
+});
+
+describe("assert-train-lane CLI", () => {
+  const CLI = fileURLToPath(new URL("../lib/dispatch-release.mjs", import.meta.url));
+  const run = (args) => spawnSync("node", [CLI, ...args], { encoding: "utf8" });
+
+  it("prints ok for an allowlisted lane", () => {
+    const r = run([
+      "assert-train-lane",
+      "--cwd",
+      "apps/mobile",
+      "--command",
+      "pnpm release:halt:android version_code:95",
+    ]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      ok: true,
+      app: "mobile",
+      script: "release:halt:android",
+      command: "pnpm release:halt:android version_code:95",
+    });
+  });
+
+  it("exits 1 with {error} for a refused lane or missing flags", () => {
+    for (const args of [
+      ["assert-train-lane", "--cwd", "apps/mobile", "--command", "pnpm release:prod:ios"],
+      ["assert-train-lane", "--cwd", "apps/mobile", "--command", "pnpm release:beta:all"],
+      ["assert-train-lane", "--cwd", "apps/web", "--command", "pnpm release:status:android"],
+      ["assert-train-lane", "--cwd", "apps/mobile", "--command", "bash -c release:status:android"],
+    ]) {
+      const r = run(args);
+      assert.equal(r.status, 1, args.join(" "));
+      assert.match(JSON.parse(r.stderr).error, /refusing a non-allowlisted train store lane/);
+    }
+    assert.match(
+      JSON.parse(run(["assert-train-lane", "--command", "pnpm x"]).stderr).error,
+      /requires --cwd/,
+    );
+    assert.match(
+      JSON.parse(run(["assert-train-lane", "--cwd", "apps/mobile"]).stderr).error,
+      /requires --command/,
+    );
   });
 });

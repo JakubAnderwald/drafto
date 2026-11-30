@@ -14,6 +14,7 @@ import {
   emailContent,
   issueBody,
   runProbes,
+  sendEmail,
   PAUSE_REASON_PREFIX,
   REMINDER_MS,
 } from "../lib/toolchain-health.mjs";
@@ -103,6 +104,20 @@ describe("runProbes", () => {
       spawn: () => ({ error: err, status: null }),
     });
     assert.equal(r.failures[0].class, "not-found");
+  });
+
+  it("times a probe out with SIGKILL, which a hung tool can't ignore", () => {
+    // spawnSync's timeout sends one signal and never escalates; the default
+    // SIGTERM left the check hanging behind a probe stuck on a macOS dialog.
+    const seen = [];
+    runProbes([["git", "git", ["--version"]]], {
+      spawn: (cmd, args, opts) => {
+        seen.push(opts);
+        return ok;
+      },
+    });
+    assert.equal(seen[0].killSignal, "SIGKILL");
+    assert.ok(seen[0].timeout > 0);
   });
 });
 
@@ -256,6 +271,75 @@ describe("performActions", () => {
     assert.deepEqual(types(retry), ["resolve-issue"], "only the close is retried; no second email");
     assert.equal(retry[0].issueNumber, 700);
     assert.equal(s.toolchainIncident, null);
+  });
+
+  it("caps every gh and zoho-cli call with a SIGKILL timeout", () => {
+    const s = emptyFactoryState();
+    tick(s, broken, T0);
+    const actions = decide(s, broken, { now: T1 });
+    const seen = [];
+    const spawn = (cmd, args, opts) => {
+      seen.push({ cmd, args, opts });
+      return cmd === "gh" && args[1] === "create"
+        ? { status: 0, stdout: "https://github.com/x/y/issues/9", stderr: "" }
+        : ok;
+    };
+    performActions(actions, { state: s, failures: [], to: "x@y", zohoCli: "z", now: T1, spawn });
+    assert.ok(
+      seen.some((c) => c.cmd === "gh" && c.args[1] === "create"),
+      "a gh issue call was made",
+    );
+    assert.ok(
+      seen.some((c) => c.cmd === process.execPath && c.args[0] === "z" && c.args[1] === "send"),
+      "the zoho-cli send was made",
+    );
+    for (const { opts } of seen) {
+      assert.equal(opts.killSignal, "SIGKILL");
+      assert.ok(opts.timeout > 0);
+    }
+  });
+
+  it("files no issue when the open-issue lookup fails, and retries next tick", () => {
+    const s = emptyFactoryState();
+    tick(s, broken, T0);
+    const actions = decide(s, broken, { now: T1 });
+    const gh = [];
+    const spawn = (cmd, args) => {
+      if (cmd === "gh") gh.push(args.slice(0, 2).join(" "));
+      return cmd === "gh" && args[1] === "list" ? { status: 1, stdout: "", stderr: "timeout" } : ok;
+    };
+    const results = performActions(actions, {
+      state: s,
+      failures: [],
+      to: "x@y",
+      zohoCli: "z",
+      now: T1,
+      spawn,
+    });
+    assert.deepEqual(gh, ["issue list"], "no gh issue create after a failed lookup");
+    const issue = results.find((r) => r.type === "create-issue");
+    assert.equal(issue.ok, false);
+    assert.match(issue.error, /gh issue list failed: timeout/);
+    assert.equal(s.toolchainIncident.issueSignature ?? null, null);
+    assert.ok(types(decide(s, broken, { now: T1 })).includes("create-issue"), "retried");
+  });
+});
+
+describe("sendEmail", () => {
+  it("keeps a sent email's success when its temp dir can't be removed", () => {
+    const r = sendEmail(
+      { subject: "s", body: "b" },
+      {
+        to: "x@y",
+        zohoCli: "z",
+        spawn: () => ({ status: 0, stdout: "", stderr: "" }),
+        rm: () => {
+          throw new Error("EBUSY: resource busy");
+        },
+      },
+    );
+    assert.equal(r.ok, true);
+    assert.match(r.cleanupError, /EBUSY/);
   });
 });
 

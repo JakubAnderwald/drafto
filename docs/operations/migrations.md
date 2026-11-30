@@ -48,6 +48,17 @@ See [ADR 0008: Production Data Safety Guardrails](../adr/0008-production-data-sa
 
 When in doubt about which project is linked, re-link explicitly with `pnpm supabase:link:dev` or `pnpm supabase:link:prod`.
 
+## Migrations and the release train
+
+With the dark factory's release train on (`FACTORY_TRAIN=1`, [ADR-0109](../adr/0109-production-release-train.md)), merging a PR no longer ships it: a Release issue collects the merged cards, and production happens when you drag that issue to **Approved**. The database can't wait that long.
+
+- **Push prod before you approve the train.** Every beta uses the production database, the train's candidates and the staged web deployment included. So a train's migrations must be on prod before you smoke-test its candidates, and certainly before the stores and drafto.eu get the code. The factory never pushes prod. When the train adds migrations (any file added under `supabase/migrations/` since the last web release), its Release issue lists them under **Gates**. The train won't release until you add the **`prod-migrated`** label to the Release issue, which says you pushed them. Push them with step 7 of the workflow above, after your explicit "yes", then add the label. An approved train with the label missing waits in Approved, comments once, and releases on the tick after the label appears.
+- **Every migration must be expand/contract-safe.** Between the prod push and the release, today's drafto.eu and today's store apps run on the new schema. With phased and staged rollouts that lasts days, and older app versions stay on users' devices for much longer. A migration may add a table, a column with a default, or a function. It must not drop, rename or tighten anything the code already in production uses. Split such a change in two: expand now, and contract in a later train, once no production build still relies on the old shape.
+- **`prod-migrated` is per train.** It goes on the Release issue, not the PR. The PR still needs `migration-approved` to merge, as before. The label covers the migrations the train showed when it first saw the label, names and SQL at the cut, like `migration-approved` covers its SQL ([ADR-0078](../adr/0078-migration-approval-tied-to-sql.md)). A re-cut that adds a migration, or changes a listed migration's SQL, takes the label off again, with a comment listing the train's migrations: push the new ones, then add it again. A migration whose SQL changed after you pushed it can't simply be pushed again, because `supabase db push` skips a version production already recorded. Ship the change as a new migration instead. A label added before the cut covers nothing yet, so add it once the Release issue lists the migrations.
+- **`supabase/config.toml`.** A train that changes it waits for `hosted-config-applied` on the Release issue in the same way: apply the change to both hosted projects first ([ADR-0065](../adr/0065-factory-hosted-config-gate.md)).
+
+With the train off, the workflow above is unchanged.
+
 ## Destructive SQL prevention
 
 Never run any of the following against production:
@@ -266,4 +277,5 @@ Production is on the Free tier today, so this is the _normal_ case for damage ol
 - [ADR 0006: Dev/Prod Environment Separation](../adr/0006-dev-prod-environment-separation.md)
 - [ADR 0052: Explicit Data API Grants in Migrations](../adr/0052-explicit-data-api-grants.md)
 - [ADR 0057: New Migrations Must Sort After the Base Branch](../adr/0057-new-migrations-sort-after-base.md)
+- [ADR 0109: Production Release Train](../adr/0109-production-release-train.md)
 - [Local dev setup](./local-dev-setup.md) — installing the Supabase CLI

@@ -54,11 +54,15 @@ maestro test apps/mobile/e2e/02-create-notebook.yaml --platform ios -e RUN_ID=$(
 
 ```bash
 # Android-only (uses pressKey: back, toggleAirplaneMode)
-maestro test apps/mobile/e2e/android-only/ --platform android -e RUN_ID=$(date +%s)
+maestro test apps/mobile/e2e/android-only/ --platform android -e RUN_ID=$(date +%s) \
+  -e E2E_TEST_EMAIL="$E2E_TEST_EMAIL" -e E2E_TEST_PASSWORD="$E2E_TEST_PASSWORD"
 
 # iOS-only (uses header back buttons, swipe-to-dismiss modals)
-maestro test apps/mobile/e2e/ios-only/ --platform ios -e RUN_ID=$(date +%s)
+maestro test apps/mobile/e2e/ios-only/ --platform ios -e RUN_ID=$(date +%s) \
+  -e E2E_TEST_EMAIL="$E2E_TEST_EMAIL" -e E2E_TEST_PASSWORD="$E2E_TEST_PASSWORD"
 ```
+
+Maestro runs a folder's flows in no fixed order, and some of them leave the device signed out (`android-only/07-auth-callback-link.yaml` starts clean and stays on Log In). So each platform flow that needs a session either starts through `helpers/sign-in-if-needed.yaml`, which signs in only when the app shows Log In, or has a sign-in of its own. Run on its own on a signed-in device, such a flow needs no account variables, and on a signed-out one it fails fast without them. A folder run of `android-only/` always needs them, because 07 signs the device out. To keep the password off the command line that `ps` shows, export `MAESTRO_E2E_TEST_PASSWORD` instead of passing `-e E2E_TEST_PASSWORD` (Maestro hands `MAESTRO_*` shell variables to flows). `apps/mobile/__tests__/unit/e2e-platform-flows-sign-in.test.ts` fails for a new platform flow that uses the app without one of these.
 
 A folder run also picks up the report 10668 flows below. Their pass/fail is a host check the folder run doesn't do, and the iOS offline ones need the Mac offline between phases, so add `--exclude-tags qa-10668,requires-host-offline` and run them through their runner.
 
@@ -101,16 +105,17 @@ bash apps/mobile/e2e/run-nested-lists-e2e.sh
 | Flow                          | Description                                                    |
 | ----------------------------- | -------------------------------------------------------------- |
 | `01-login.yaml`               | Login with email/password, verify Notebooks screen             |
-| `02-create-notebook.yaml`     | Create, rename, cancel notebooks                               |
+| `02-create-notebook.yaml`     | Create, rename, cancel notebooks; a taken name is refused      |
 | `03-create-edit-note.yaml`    | Create notes, open editor, rename via long press               |
 | `04-trash-restore.yaml`       | Tab navigation between Notebooks and Trash                     |
 | `05-cross-platform-sync.yaml` | Open a note created by web E2E, edit on mobile                 |
 | `06-forgot-password.yaml`     | Request a reset link, open the recovery deep link              |
-| `07-delete-account.yaml`      | Open Delete account, check DELETE gating, cancel               |
+| `07-delete-account.yaml`      | Delete account gating + cancel; About section (11035 S-01)     |
 | `08-nested-lists.yaml`        | Open a web note with nested to-dos, edit the deepest one       |
 | `09-password-visibility.yaml` | Show/hide password toggle on Log In and Sign up (S-01)         |
 | `10-swipe-hint.yaml`          | One-time swipe hints on each list, Trash tap menu (S-03)       |
 | `11-sign-out-confirm.yaml`    | Sign Out asks first; Cancel (and Android back) stays in (S-02) |
+| `12-signup-email.yaml`        | Sign-up checks the email first, errors inline (11035 M-02)     |
 | `search.yaml`                 | Open search, type query, dismiss                               |
 
 ### Android-only
@@ -146,19 +151,22 @@ The main navigation difference between platforms:
 
 - **Android**: Uses `pressKey: back` (hardware back button) to navigate between screens
 - **iOS**: Uses `tapOn: "Notes"` / `tapOn: "Notebooks"` to tap the header back button. "Notebooks" is the tabs screen's title; "Notes" is the editor's fixed `headerBackTitle` (`app/_layout.tsx`), because the notebook screen itself is titled with the notebook's name. Search is a sheet with a close button (`tapOn: { id: "search-close" }`); a note opened from it is a sheet of its own, closed with `tapOn: { id: "note-sheet-close" }`. Assert `notVisible` on the button afterwards: the screen beneath the sheet is still in the view hierarchy, so a `visible` check on it passes even if the sheet didn't close
-- **Editor keyboard check**: `03-create-edit-note.yaml`, `ios-all.yaml` and `android-all.yaml` tap into the note body, type a line, and save an `editor-keyboard-up` screenshot. Look at it after a run: the body text has a side gutter and the formatting toolbar sits directly on the keyboard, with no blank band above it
+- **Editor keyboard check**: `03-create-edit-note.yaml`, `ios-all.yaml` and `android-all.yaml` tap into the note body, type a line, and save an `editor-keyboard-up` screenshot. Look at it after a run: the body text has a side gutter and the formatting toolbar sits directly on the keyboard, with no blank band above it. `ios-all.yaml` focuses the body by tapping its first paragraph (the Bold text the toolbar step typed), not a screen point, asserts the typed body text and the unchanged title, and checks the body text again after reopening the note, so it fails when typing doesn't land (#874). `03-create-edit-note.yaml` still taps a screen point, which on iOS lands below the body, so its iOS run doesn't type the line
 
 ## Notes
 
-- Tests are designed to run **sequentially** (each builds on state from the previous flow)
-- Flow 01 clears app state and logs in fresh; flows 02+ assume prior login
+- The cross-platform flows are designed to run **sequentially** (each builds on state from the previous flow)
+- Flow 01 clears app state and logs in fresh; cross-platform flows 02+ assume prior login. The
+  `android-only/` and `ios-only/` flows don't: they sign in when needed (see
+  [Platform-specific flows](#platform-specific-flows))
 - Flow 06 is the exception: it clears state and runs **signed out**, so run it on its own
   (`maestro test apps/mobile/e2e/06-forgot-password.yaml --platform ios`, no `-e` vars)
   rather than in the middle of the sequence. It requests the reset for an address with no account,
   because dev's mailer won't send to the E2E account (see
   [environments.md](../../../docs/architecture/environments.md#supabase-projects))
-- `android-only/07-auth-callback-link.yaml` also clears state and runs signed out, so run it on its own
-  too (`maestro test apps/mobile/e2e/android-only/07-auth-callback-link.yaml --platform android`)
+- `android-only/07-auth-callback-link.yaml` also clears state and runs signed out, and leaves the
+  device signed out. That still matters before the cross-platform flows 02+, so run `01-login.yaml`
+  after it there. A folder run of `android-only/` needs no care: its flows sign in when needed
 - `11-sign-out-confirm.yaml` only cancels by default, and `ios-all.yaml` and `android-all.yaml` run it
   (Cancel only) at their end. Its `-e SIGN_OUT_CONFIRM=1` leg confirms the sign-out, which the app
   makes global (every session of the account ends). So that leg first switches the device to a
@@ -169,8 +177,8 @@ The main navigation difference between platforms:
   `SIGN_OUT_CONFIRM=1` is set (and for `--before`, where a build without the fix signs out at the first
   tap) and refuses without them. The device ends signed out, so run `01-login.yaml` before other flows.
   Don't run the confirm leg on two devices at once: they share the dedicated account, and one's sign-out
-  ends the other's session. `09-password-visibility.yaml` runs signed out, so both combined
-  flows run it first
+  ends the other's session. `09-password-visibility.yaml` and `12-signup-email.yaml` run signed
+  out, so both combined flows run them first
 - Flow 07 only ever **cancels** the account-deletion dialog — it must never tap an enabled
   confirm, because the flows share one real E2E account. It is also inlined at the end of
   `ios-all.yaml` and `android-all.yaml`

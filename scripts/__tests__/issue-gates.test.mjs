@@ -154,6 +154,8 @@ describe("statusLabelFor matches status_label_for and ALL_STATUS_LABELS", () => 
     "Testing",
     "In Test",
     "Approved",
+    "On Beta",
+    "Releasing",
     "Released",
     "Done",
     "Blocked",

@@ -16,6 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hermeticEnv } from "./helpers/hermetic-env.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const agentPath = resolve(HERE, "..", "factory-agent.sh");
@@ -70,7 +71,7 @@ function runTransition({ newStatus, issueLabels = [], viewFails = false }) {
     // stay a literal backslash-n.
     const res = spawnSync("/bin/bash", ["-c", harness], {
       encoding: "utf8",
-      env: { ...process.env, ISSUE_LABELS: issueLabels.join("\n") },
+      env: hermeticEnv({ ISSUE_LABELS: issueLabels.join("\n") }),
     });
     assert.equal(res.status, 0, res.stderr);
     const lines = readFileSync(calls, "utf8").split("\n").filter(Boolean);
@@ -133,6 +134,26 @@ describe("transition_status label swap", () => {
     const r = runTransition({ newStatus: "In Test", issueLabels: ["status:testing"] });
     assert.deepEqual(r.removed, ["status:testing"]);
   });
+
+  // The release train (FACTORY_TRAIN): a merged card goes Approved → On Beta,
+  // the train moves it On Beta → Released, and the Release issue goes through
+  // Releasing.
+  it("moves a merged card to On Beta with status:on-beta", () => {
+    const r = runTransition({ newStatus: "On Beta", issueLabels: ["status:approved", "bug"] });
+    assert.deepEqual(r.added, ["status:on-beta"]);
+    assert.deepEqual(r.removed, ["status:approved"]);
+    assert.match(r.lines[0], /^node\|.*set-status --item-id ITEM_1 --status On Beta/);
+  });
+
+  it("swaps status:on-beta and status:releasing out like any other status label", () => {
+    assert.deepEqual(
+      runTransition({ newStatus: "Released", issueLabels: ["status:on-beta"] }).removed,
+      ["status:on-beta"],
+    );
+    const releasing = runTransition({ newStatus: "Releasing", issueLabels: ["status:approved"] });
+    assert.deepEqual(releasing.added, ["status:releasing"]);
+    assert.deepEqual(releasing.removed, ["status:approved"]);
+  });
 });
 
 describe("transition_status bash 3.2 guard (static)", () => {
@@ -149,6 +170,10 @@ describe("transition_status bash 3.2 guard (static)", () => {
 describe("Testing column wiring", () => {
   it("lists status:testing between in-review and in-test", () => {
     assert.match(allStatusLine, /status:in-review,status:testing,status:in-test/);
+  });
+
+  it("lists the release train's labels between approved and released", () => {
+    assert.match(allStatusLine, /status:approved,status:on-beta,status:releasing,status:released/);
   });
 
   it("keeps a Testing card's slot + worktree in the cleanup sweep", () => {

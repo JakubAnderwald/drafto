@@ -60,7 +60,9 @@ jest.mock("@10play/tentap-editor", () => ({
   useEditorBridge: jest.fn(() => ({
     getJSON: jest.fn().mockResolvedValue({ type: "doc", content: [] }),
     setContent: jest.fn(),
+    injectCSS: jest.fn(),
   })),
+  darkEditorTheme: { toolbar: { icon: { tintColor: "white" } } },
   TenTapStartKit: [],
   CoreBridge: { configureCSS: (css) => ({ name: "core", extendCSS: css }) },
   RichText: () => null,
@@ -112,6 +114,8 @@ jest.mock("@/providers/theme-provider", () => {
         border: "#e5e7eb",
         borderStrong: "#d1d5db",
         ring: "#4f46e5",
+        accentSubtleBg: "#ede8ff",
+        accentSubtleText: "#3525cd",
         surfaceLowest: "#ffffff",
         surfaceHigh: "#ececec",
         surfaceHighest: "#dddddd",
