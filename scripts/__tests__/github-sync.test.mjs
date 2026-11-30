@@ -458,6 +458,18 @@ resolved #3000`;
     assert.deepEqual(lib.extractIssueRefs(text), [42]);
   });
 
+  it("counts an issue URL only when it names this repository", async () => {
+    assert.deepEqual(lib.extractIssueRefs("Fixes https://github.com/vercel/next.js/issues/42"), []);
+    assert.deepEqual(
+      lib.extractIssueRefs("fixes https://github.com/jakubanderwald/Drafto/issues/7"),
+      [7],
+    );
+    assert.deepEqual(
+      lib.extractIssueRefs("Closes #3\nFixes https://github.com/other/repo/issues/9"),
+      [3],
+    );
+  });
+
   it("returns [] for non-string / empty input", async () => {
     assert.deepEqual(lib.extractIssueRefs(null), []);
     assert.deepEqual(lib.extractIssueRefs(""), []);

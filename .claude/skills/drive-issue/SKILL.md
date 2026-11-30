@@ -33,7 +33,7 @@ The operator manual is [`docs/features/interactive-driving.md`](../../../docs/fe
 | `status <n>`                                                     | column, owner (`factory`/`interactive`/`paused`), PR, plan, recent log                                      |
 | `claim <n> [--force] [--resume]`                                 | take the card (adds `driver:interactive`; the factory skips it). `--resume` picks up your own earlier claim |
 | `spec <n>`                                                       | the factory's spec gate                                                                                     |
-| `move <n> <Column> --note <why>`                                 | board column + `status:*` label, always logged                                                              |
+| `move <n> <Column> --note <why>`                                 | board column + `status:*` label, always logged; On Beta and Released get `release`'s train checks           |
 | `log <n> --step <step> --body-file <f> [--key <k>]`              | one log entry; `--key` (e.g. a sha12) posts it once                                                         |
 | `plan <n> --body-file <f> [--note <what changed>] [--ack <ids>]` | post the plan comment, or edit it in place and log a replan                                                 |
 | `scenario <n> --sha <head> --body-file <f>`                      | the In Test scenario with the factory's markers                                                             |
@@ -53,6 +53,10 @@ Write bodies to files in the scratchpad and pass `--body-file`.
    - no detached implement run holds the card: `node scripts/lib/implement-lane.mjs status --issue <n>` is empty, or they stop the run with `implement-lane.mjs kill --issue <n> --finish 1 --outcome stopped --repo-root "$PWD"` (from the factory checkout, between ticks).
 
    Use `claim --force` only after they say so. A CodeRabbit CLI review the factory started earlier can still post threads on the PR after the claim. Answer them like any other review thread.
+
+   `claim` refuses a card that an approved release train ships, in any column, even with `--force`: the train will close it and move it to Released, so follow-up work goes on a new card. Only when the refusal names this checkout's copy of the train state (a checkout off the Mac mini, which can be stale) does `--force` override it. Before approval, a claim just drops the card from the train.
+
+   A Release issue (the `release-train` label) is not a card: every `drive-issue.mjs` command that writes (`claim`, `move`, `log`, `release` and the rest) refuses it, even with `--force`. The release train drives it, and the operator approves production by dragging it to **Approved** on the board.
 
 2. Make the worktree from the primary checkout on branch **`factory/issue-<n>`**. It must be this name, or the factory can't take the card back.
    - If `.claude/worktrees/issue-<n>` already exists on `factory/issue-<n>` (an earlier session's), reuse it: `cd` into it and, if `origin/factory/issue-<n>` exists, `git merge --ff-only origin/factory/issue-<n>`. Skip the rest of this step.
@@ -201,8 +205,9 @@ Tell the operator what to test and where. Ask with AskUserQuestion:
 - **Hand to the factory:** `release <n> --to "In Test" --note …`, and the factory waits for a board drag. If the operator approved the merge, log `approved` first, then `--to Approved`, and the factory merges and ships. `release` refuses Approved until `approved` is logged after the latest revision.
 - **Stop:** leave the card claimed in In Test.
 
-## Stage 4 — merge and ship (Approved → Released)
+## Stage 4 — merge and ship (Approved → On Beta, or Released with the train off)
 
+0. Find out whether the production release train is on: `node scripts/drive-issue.mjs train`. It reads `enabled` from `logs/release-train.json`, which the factory rewrites every tick in its own checkout: first the factory checkout's copy, then this checkout's, which only counts when the factory's is missing, since nothing keeps it current (`DRAFTO_RELEASE_TRAIN_STATE_FILE` names another file). A factory file that exists but can't be parsed makes `train` report the state unknown, and then `release` and `move` refuse Released and On Beta, and `claim` refuses, all without `--force`: ask the operator to check that file on the Mac mini. If it reports this checkout's copy (not the factory's), ask the operator to confirm the train state whichever way the copy says, because nothing keeps that copy current. If their answer differs from the copy, follow their answer and pass `--force` to the `release` below. If it finds no file (a checkout off the Mac mini), ask the operator whether the factory runs with `FACTORY_TRAIN=1`, and pass `--force` to the `release` below if they say it does, after checking that `gh pr view <p> --json state,baseRefName` shows MERGED into main (`--force` waives that check too).
 1. `node scripts/drive-issue.mjs gates <n> --log`. Fix every ❌:
    - Code, CI or threads: back to stage 2. Run `move <n> "In Review" --note "<which gate failed>"` first.
    - Behind main: update the branch with `/push`.
@@ -211,30 +216,40 @@ Tell the operator what to test and where. Ask with AskUserQuestion:
 2. `node scripts/drive-issue.mjs merge <n>`. It re-runs the gates, logs them, and squash-merges with GitHub's `sha` pinned to the head they passed. If anything pushed in between, GitHub refuses the merge, and you re-run. It logs `merged`. Use this, not `/merge`: `/merge` reads the PR head itself, so it can't guarantee the gated head. Then clean up as `/merge` would:
    - delete the remote branch: `gh api -X DELETE repos/JakubAnderwald/drafto/git/refs/heads/factory/issue-<n>`;
    - from the primary checkout, `git worktree remove .claude/worktrees/issue-<n>` and `git branch -D factory/issue-<n>`.
-3. **Post-merge betas** (pre-authorized; CLAUDE.md Release Authorization):
-   - Note any version bump needed (`pnpm version:mobile|desktop patch|minor|major`, in its own PR).
-   - From a worktree of `origin/main`, run the three lanes for the affected platforms, each in a background subagent:
-     - `cd apps/mobile && pnpm release:beta:android`
-     - `cd apps/mobile && pnpm release:beta:ios`
-     - `cd apps/desktop && pnpm release:beta`
-   - `log <n> --step beta-released` with each version and build number.
+3. **With the release train on:**
+   - Run **no** post-merge betas. The train builds the candidates from `main` itself (tagged TestFlight and Play internal builds, plus the staged web deployment) and lists them on its Release issue.
+   - Public-store release happens only through the Release issue, when the operator drags it to **Approved**. Never run a promote, rollout or prod lane from this session for a train card.
+   - Version bumps: with the train on, the factory bumps versions; no feature PR bumps them.
+   - `node scripts/drive-issue.mjs release <n> --to "On Beta" --note "merged in #<p>; ships with the release train"`. This takes the label off. The train lists the card on the Release issue, posts its "Now live" note per platform and moves it to Released once it is live.
+4. **With the train off**, the old flow:
+   - **Post-merge betas** (pre-authorized; CLAUDE.md Release Authorization):
+     - Note any version bump needed (`pnpm version:mobile|desktop patch|minor|major`, in its own PR).
+     - From a worktree of `origin/main`, run the three lanes for the affected platforms, each in a background subagent:
+       - `cd apps/mobile && pnpm release:beta:android`
+       - `cd apps/mobile && pnpm release:beta:ios`
+       - `cd apps/desktop && pnpm release:beta`
+     - `log <n> --step beta-released` with each version and build number.
 
-   Public-store release only on the operator's explicit approval, after a beta was tested.
+     Public-store release only on the operator's explicit approval, after a beta was tested.
 
-4. `node scripts/drive-issue.mjs release <n> --to Released --note "merged in #<p>; betas <builds>"`. This takes the label off; the factory does nothing with a Released card.
+   - `node scripts/drive-issue.mjs release <n> --to Released --note "merged in #<p>; betas <builds>"`. This takes the label off; the factory does nothing with a Released card.
 
 ## Handing back, blocking, taking over
 
 - **Hand back:** first commit and push everything, because unpushed commits make the factory's worktree diverge. Then run `release <n> --to <Column> --note "<state, what's left>"`. Without `--to`, the card stays where it is and that column is checked. The rules:
 
-  | Column                                               | Requirement                                                                         |
-  | ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
-  | Planning                                             | Never a target, even with `--force`. A card in Planning goes back with `--to Ready` |
-  | In Progress                                          | The plan comment                                                                    |
-  | In Review, Testing, In Test, Approved                | The plan comment and an open PR on `factory/issue-<n>`                              |
-  | Backlog, Ready, Plan Review, Released, Done, Blocked | Nothing more                                                                        |
-  - Approvals: handing a card from a column before In Progress to In Progress or any later column (through Done) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, Released or Done needs `approved` logged after the latest revision. This applies when the current column is one of the flow columns (Backlog through Done); `--force` never waives it.
-  - `--force` waives only the plan and open-PR requirements, never Planning, an unknown column or a missing approval.
+  | Column                                     | Requirement                                                                                                                                                                                                             |
+  | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Planning                                   | Never a target, even with `--force`. A card in Planning goes back with `--to Ready`                                                                                                                                     |
+  | Releasing                                  | Never a target, even with `--force`: it is the release train's own column. A merged card goes to On Beta                                                                                                                |
+  | In Progress                                | The plan comment                                                                                                                                                                                                        |
+  | In Review, Testing, In Test, Approved      | The plan comment and an open PR on `factory/issue-<n>`                                                                                                                                                                  |
+  | On Beta                                    | The PR on `factory/issue-<n>` merged, and the release train on (`train`)                                                                                                                                                |
+  | Released                                   | With the train on, only from Released or Done: a merged card waits in On Beta. A factory train-state file that can't be parsed refuses it too (the train may be on), unless `--force`. With the train off, nothing more |
+  | Backlog, Ready, Plan Review, Done, Blocked | Nothing more                                                                                                                                                                                                            |
+  - Approvals: handing a card from a column before In Progress to In Progress or any later column (through Done) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, On Beta, Released or Done needs `approved` logged after the latest revision. This applies when the current column is one of the flow columns (Backlog through Done); `--force` never waives it.
+  - `--force` waives only the plan, open-PR and merged-PR requirements and the release-train checks (a train state the session can't read, or the train off), never Planning, Releasing, an unknown column or a missing approval.
+  - `move` applies the On Beta and Released rows too (`--force` waives them there as well). Otherwise a `move` followed by a `release` without `--to`, which checks the card from the column it is already in, could put an unmerged card on the train or a merged one in Released past it.
   - A `migration-approved` label whose SQL changed since the session's approval blocks the handback.
   - The CLI adds the PR marker if the PR lacks it, logs `handback` with what the factory does next, then removes the label. If the label can't come off, it withdraws that entry and fails; re-run `release`.
 

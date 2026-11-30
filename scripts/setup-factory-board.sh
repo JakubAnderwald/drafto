@@ -71,6 +71,10 @@ fi
 # setup-factory-board test checks it.
 #
 # Testing is reserved for the pre-In-Test verification stage (ADR-0053).
+# On Beta and Releasing belong to the production release train (FACTORY_TRAIN):
+# a merged card waits in On Beta, and the Release issue sits in Releasing
+# while the stores and drafto.eu roll out. With the train on, Released means
+# live in production.
 STATUS_OPTIONS=(
   "Backlog"
   "Ready"
@@ -81,6 +85,8 @@ STATUS_OPTIONS=(
   "Testing"
   "In Test"
   "Approved"
+  "On Beta"
+  "Releasing"
   "Released"
   "Done"
   "Blocked"
@@ -98,12 +104,16 @@ OPTION_COLORS_JSON='{
   "Testing":     "ORANGE",
   "In Test":     "GREEN",
   "Approved":    "GREEN",
+  "On Beta":     "PINK",
+  "Releasing":   "ORANGE",
   "Released":    "GREEN",
   "Done":        "GRAY",
   "Blocked":     "RED"
 }'
 OPTION_DESCRIPTIONS_JSON='{
-  "Testing": "Factory is running automated verification before In Test."
+  "Testing": "Factory is running automated verification before In Test.",
+  "On Beta": "Merged; waiting for the release train to ship it to production.",
+  "Releasing": "Release train approved; the stores and drafto.eu are rolling out."
 }'
 
 # Resolve viewer login + id from the same token we'll use for everything else.

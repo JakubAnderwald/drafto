@@ -557,6 +557,25 @@ done`;
   it("supports --dry-run without mutating", () => {
     assert.match(releaseBlock, /DRY-RUN: would squash-merge PR #\$PR_NUM/);
   });
+
+  // FACTORY_TRAIN (behaviour in factory-agent-release-train.test.mjs): the
+  // train hook takes a fresh merge before the Released transition and the
+  // Phase D block, and skips both.
+  it("hands a fresh merge to the release train before Released and Phase D", () => {
+    const hook = releaseBlock.indexOf(
+      '    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then\n      release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"\n      continue\n    fi',
+    );
+    const released = releaseBlock.indexOf(
+      '    transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true\n    node',
+    );
+    const phaseD = releaseBlock.indexOf('if [[ "$PHASE" == "D" ]]');
+    assert.ok(hook !== -1 && released !== -1 && phaseD !== -1);
+    assert.ok(hook < released && released < phaseD);
+    const columnCheck = releaseBlock.indexOf("    release_train_column_check\n");
+    const approvedLoop = releaseBlock.indexOf("for ((IDX=0; IDX<APPROVED_COUNT; IDX++))");
+    assert.ok(columnCheck !== -1 && approvedLoop !== -1);
+    assert.ok(columnCheck < approvedLoop);
+  });
 });
 
 describe("Phase-D beta dispatch (gap 1)", () => {
