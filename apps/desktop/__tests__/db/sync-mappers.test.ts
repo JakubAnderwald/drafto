@@ -76,6 +76,26 @@ const sampleNoteRow = {
   updated_at: "2025-06-02T14:30:00.000Z",
 };
 
+// A note body as the server's jsonb holds it: BlockNote blocks whose
+// structural tokens ("paragraph", "default", "textColor", a link's URL) must
+// not reach the local search column, only the text the user typed.
+const blockNoteContent = [
+  {
+    id: "block-1",
+    type: "paragraph",
+    props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+    content: [
+      { type: "text", text: "Hello", styles: {} },
+      {
+        type: "link",
+        href: "https://example.com/paragraph",
+        content: [{ type: "text", text: "world", styles: { bold: true } }],
+      },
+    ],
+    children: [],
+  },
+];
+
 const sampleAttachmentRow = {
   id: "att-1",
   note_id: "note-1",
@@ -231,6 +251,41 @@ describe("sync pull/push behavior", () => {
         const note = result.changes.notes.updated[0] as Record<string, unknown>;
 
         expect(note.content).toBeNull();
+        expect(note.content_text).toBeNull();
+      });
+
+      await syncDatabase(mockDb);
+    });
+
+    it("maps note rows with content_text holding only the note's visible text (ADR-0110)", async () => {
+      expect.assertions(5);
+      setupPullMocks([], [{ ...sampleNoteRow, content: blockNoteContent }]);
+
+      mockSynchronize.mockImplementation(async (opts: SynchronizeOpts) => {
+        const result = await opts.pullChanges({ lastPulledAt: null });
+        const note = result.changes.notes.updated[0] as Record<string, unknown>;
+
+        expect(note.content).toBe(JSON.stringify(blockNoteContent));
+        expect(note.content_text).toBe("Hello world");
+        for (const token of ["paragraph", "default", "example.com"]) {
+          expect(note.content_text).not.toContain(token);
+        }
+      });
+
+      await syncDatabase(mockDb);
+    });
+
+    it("maps a note with no typed text to an empty content_text, not null", async () => {
+      expect.assertions(1);
+      // Empty text marks the row as already extracted, so the launch backfill
+      // (which fills only null content_text) leaves it alone.
+      setupPullMocks([], [sampleNoteRow]);
+
+      mockSynchronize.mockImplementation(async (opts: SynchronizeOpts) => {
+        const result = await opts.pullChanges({ lastPulledAt: null });
+        const note = result.changes.notes.updated[0] as Record<string, unknown>;
+
+        expect(note.content_text).toBe("");
       });
 
       await syncDatabase(mockDb);
@@ -455,6 +510,51 @@ describe("sync pull/push behavior", () => {
           content: contentObj,
         }),
       ]);
+    });
+
+    // content_text is local-only (ADR-0110): public.notes has no such column,
+    // so sending it would fail every push.
+    it("never pushes the local-only content_text of a created or updated note", async () => {
+      const chains = setupPushMocks();
+      const localNote = {
+        notebook_id: "nb-1",
+        user_id: "user-1",
+        title: "Hello",
+        content: JSON.stringify(blockNoteContent),
+        content_text: "Hello world",
+        is_trashed: false,
+        trashed_at: null,
+      };
+
+      mockSynchronize.mockImplementation(async (opts: SynchronizeOpts) => {
+        await opts.pushChanges({
+          changes: {
+            notebooks: { created: [], updated: [], deleted: [] },
+            notes: {
+              created: [{ ...localNote, id: "local-n1", remote_id: "note-1" }],
+              updated: [{ ...localNote, id: "local-n2", remote_id: "note-2" }],
+              deleted: [],
+            },
+            attachments: { created: [], updated: [], deleted: [] },
+          },
+        });
+      });
+
+      await syncDatabase(mockDb);
+
+      expect(chains["notes"].upsert).toHaveBeenCalledTimes(1);
+      const [createdRows] = chains["notes"].upsert.mock.calls[0] as [Record<string, unknown>[]];
+      expect(createdRows).toHaveLength(1);
+      expect(createdRows[0]).toEqual(
+        expect.objectContaining({ id: "note-1", content: blockNoteContent }),
+      );
+      expect(createdRows[0]).not.toHaveProperty("content_text");
+
+      expect(chains["notes"].update).toHaveBeenCalledTimes(1);
+      const [updatedRow] = chains["notes"].update.mock.calls[0] as [Record<string, unknown>];
+      expect(updatedRow).toEqual(expect.objectContaining({ content: blockNoteContent }));
+      expect(updatedRow).not.toHaveProperty("content_text");
+      expect(chains["notes"].eq).toHaveBeenCalledWith("id", "note-2");
     });
 
     it("pushes updated notes with content parsed from JSON", async () => {

@@ -5,6 +5,8 @@ import { hasUnsyncedChanges } from "@nozbe/watermelondb/sync";
 import NetInfo from "@react-native-community/netinfo";
 import { renderHook, act, waitFor } from "@testing-library/react-native";
 
+import { database } from "@/db";
+import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { syncDatabase, SyncNetworkError } from "@/db/sync";
 import { Alert } from "react-native";
 import {
@@ -83,6 +85,10 @@ jest.mock("@/db/sync", () => {
   class SyncNetworkError extends Error {}
   return { syncDatabase: jest.fn(), SyncNetworkError };
 });
+
+jest.mock("@/db/backfill-content-text", () => ({
+  backfillNoteContentText: jest.fn(() => Promise.resolve(0)),
+}));
 
 jest.mock("@/lib/data", () => ({
   processPendingUploads: jest.fn(),
@@ -1319,5 +1325,51 @@ describe("DatabaseProvider activity days (ADR-0088)", () => {
     });
 
     expect(mockLocalStorage.size).toBe(0);
+  });
+});
+
+describe("DatabaseProvider content_text backfill (ADR-0110)", () => {
+  const mockBackfill = backfillNoteContentText as jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUseAuth.mockReturnValue({ user: TEST_USER, isApproved: true });
+    mockSyncDatabase.mockResolvedValue({ remoteChangeCount: 0 });
+    mockProcessPendingUploads.mockResolvedValue(NO_UPLOADS);
+    mockCleanupOrphanedFiles.mockResolvedValue(undefined);
+    mockEnsureLocalIdentity.mockResolvedValue("ready");
+  });
+
+  it("backfills the app database once on mount, and not again on a re-render", async () => {
+    const { result, rerender } = renderHook(() => useDatabase(), { wrapper });
+    await waitFor(() => expect(result.current.lastSyncedAt).not.toBeNull());
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledWith(database);
+    expect(mockBackfill.mock.calls[0][0]).toBe(database);
+
+    // A plain re-render, a token refresh (new user object), losing approval and
+    // a sign-out all re-render the provider without remounting it.
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: { id: TEST_USER.id }, isApproved: true });
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: TEST_USER, isApproved: false });
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: null, isApproved: false });
+    rerender(undefined);
+    await flushEffects();
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+  });
+
+  it("backfills even when no user is signed in, since the column is local-only", async () => {
+    mockUseAuth.mockReturnValue({ user: null, isApproved: false });
+
+    renderHook(() => useDatabase(), { wrapper });
+    await flushEffects();
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledWith(database);
+    expect(mockSyncDatabase).not.toHaveBeenCalled();
   });
 });

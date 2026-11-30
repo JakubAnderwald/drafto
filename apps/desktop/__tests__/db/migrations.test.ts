@@ -48,8 +48,34 @@ describe("WatermelonDB Migrations", () => {
     expect(columnNames).toContain("upload_error");
   });
 
+  it("has migration to version 4", () => {
+    const v4 = migrations.sortedMigrations.find((m) => m.toVersion === 4);
+    expect(v4).toBeDefined();
+    expect(v4!.steps).toBeInstanceOf(Array);
+    expect(v4!.steps).toHaveLength(1);
+  });
+
+  it("version 4 adds the optional content_text string column to notes", () => {
+    const v4 = migrations.sortedMigrations.find((m) => m.toVersion === 4);
+    expect(v4).toBeDefined();
+    const step = v4!.steps[0] as {
+      type: string;
+      table: string;
+      columns: { name: string; type: string; isOptional?: boolean }[];
+    };
+    expect(step.type).toBe("add_columns");
+    expect(step.table).toBe("notes");
+    expect(step.columns).toEqual([
+      expect.objectContaining({ name: "content_text", type: "string", isOptional: true }),
+    ]);
+  });
+
+  it("sorts migrations by target version, ending at 4", () => {
+    expect(migrations.sortedMigrations.map((m) => m.toVersion)).toEqual([2, 3, 4]);
+  });
+
   it("has correct version range", () => {
     expect(migrations.minVersion).toBe(1);
-    expect(migrations.maxVersion).toBe(3);
+    expect(migrations.maxVersion).toBe(4);
   });
 });

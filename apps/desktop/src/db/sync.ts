@@ -13,6 +13,7 @@ import {
 import type { Database, StorageUsage } from "@drafto/shared";
 
 import { flushActivityDays, invalidateActivityDays, markAppOpened } from "@/db/activity-days";
+import { contentTextFor } from "@/db/content-text";
 import { clientTag, supabase } from "@/lib/supabase";
 
 type NotebookRow = Database["public"]["Tables"]["notebooks"]["Row"];
@@ -46,6 +47,11 @@ function mapNotebookRow(row: NotebookRow): SyncRecord {
     created_at: toTimestamp(row.created_at),
     updated_at: toTimestamp(row.updated_at),
   };
+}
+
+/** Whether <column> is in a raw record's comma-separated `_changed` list. */
+function changedLocally(raw: { _changed?: unknown }, column: string): boolean {
+  return typeof raw._changed === "string" && raw._changed.split(",").includes(column);
 }
 
 function mapNoteRow(row: NoteRow): SyncRecord {
@@ -534,6 +540,13 @@ async function runSync(db: WMDatabase): Promise<SyncResult> {
         // this device changed since its last push), and count it only when it
         // changes what the user sees, so the echo of our own push stays quiet.
         if (isVisibleRemoteChange(table, local, resolved)) remoteChangeCount += 1;
+        // content_text is derived from content (ADR-0110). When this device's
+        // content won, derive it again: an edit that keeps the visible text (bold,
+        // a heading, an image) leaves content_text out of _changed, so the
+        // resolution took the remote content_text.
+        if (table === "notes" && changedLocally(local, "content")) {
+          return { ...resolved, content_text: contentTextFor(resolved.content) };
+        }
         return resolved;
       },
     });

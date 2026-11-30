@@ -13,9 +13,10 @@ export function useSearch(query: string) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const trimmed = query.trim();
+  // Keyed on the trimmed text, so a trailing space doesn't restart the search.
+  const trimmed = query.trim();
 
+  useEffect(() => {
     if (!trimmed) {
       setResults([]);
       setLoading(false);
@@ -60,7 +61,7 @@ export function useSearch(query: string) {
       clearTimeout(timer);
       subscription?.unsubscribe();
     };
-  }, [query]);
+  }, [trimmed]);
 
   return { results, loading, error };
 }

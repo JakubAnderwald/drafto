@@ -1,8 +1,10 @@
 import { Q } from "@nozbe/watermelondb";
 import type { Database } from "@nozbe/watermelondb";
+import { setRawSanitized } from "@nozbe/watermelondb/RawRecord";
 
 import { contentTextFor } from "./content-text";
 import type { Note } from "./models/note";
+import { notesTable } from "./schema";
 
 /** Notes filled per `database.write`, so the writer queue stays responsive. */
 export const BACKFILL_CHUNK_SIZE = 200;
@@ -14,8 +16,9 @@ export const BACKFILL_CHUNK_SIZE = 200;
  *
  * It writes with a raw single-column `UPDATE`, not `record.update()`: a model
  * update would also set `updated_at` and mark the row changed, re-sorting every
- * note list and pushing every note on the next sync. Cached records are patched
- * too, so a later rename of a cached note can't write the null back.
+ * note list and pushing every note on the next sync. The SQLite adapter writes
+ * a record's whole raw row on a later `update()`, so the cached records are
+ * patched too, or renaming one would write the null back.
  *
  * Runs on every launch and is idempotent: once every row is filled it is one
  * empty query, and it fixes any row a write path missed. Never rejects; resolves
@@ -23,6 +26,7 @@ export const BACKFILL_CHUNK_SIZE = 200;
  */
 export async function backfillNoteContentText(database: Database): Promise<number> {
   let filled = 0;
+  const seen = new Set<string>();
   try {
     for (;;) {
       const done = await database.write(async () => {
@@ -35,6 +39,12 @@ export async function backfillNoteContentText(database: Database): Promise<numbe
           )
           .fetch();
         if (notes.length === 0) return true;
+        // A row the UPDATE already wrote must never come back; if one does,
+        // stop rather than rewrite the same chunk forever.
+        if (notes.some((note) => seen.has(note.id))) {
+          console.warn("[Backfill] content_text rows were not updated; stopping");
+          return true;
+        }
 
         const updates = notes.map((note) => ({ note, text: contentTextFor(note.content) }));
         await database.adapter.unsafeExecute({
@@ -44,7 +54,10 @@ export async function backfillNoteContentText(database: Database): Promise<numbe
           ]),
         });
         for (const { note, text } of updates) {
-          note._dangerouslySetRawWithoutMarkingColumnChange("content_text", text);
+          seen.add(note.id);
+          // Not _dangerouslySetRawWithoutMarkingColumnChange: that one throws
+          // outside create/update().
+          setRawSanitized(note._raw, "content_text", text, notesTable.columns.content_text);
         }
         filled += notes.length;
         return notes.length < BACKFILL_CHUNK_SIZE;
