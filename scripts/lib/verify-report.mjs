@@ -138,8 +138,10 @@
 //     an I/O error writing --out; 2 on a usage error.
 //   node verify-report.mjs render --kind device --issue <n> --pr <n> --sha <40-hex>
 //        --device-out <device-output.json> --device-account-file <f|"">
-//        [--device-images <upload.json|"">] --out <body-file>
-//     The device lane's follow-up comment. Prints {verdict, withheld: {device},
+//        [--device-images <upload.json|"">] [--run-ended 0|1] --out <body-file>
+//     The device lane's follow-up comment (--run-ended 1: the run is over, so a
+//     platform its scenario session never finished reads as cut off, not as
+//     still running). Prints {verdict, withheld: {device},
 //     secretHits, images: {device}}. Exit 1 when --device-out can't be read
 //     or is for another commit.
 
@@ -710,6 +712,13 @@ const DEVICE_STATUS = {
 const DEVICE_FLOWS_MAX = 40;
 const DEVICE_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const DEVICE_RUNNING_NOTE = "running — results follow in a separate comment";
+// A platform whose repo flows are done while its scenario session still runs
+// (device-lane.mjs keeps it running, phase "scenario"): the flows so far, then this.
+const DEVICE_SCENARIO_RUNNING_NOTE =
+  "scenario steps still running — results follow in a separate comment";
+// The running notes for a row: the verification report's (above), or the
+// follow-up's (composeDeviceReport), posted once the run has ended.
+const DEVICE_RUNNING_NOTES = { note: DEVICE_RUNNING_NOTE, scenario: DEVICE_SCENARIO_RUNNING_NOTE };
 
 // device-lane.mjs's state reasons (unavailable:<r>, failed:<r>, stopped:<r>).
 const DEVICE_REASONS = {
@@ -744,6 +753,8 @@ const DEVICE_REASONS = {
   "start-failed": "starting the run failed",
   "start-error": "starting the run failed",
   signal: "it was stopped",
+  // shapeDevicePlatform: a platform still running when the run ended.
+  "cut-off": "the run ended before this platform finished",
 };
 
 function deviceReason(token) {
@@ -871,23 +882,84 @@ function shapeDeviceFlow(raw) {
     failure: typeof f.failure === "string" && f.failure.trim() ? f.failure : null,
     // A scenario final-pass row the supervisor actually ran (device-scenario.mjs).
     dispatched: f.dispatched === true,
+    // A scenario final-pass row, run or rejected (device-scenario.mjs).
+    scenario: f.scenario === true,
   };
 }
 
-function shapeDevicePlatform(v) {
-  const { kind, detail } = parseLaneState(typeof v.state === "string" ? v.state : "");
+// Whether a platform is in its scenario session (phase b): device-lane.mjs
+// keeps it running, phase "scenario", until the session ends. A record that
+// says done while its session runs, or before a planned one has started, is
+// read as running too: phase (a)'s verdict isn't the platform's until then.
+// A platform that ended otherwise (failed, stopped, unavailable) keeps its state.
+function inScenarioSession(v, kind) {
+  if (kind !== "done" && kind !== "running") return false;
+  if (v.scenarioState === "running" || v.phase === "scenario") return true;
+  return kind === "done" && v.scenarioPlanned === true && typeof v.scenarioState !== "string";
+}
+
+// A final-pass row of the scenario session, by what device-scenario.mjs sets
+// on it, never by its name: a repo flow's file can be named `scenario: …`
+// too. dispatched counts for an output written before rows carried scenario
+// (only final-pass rows ever had it).
+function isScenarioFlow(f) {
+  return f.scenario || f.dispatched;
+}
+
+// device-lane.mjs's platformVerdict: the worst flow's status, ERROR for none.
+function flowsVerdict(flows) {
+  const statuses = flows.map((f) => f.status);
+  if (statuses.includes("FAIL")) return "FAIL";
+  if (statuses.includes("ERROR")) return "ERROR";
+  return statuses.length ? "PASS" : "ERROR";
+}
+
+// <ended>: the run is over (buildDeviceLane). A platform still in its session
+// then is one whose supervisor died before runPlatform recorded the platform
+// as done (no one rewrites device-output.json after that), or an older
+// output. Its repo flows are finished, so it reads as done. A session that
+// had saved how it ended (a terminal scenarioState) keeps that, with its
+// rows and verdict; one that hadn't is cut off, and only the repo flows'
+// rows and verdict count, never a final pass it left half done. A platform
+// still running that never reached its session (one not yet started, or in
+// its repo flows) reads stopped: no results follow for it.
+function shapeDevicePlatform(v, ended = false) {
+  const parsed = parseLaneState(typeof v.state === "string" ? v.state : "");
+  const inSession = inScenarioSession(v, parsed.kind);
+  const sessionEnded = typeof v.scenarioState === "string" && v.scenarioState !== "running";
+  const scenarioRunning = inSession && !ended;
+  const cutOff = inSession && ended && !sessionEnded;
+  const stoppedUnfinished = ended && !inSession && parsed.kind === "running";
+  const kind = scenarioRunning
+    ? "running"
+    : inSession
+      ? "done"
+      : stoppedUnfinished
+        ? "stopped"
+        : parsed.kind;
+  const detail = inSession ? "" : stoppedUnfinished ? "cut-off" : parsed.detail;
   const b = v.build !== null && typeof v.build === "object" ? v.build : null;
+  const allFlows = Array.isArray(v.flows) ? v.flows.map(shapeDeviceFlow) : [];
+  // While the session runs, or once it is cut off, its final pass's rows
+  // (saved as they run) aren't results: only the repo flows show.
+  const flows = scenarioRunning || cutOff ? allFlows.filter((f) => !isScenarioFlow(f)) : allFlows;
+  const verdict = cutOff
+    ? flowsVerdict(flows)
+    : kind === "done" && own(DEVICE_VERDICT_RANK, v.verdict)
+      ? v.verdict
+      : null;
   return {
     kind,
     detail,
-    verdict: kind === "done" && own(DEVICE_VERDICT_RANK, v.verdict) ? v.verdict : null,
+    scenarioRunning,
+    verdict,
     build: b
       ? {
           cached: b.cached === true,
           durationS: Number.isFinite(b.durationS) ? Math.round(b.durationS) : null,
         }
       : null,
-    flows: Array.isArray(v.flows) ? v.flows.map(shapeDeviceFlow) : [],
+    flows,
     // The supervisor's own short notes on the platform, such as a photo it
     // couldn't seed (device-lane.mjs seedMedia).
     notes: Array.isArray(v.notes)
@@ -898,18 +970,31 @@ function shapeDevicePlatform(v) {
       : [],
     // Phase (b), the scenario's steps (device-scenario.mjs): the session's
     // state and its summary. Its flows are in `flows`, named `scenario: …`.
-    scenario:
-      typeof v.scenarioState === "string"
+    // A session still running reads running throughout, even when it has
+    // saved its end (runScenario does that before runPlatform clears phase):
+    // the table says running, so the details give no state or summary yet.
+    scenario: scenarioRunning
+      ? { raw: "running", state: DEVICE_SCENARIO_STATES.running, summary: null }
+      : cutOff
         ? {
-            raw: v.scenarioState,
-            state: own(DEVICE_SCENARIO_STATES, v.scenarioState) ?? "in an unrecognised state",
-            summary:
-              typeof v.scenarioSummary === "string" && v.scenarioSummary.trim()
-                ? capText(v.scenarioSummary.trim(), DEVICE_SUMMARY_MAX)
-                : null,
+            raw: "cut-off",
+            state: DEVICE_SCENARIO_CUT_OFF,
+            summary: scenarioSummaryText(v),
           }
-        : null,
+        : typeof v.scenarioState === "string"
+          ? {
+              raw: v.scenarioState,
+              state: own(DEVICE_SCENARIO_STATES, v.scenarioState) ?? "in an unrecognised state",
+              summary: scenarioSummaryText(v),
+            }
+          : null,
   };
+}
+
+function scenarioSummaryText(v) {
+  return typeof v.scenarioSummary === "string" && v.scenarioSummary.trim()
+    ? capText(v.scenarioSummary.trim(), DEVICE_SUMMARY_MAX)
+    : null;
 }
 
 const DEVICE_SUMMARY_MAX = 4096;
@@ -955,6 +1040,8 @@ export function deviceCleanupLine(cleanup) {
   if (errors) extra.push(`${countText(errors, "error", "errors")} (see device-output.json)`);
   return `Cleanup: ${removed}${extra.length ? `; ${extra.join("; ")}` : ""}.`;
 }
+// A session the run ended in, without its end recorded (shapeDevicePlatform).
+const DEVICE_SCENARIO_CUT_OFF = "cut off: the run ended before the session recorded its end";
 const DEVICE_SCENARIO_STATES = {
   running: "still running",
   done: "done",
@@ -972,9 +1059,11 @@ function deviceStateText(v, { reason = true } = {}) {
 
 /**
  * The device lane from device-output.json. <input>: {output, dir} (dir: the
- * run dir); output null, or not for <sha> (another commit's, or one that
- * names none), is no device output: every row then reads as it did before
- * the lane existed.
+ * run dir), and ended: true when the caller knows the run is over (a
+ * terminal --device-state, or the follow-up, which is posted only for a run
+ * that ended); a finishedAt in the output says so too. output null, or not
+ * for <sha> (another commit's, or one that names none), is no device output:
+ * every row then reads as it did before the lane existed.
  */
 function buildDeviceLane(input, secrets, sha) {
   const meta = LANES.device;
@@ -982,6 +1071,7 @@ function buildDeviceLane(input, secrets, sha) {
   const raw = input?.output;
   const output =
     raw !== null && typeof raw === "object" && !Array.isArray(raw) && raw.sha === sha ? raw : null;
+  const ended = input?.ended === true || typeof output?.finishedAt === "string";
   const platforms = {};
   const src = output?.platforms;
   if (src !== null && typeof src === "object" && !Array.isArray(src)) {
@@ -990,7 +1080,7 @@ function buildDeviceLane(input, secrets, sha) {
       if (v === null || typeof v !== "object" || Array.isArray(v)) continue;
       // Only a recorded state the lane writes counts as coverage: a record
       // with none (or an unknown one) leaves the platform's manual row.
-      const shaped = shapeDevicePlatform(v);
+      const shaped = shapeDevicePlatform(v, ended);
       if (own(DEVICE_STATUS, shaped.kind)) platforms[p] = shaped;
     }
   }
@@ -1062,20 +1152,26 @@ function nativeText(build) {
   return build.cached ? "native project reused" : "native project regenerated";
 }
 
+// "first failure: <flow> (<status>) — <line>", or null when every flow passed.
+function firstFailureText(v) {
+  const bad = v.flows.find((f) => f.status !== "PASS");
+  if (!bad) return null;
+  const why = bad.failure ? ` — ${capText(firstLine(bad.failure), 200)}` : "";
+  return `first failure: ${bad.name} (${bad.status})${why}`;
+}
+
 // A covered platform's Note cell: flows passed, the first failure, whether the
 // native project was reused. Raw text: the table cell escapes and defangs it.
-function deviceNote(lane, v, runningNote) {
+function deviceNote(lane, v, running) {
   if (lane.withheld) return `report withheld (${withheldWhy(lane)})`;
-  if (v.kind === "running") return runningNote;
+  if (v.scenarioRunning) return scenarioRunningNote(v, running.scenario);
+  if (v.kind === "running") return running.note;
   const parts = [];
   if (v.kind !== "done") parts.push(deviceStateText(v));
   if (v.flows.length) {
     parts.push(v.kind === "done" ? flowCounts(v) : `${flowCounts(v)} before it ended`);
-    const bad = v.flows.find((f) => f.status !== "PASS");
-    if (bad) {
-      const why = bad.failure ? ` — ${capText(firstLine(bad.failure), 200)}` : "";
-      parts.push(`first failure: ${bad.name} (${bad.status})${why}`);
-    }
+    const bad = firstFailureText(v);
+    if (bad) parts.push(bad);
   } else if (v.kind === "done") {
     parts.push("no flow ran");
   }
@@ -1084,17 +1180,37 @@ function deviceNote(lane, v, runningNote) {
   return parts.join("; ");
 }
 
+// A platform in its scenario session: its repo flows (phase a) so far, never
+// a verdict. The final pass's `scenario:` rows, saved as they run, wait for
+// the session's results.
+function scenarioRunningNote(v, tail) {
+  const parts = [];
+  // shapeDevicePlatform has left out the final pass's rows already.
+  const repo = v.flows;
+  if (repo.length) {
+    const passed = repo.filter((f) => f.status === "PASS").length;
+    parts.push(`repo flows ${passed}/${repo.length} passed so far`);
+    const bad = firstFailureText({ flows: repo });
+    if (bad) parts.push(bad);
+  } else {
+    parts.push("no repo flow ran");
+  }
+  if (v.build) parts.push(nativeText(v.build));
+  parts.push(tail);
+  return parts.join("; ");
+}
+
 // The table rows for the mobile platforms: [label, status, verdict, note].
 // With no device output, today's single "iOS / Android" row (<fallback>: its
 // status, verdict and note); a platform the lane didn't cover gets the same
 // text under its own label, or no row when <fallback> is null.
-function deviceRows(lane, fallback, runningNote = DEVICE_RUNNING_NOTE) {
+function deviceRows(lane, fallback, running = DEVICE_RUNNING_NOTES) {
   if (!lane?.covered) return fallback ? [["iOS / Android", ...fallback]] : [];
   return DEVICE_PLATFORMS.flatMap(([p, label]) => {
     const v = lane.platforms[p];
     if (!v) return fallback ? [[label, ...fallback]] : [];
     const status = own(DEVICE_STATUS, v.kind) ?? "unknown";
-    return [[label, status, v.verdict ?? "—", deviceNote(lane, v, runningNote)]];
+    return [[label, status, v.verdict ?? "—", deviceNote(lane, v, running)]];
   });
 }
 
@@ -1126,7 +1242,7 @@ function deviceDetailsText(lane) {
       // The session's state, then who wrote the `scenario:` rows, only when
       // there are some. The re-run is claimed only for a row the supervisor
       // ran (dispatched); a validator-rejected flow never ran.
-      const rows = v.flows.filter((f) => f.name.startsWith("scenario: "));
+      const rows = v.flows.filter(isScenarioFlow);
       const rerun = rows.filter((f) => f.dispatched).length;
       let text = `_Scenario steps: ${v.scenario.state}.`;
       if (rows.length) {
@@ -1160,13 +1276,23 @@ function deviceRanNote(lane, heading) {
     .map((p) => [p, lane.platforms[p]])
     .filter(([, v]) => v && (v.kind === "done" || v.kind === "running"));
   if (!ran.length) return "";
-  if (ran.every(([, v]) => v.kind === "running")) {
+  const done = ran.filter(([, v]) => v.kind === "done");
+  if (!done.length) {
     return " (the device lane is still running; its results follow in a separate comment)";
   }
-  const what = (v) => (v.kind === "running" ? "still running" : (v.verdict ?? "no verdict"));
-  if (ran.length === 1 && wanted.length === 1) return ` (the device lane ran: ${what(ran[0][1])})`;
+  // Only a finished platform is said to have run; one still running (its
+  // scenario session included) gets the progress wording after it.
   const name = { android: "Android", ios: "iOS" };
-  return ` (the device lane ran: ${ran.map(([p, v]) => `${name[p]} ${what(v)}`).join(", ")})`;
+  const verdict = (v) => v.verdict ?? "no verdict";
+  const ranText =
+    done.length === 1 && wanted.length === 1
+      ? verdict(done[0][1])
+      : done.map(([p, v]) => `${name[p]} ${verdict(v)}`).join(", ");
+  const running = ran.filter(([, v]) => v.kind === "running").map(([p]) => name[p]);
+  const tail = running.length
+    ? `; ${running.join(" and ")} still running, results follow in a separate comment`
+    : "";
+  return ` (the device lane ran: ${ranText}${tail})`;
 }
 
 // ── body sections ───────────────────────────────────────────────────────────
@@ -1740,7 +1866,16 @@ export function composeVerifyReport({
     notNeeded: !platforms.web && !hasWebSection,
   });
 
-  const device = deviceInput ? buildDeviceLane(deviceInput, secrets, sha) : null;
+  // Every --device-state but running is how the run ended (verify-decide,
+  // bash's verify_device_outcome_state), so the run is over.
+  const stateKind = parseLaneState(deviceState).kind;
+  const device = deviceInput
+    ? buildDeviceLane(
+        { ...deviceInput, ended: stateKind !== "none" && stateKind !== "running" },
+        secrets,
+        sha,
+      )
+    : null;
 
   const verdict = worst([shell.effective, browser.effective, device?.effective]) ?? "incomplete";
   const gapInfo = coverageGaps({
@@ -1956,14 +2091,23 @@ const DEVICE_HEADER = "🏭 **Device lane results**";
  *   null when none was tried
  * @param {{devicePassword?:string|null,password?:string,bypass?:string,signinKey?:string}} [o.secrets]
  *   as composeVerifyReport's; devicePassword null (its file unreadable) withholds the text
+ * @param {boolean} [o.ended] the run is over (the output's finishedAt says so too)
  * @returns {{body:string,verdict:string,withheld:{device:boolean},secretHits:string[],images:{device:number}}}
  */
-export function composeDeviceReport({ sha, pr, output, dir = "", images, secrets = {} } = {}) {
+export function composeDeviceReport({
+  sha,
+  pr,
+  output,
+  dir = "",
+  images,
+  secrets = {},
+  ended = false,
+} = {}) {
   if (!FULL_SHA.test(String(sha ?? ""))) throw new Error(`invalid sha: ${sha}`);
   if (output?.sha !== sha) {
     throw new Error("the device output is for another commit (or names none)");
   }
-  const device = buildDeviceLane({ output, dir }, secrets, sha);
+  const device = buildDeviceLane({ output, dir, ended }, secrets, sha);
   const verdict = device.effective ?? "incomplete";
   const prText = pr ? ` (PR #${inline(pr, 12)})` : "";
   const head = [
@@ -1982,9 +2126,10 @@ export function composeDeviceReport({ sha, pr, output, dir = "", images, secrets
     ? [
         "| Platform | Status | Verdict | Note |",
         "|---|---|---|---|",
-        ...deviceRows(device, null, "still running when this comment was posted").map(
-          ([a, b, c, d]) => `| ${a} | ${b} | ${c} | ${cell(d, 600)} |`,
-        ),
+        ...deviceRows(device, null, {
+          note: "still running when this comment was posted",
+          scenario: "scenario steps still running when this comment was posted",
+        }).map(([a, b, c, d]) => `| ${a} | ${b} | ${c} | ${cell(d, 600)} |`),
       ]
     : ["_The run recorded no platform results._"];
   const flows = deviceDetailsText(device);
@@ -2186,6 +2331,16 @@ function parseJsonText(text) {
   }
 }
 
+// --run-ended 1: the caller knows the run is over (bash posts the follow-up
+// only for a run the ledger says ended). Left out or 0: only the output's
+// finishedAt says so.
+function runEndedFlag(flags) {
+  const v = flags["run-ended"];
+  if (v === undefined || v === "0") return false;
+  if (v === "1") return true;
+  throw new UsageError(`invalid --run-ended (0 or 1): ${v}`);
+}
+
 // --kind device: the device lane's follow-up comment.
 function renderDevice(flags) {
   const issue = required(flags, "issue");
@@ -2204,6 +2359,7 @@ function renderDevice(flags) {
     dir: input.dir,
     images: deviceImages(flags).device ?? null,
     secrets: { devicePassword: secretFlag(flags, "device-account-file", "E2E_TEST_PASSWORD") },
+    ended: runEndedFlag(flags),
   });
   writeFileSync(out, result.body);
   return {
@@ -2224,7 +2380,7 @@ const USAGE =
   "--out <body-file>\n" +
   "       verify-report.mjs render --kind device --issue <n> --pr <n> --sha <40-hex> " +
   "--device-out <device-output.json> --device-account-file <f> " +
-  "[--device-images <upload.json>] --out <body-file>\n";
+  "[--device-images <upload.json>] [--run-ended 0|1] --out <body-file>\n";
 
 function main(argv) {
   const [cmd, ...rest] = argv;

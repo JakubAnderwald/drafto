@@ -58,11 +58,12 @@ import {
   platformVerdict,
   recordGroup,
   runFlowOnce,
+  scenarioPlanned,
   sanitizeLine,
   screencapTo,
   signInPreludeYaml,
 } from "./device-lane.mjs";
-import { E2E_DIR, flowNeedsSignIn, headingPlatforms, MOBILE_HEADING } from "./device-plan.mjs";
+import { E2E_DIR, flowNeedsSignIn, MOBILE_HEADING, scenarioSectionsFor } from "./device-plan.mjs";
 import { MAX_FLOW_BYTES, normaliseRef, validateFlow } from "./device-flow-validate.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -125,12 +126,9 @@ const RUN_FLOW_HELPERS = Object.freeze([`../${SIGN_IN_WRAPPER}`]);
 
 // ── scenario sections ───────────────────────────────────────────────────────
 
-/** The sections that are <platform>'s steps (an iOS, Android or mobile heading). */
-export function scenarioSectionsFor(sections, platform) {
-  return (Array.isArray(sections) ? sections : []).filter((s) =>
-    headingPlatforms(s?.heading).includes(platform),
-  );
-}
+// scenarioSectionsFor lives in device-plan.mjs, so device-lane.mjs can tell
+// which platforms run a session (scenarioPlanned) without importing this module.
+export { scenarioSectionsFor };
 
 /**
  * `device-lane.mjs scenario-file`: the mobile sections of the factory's
@@ -724,8 +722,8 @@ export async function runScenario(
   { deviceId, account, root, res, photoSeeded = false },
 ) {
   const { deps, meta } = ctx;
+  if (!scenarioPlanned(meta, platform)) return;
   const sections = scenarioSectionsFor(meta.scenario?.sections, platform);
-  if (!meta.knobs.scenario || sections.length === 0) return;
   res.scenarioState = "running";
   ctx.save();
   let state = "error";
@@ -1000,6 +998,7 @@ export async function finalPass(
         status: "ERROR",
         durationS: 0,
         failure: sanitizeLine(`rejected by the validator: ${snap.errors[0] ?? "invalid"}`),
+        scenario: true,
       };
     } else {
       const out = await runSnapshot(ctx, {
@@ -1012,12 +1011,15 @@ export async function finalPass(
       });
       // dispatched: the supervisor ran it (the report's provenance line
       // claims a re-run only for such rows; a rejected flow never ran).
+      // scenario (on every final-pass row): what tells verify-report.mjs a
+      // final-pass row from a repo flow's, whatever their names.
       row = {
         name: label,
         status: out.status,
         durationS: out.durationS ?? 0,
         failure: out.failure ?? null,
         dispatched: true,
+        scenario: true,
       };
       await captureShot(ctx, { platform, deviceId, index, flow: `scenario-${name}` });
     }

@@ -107,6 +107,13 @@ export function headingPlatforms(heading) {
   return [...PLATFORMS];
 }
 
+/** The sections that are <platform>'s steps (an iOS, Android or mobile heading). */
+export function scenarioSectionsFor(sections, platform) {
+  return (Array.isArray(sections) ? sections : []).filter((s) =>
+    headingPlatforms(s?.heading).includes(platform),
+  );
+}
+
 /**
  * @param {object} input
  * @param {string[]} input.diffFiles         repo-relative paths the PR changes

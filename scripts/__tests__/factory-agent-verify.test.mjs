@@ -2974,7 +2974,20 @@ const DEVICE_ON = {
 };
 
 // A device-output.json: one iOS platform, finished (PASS) or still running.
-function deviceOutput({ sha = HEAD, running = false } = {}) {
+// inSession: its repo flows passed and its scenario session is still running
+// (device-lane.mjs keeps it running, phase "scenario").
+function deviceOutput({ sha = HEAD, running = false, inSession = false } = {}) {
+  if (inSession) {
+    const out = deviceOutput({ sha });
+    out.finishedAt = null;
+    Object.assign(out.platforms.ios, {
+      state: "running",
+      phase: "scenario",
+      scenarioPlanned: true,
+      scenarioState: "running",
+    });
+    return out;
+  }
   return {
     version: 1,
     runId: DEVICE_RUN_ID,
@@ -3427,6 +3440,29 @@ describe("the device lane at promotion: running — results follow", () => {
       const report = r.comments.at(-1).body;
       assert.match(report, /running — results follow in a separate comment/);
       assert.doesNotMatch(report, /<img /);
+    });
+  });
+
+  it("a platform in its scenario session reads running: no PASS, no images, not marked as reported", () => {
+    const body = [
+      seedDeviceRun({ output: deviceOutput({ inSession: true }) }),
+      `node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field 7 verifyDeviceRunDir "$RUN_DIR" --state-file "$STATE_FILE" >/dev/null`,
+      'verify_sweep_card ITEM 7 "$LABELS"',
+      'test -e "$RUN_DIR/report-composed.pending" && echo PENDING || echo NOT-PENDING',
+    ].join("\n");
+    withBash(body, { env: env(), state: state({ verifyStartedAt: minsAgo(31) }) }, (r) => {
+      assert.match(r.log, /Testing → promote \(lanes-done\)/);
+      const report = r.comments.at(-1).body;
+      assert.match(
+        report,
+        /\| iOS \(simulator\) \| running \| — \| repo flows 1\/1 passed so far; [^|]*scenario steps still running — results follow in a separate comment \|/,
+      );
+      assert.doesNotMatch(report, /\| ran \| PASS \| 1\/1 flows passed/);
+      assert.doesNotMatch(report, /the device lane ran: PASS/);
+      assert.doesNotMatch(report, /<img /);
+      assert.doesNotMatch(r.calls, /^report device-images|^upload /m);
+      // device_done stays 0: the follow-up still goes out with the results.
+      assert.match(r.stdout, /^NOT-PENDING$/m);
     });
   });
 
