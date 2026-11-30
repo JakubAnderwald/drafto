@@ -3056,6 +3056,50 @@ describe("verify-report CLI: the device lane", () => {
     }
     assert.equal(run(argv("--run-ended", "yes")).status, 2);
   });
+
+  // The runbook's recipe for rendering an ended run's follow-up by hand.
+  it("the runbook's --run-ended recipe parses, and stops when it finds no account file", () => {
+    const repo = resolve(here, "..", "..");
+    const runbook = readFileSync(join(repo, "docs/operations/factory-runbook.md"), "utf8");
+    const block = [...runbook.matchAll(/```bash\n([\s\S]*?)```/g)]
+      .map((m) => m[1])
+      .find((b) => b.includes("--run-ended 1"));
+    assert.ok(block, "the recipe is in the runbook");
+    assert.equal(spawnSync("bash", ["-n"], { input: block }).status, 0, "valid shell");
+    if (spawnSync("jq", ["--version"]).status !== 0) return;
+
+    const runDir = join(dir, "recipe-run");
+    mkdirSync(runDir);
+    writeFileSync(join(runDir, "meta.json"), JSON.stringify({ paths: {} }));
+    writeFileSync(
+      join(runDir, "device-output.json"),
+      JSON.stringify(deviceOutput({ android: devicePlatform("done") })),
+    );
+    const outFile = join(dir, "recipe.md");
+    const script = block
+      .replace(/^run=.*$/m, `run=${JSON.stringify(runDir)}`)
+      .replace("/tmp/followup.md", JSON.stringify(outFile));
+    assert.notEqual(script, block);
+    const env = { ...process.env };
+    delete env.FACTORY_DEVICE_ACCOUNT_FILE;
+    const recipe = (extra = {}) =>
+      spawnSync("bash", ["-c", script], { cwd: repo, env: { ...env, ...extra }, encoding: "utf8" });
+    // meta.json names no file and FACTORY_DEVICE_ACCOUNT_FILE is unset: no
+    // render with the password scan quietly off.
+    let r = recipe();
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /no account file: set acct to the file this run signed in with/);
+    assert.equal(existsSync(outFile), false);
+    // With the run's account file, it renders.
+    const acct = join(dir, "recipe-account.env");
+    writeFileSync(
+      acct,
+      `E2E_TEST_EMAIL=device@example.com\nE2E_TEST_PASSWORD=${DEVICE_PASSWORD}\n`,
+    );
+    r = recipe({ FACTORY_DEVICE_ACCOUNT_FILE: acct });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(readFileSync(outFile, "utf8"), /Android \(emulator\)/);
+  });
 });
 
 describe("device lane: the scenario's steps (phase b)", () => {
@@ -3069,6 +3113,7 @@ describe("device lane: the scenario's steps (phase b)", () => {
           durationS: 30,
           failure: "x",
           dispatched: true,
+          scenario: true,
         },
       ],
       verdict: "FAIL",
@@ -3134,8 +3179,14 @@ describe("device lane: the scenario's steps (phase b)", () => {
     const row = (name, extra) => ({ name, status: "ERROR", durationS: 0, failure: "x", ...extra });
     const rejected = row("scenario: 01-bad.yaml", {
       failure: "rejected by the validator: commands[0]: nope",
+      scenario: true,
     });
-    const ran = row("scenario: 02-ok.yaml", { status: "PASS", failure: null, dispatched: true });
+    const ran = row("scenario: 02-ok.yaml", {
+      status: "PASS",
+      failure: null,
+      dispatched: true,
+      scenario: true,
+    });
     const body = (flows) => composeDevice({ ios: withScenario({ flows }) }).body;
     const none = body([rejected]);
     assert.doesNotMatch(none, /ran them again/);
@@ -3162,7 +3213,13 @@ describe("device lane: the scenario's steps (phase b)", () => {
       "### Android\n\n1. Swipe.\n",
     );
     // A final-pass row the session's supervisor saved (device-scenario.mjs).
-    const FINAL_FAIL = { name: "scenario: 01-nb.yaml", status: "FAIL", durationS: 3, failure: "x" };
+    const FINAL_FAIL = {
+      name: "scenario: 01-nb.yaml",
+      status: "FAIL",
+      durationS: 3,
+      failure: "x",
+      scenario: true,
+    };
     const phaseA = (status = "PASS") =>
       devicePlatform("done", {
         verdict: status,
@@ -3249,7 +3306,13 @@ describe("device lane: the scenario's steps (phase b)", () => {
           ...phaseA(),
           flows: [
             ...phaseA().flows,
-            { name: "scenario: 01-nb.yaml", status: "FAIL", durationS: 3, failure: "x" },
+            {
+              name: "scenario: 01-nb.yaml",
+              status: "FAIL",
+              durationS: 3,
+              failure: "x",
+              scenario: true,
+            },
           ],
           scenarioState: "running",
         },
@@ -3491,6 +3554,98 @@ describe("device lane: the scenario's steps (phase b)", () => {
       assert.doesNotMatch(lane, /scenario: 01-nb\.yaml/);
       assert.doesNotMatch(lane, /A guarded session wrote/);
       assert.ok(lane.includes("_Scenario steps: still running._"));
+    });
+
+    // A repo flow's file may be named like a final-pass row: only the flag
+    // device-scenario.mjs sets makes a row the session's.
+    describe("a repo flow named `scenario: …` is a repo flow", () => {
+      const REPO_LOOKALIKE = {
+        name: "scenario: repo-check.yaml",
+        status: "FAIL",
+        durationS: 4,
+        failure: "no Notes",
+      };
+      const withLookalike = {
+        ...phaseA(),
+        state: "running",
+        phase: "scenario",
+        scenarioPlanned: true,
+        scenarioState: "running",
+        verdict: "FAIL",
+        flows: [...phaseA().flows, REPO_LOOKALIKE],
+      };
+
+      it("a cut-off session leaves it in the verdict and the details", () => {
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput(
+            { android: { ...withLookalike, flows: [...withLookalike.flows, FINAL_FAIL] } },
+            { finishedAt: null },
+          ),
+          ended: true,
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(f.verdict, "fail");
+        assert.match(
+          tableRow(f.body, "Android (emulator)"),
+          /\| ran \| FAIL \| 1\/2 flows passed; first failure: scenario: repo-check\.yaml \(FAIL\)/,
+        );
+        assert.match(f.body, /- FAIL `scenario: repo-check\.yaml` \(4 s\): no Notes/);
+        assert.doesNotMatch(f.body, /scenario: 01-nb\.yaml/);
+      });
+
+      it("a running session counts it with the repo flows", () => {
+        const r = composeLive({ android: withLookalike }, { scenario: androidOnly });
+        assert.match(
+          tableRow(r.body, "Android (emulator)"),
+          /\| running \| — \| repo flows 1\/2 passed so far; first failure: scenario: repo-check\.yaml/,
+        );
+        assert.match(deviceLane(r.body), /- FAIL `scenario: repo-check\.yaml`/);
+      });
+
+      it("an older output's final-pass rows, marked only dispatched, still count as the session's", () => {
+        const { scenario: _s, ...older } = FINAL_FAIL;
+        const r = composeLive(
+          {
+            android: {
+              ...withLookalike,
+              flows: [...phaseA().flows, { ...older, dispatched: true }],
+            },
+          },
+          { scenario: androidOnly },
+        );
+        assert.match(tableRow(r.body, "Android (emulator)"), /repo flows 1\/1 passed so far/);
+        assert.doesNotMatch(deviceLane(r.body), /scenario: 01-nb\.yaml/);
+      });
+    });
+
+    // runScenario saves the session's end before runPlatform clears phase: a
+    // render in between must not say running in the table and done below it.
+    it("a session that saved its end but is still in phase scenario reads running throughout", () => {
+      const between = {
+        ...phaseA(),
+        state: "running",
+        phase: "scenario",
+        scenarioPlanned: true,
+        scenarioState: "done",
+        scenarioSummary: "## Scenario steps (android)\n\n- PASS — swipe: it works",
+        flows: [...phaseA().flows, { ...FINAL_FAIL, dispatched: true }],
+      };
+      const r = composeLive({ android: between }, { scenario: androidOnly });
+      assert.match(tableRow(r.body, "Android (emulator)"), /\| running \| — \| repo flows 1\/1/);
+      const lane = deviceLane(r.body);
+      assert.ok(lane.includes("_Scenario steps: still running._"), lane);
+      assert.doesNotMatch(lane, /Scenario steps: done/);
+      assert.doesNotMatch(lane, /swipe: it works/);
+      // Once the run is over, the saved end and its summary stand.
+      const f = composeDeviceReport({
+        sha: SHA,
+        output: deviceOutput({ android: between }, { finishedAt: null }),
+        ended: true,
+        secrets: { devicePassword: DEVICE_PASSWORD },
+      });
+      assert.match(f.body, /_Scenario steps: done\./);
+      assert.match(f.body, /- PASS — swipe: it works/);
     });
 
     it("a shared step names only the finished platform as run, the other as running", () => {

@@ -998,6 +998,7 @@ export async function finalPass(
         status: "ERROR",
         durationS: 0,
         failure: sanitizeLine(`rejected by the validator: ${snap.errors[0] ?? "invalid"}`),
+        scenario: true,
       };
     } else {
       const out = await runSnapshot(ctx, {
@@ -1010,12 +1011,15 @@ export async function finalPass(
       });
       // dispatched: the supervisor ran it (the report's provenance line
       // claims a re-run only for such rows; a rejected flow never ran).
+      // scenario (on every final-pass row): what tells verify-report.mjs a
+      // final-pass row from a repo flow's, whatever their names.
       row = {
         name: label,
         status: out.status,
         durationS: out.durationS ?? 0,
         failure: out.failure ?? null,
         dispatched: true,
+        scenario: true,
       };
       await captureShot(ctx, { platform, deviceId, index, flow: `scenario-${name}` });
     }

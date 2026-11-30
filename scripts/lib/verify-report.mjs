@@ -882,6 +882,8 @@ function shapeDeviceFlow(raw) {
     failure: typeof f.failure === "string" && f.failure.trim() ? f.failure : null,
     // A scenario final-pass row the supervisor actually ran (device-scenario.mjs).
     dispatched: f.dispatched === true,
+    // A scenario final-pass row, run or rejected (device-scenario.mjs).
+    scenario: f.scenario === true,
   };
 }
 
@@ -896,9 +898,12 @@ function inScenarioSession(v, kind) {
   return kind === "done" && v.scenarioPlanned === true && typeof v.scenarioState !== "string";
 }
 
-// A final-pass row of the scenario session (device-scenario.mjs).
+// A final-pass row of the scenario session, by what device-scenario.mjs sets
+// on it, never by its name: a repo flow's file can be named `scenario: …`
+// too. dispatched counts for an output written before rows carried scenario
+// (only final-pass rows ever had it).
 function isScenarioFlow(f) {
-  return f.name.startsWith("scenario: ");
+  return f.scenario || f.dispatched;
 }
 
 // device-lane.mjs's platformVerdict: the worst flow's status, ERROR for none.
@@ -965,20 +970,23 @@ function shapeDevicePlatform(v, ended = false) {
       : [],
     // Phase (b), the scenario's steps (device-scenario.mjs): the session's
     // state and its summary. Its flows are in `flows`, named `scenario: …`.
-    scenario: cutOff
-      ? {
-          raw: "cut-off",
-          state: DEVICE_SCENARIO_CUT_OFF,
-          summary: scenarioSummaryText(v),
-        }
-      : typeof v.scenarioState === "string"
+    // A session still running reads running throughout, even when it has
+    // saved its end (runScenario does that before runPlatform clears phase):
+    // the table says running, so the details give no state or summary yet.
+    scenario: scenarioRunning
+      ? { raw: "running", state: DEVICE_SCENARIO_STATES.running, summary: null }
+      : cutOff
         ? {
-            raw: v.scenarioState,
-            state: own(DEVICE_SCENARIO_STATES, v.scenarioState) ?? "in an unrecognised state",
+            raw: "cut-off",
+            state: DEVICE_SCENARIO_CUT_OFF,
             summary: scenarioSummaryText(v),
           }
-        : scenarioRunning
-          ? { raw: "running", state: DEVICE_SCENARIO_STATES.running, summary: null }
+        : typeof v.scenarioState === "string"
+          ? {
+              raw: v.scenarioState,
+              state: own(DEVICE_SCENARIO_STATES, v.scenarioState) ?? "in an unrecognised state",
+              summary: scenarioSummaryText(v),
+            }
           : null,
   };
 }

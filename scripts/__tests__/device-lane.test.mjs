@@ -3093,6 +3093,10 @@ describe("scenario sessions", () => {
     const rows = output.platforms.ios.flows;
     assert.equal(rows.find((f) => f.name === "scenario: 01-nb.yaml").dispatched, true);
     assert.equal(rows.find((f) => f.name === "scenario: 02-bad.yaml").dispatched, undefined);
+    // Every final-pass row, run or rejected, says it is one; a repo flow's doesn't.
+    assert.equal(rows.find((f) => f.name === "scenario: 01-nb.yaml").scenario, true);
+    assert.equal(rows.find((f) => f.name === "scenario: 02-bad.yaml").scenario, true);
+    assert.ok(rows.filter((f) => !f.name.startsWith("scenario: ")).every((f) => !f.scenario));
   });
 
   it("the last allowed run starts the grace, even with no further request", async () => {
