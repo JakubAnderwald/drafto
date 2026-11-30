@@ -410,8 +410,9 @@ module PlayRelease
         # Play takes country targeting on inProgress production releases only,
         # so a halt that sent it back would be refused.
         drop_country_targeting(release, log, "Play takes country targeting on inProgress releases only, so the " \
-                                             "halt drops it. A set_rollout resume cannot restore it: re-target " \
-                                             "those countries in the Play Console when resuming")
+                                             "halt drops it. A set_rollout resume cannot restore it and would serve " \
+                                             "every country: resume it from the Play Console with these countries, " \
+                                             "or leave it halted if they cannot be confirmed")
       else
         raise Refused, "Version code #{code} has an unknown production status #{release.status.inspect}"
       end

@@ -1247,6 +1247,14 @@ describe("PlayRelease.halt and production_status", { skip: !HAS_RUBY && "no ruby
       ),
       logs(out.calls).join("\n"),
     );
+    assert.ok(
+      logs(out.calls).some((m) =>
+        /would serve every country: resume it from the Play Console with these countries, or leave it halted if they cannot be confirmed$/.test(
+          m,
+        ),
+      ),
+      logs(out.calls).join("\n"),
+    );
   });
 
   it("halts a release that also holds other codes: stopping a rollout gives nobody a build", () => {

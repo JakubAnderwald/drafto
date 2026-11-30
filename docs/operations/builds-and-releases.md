@@ -420,7 +420,11 @@ rollout is raised, so a raise never adds countries. When the release is complete
 (`rollout:1`, from `promote` or `set_rollout`) or halted, the lane drops the
 targeting, since Play would refuse the release otherwise, and logs the countries it
 held. A halted release resumed with `set_rollout resume:true` does not get them
-back: re-target those countries in the Play Console when resuming.
+back: it resumes in every production country at the fraction you pass. Before you
+resume a release that was staged in some countries, confirm which countries it
+should reach (the halt run logged the ones it dropped: "Version code N was staged
+in … only"). Then resume it in the Play Console, setting those countries there, not
+with the lane. If you cannot confirm the intended countries, leave it halted.
 
 > **Why the lane drives the Play edit itself.** In fastlane 2.242.0 neither
 > `upload_to_play_store` path can promote an older internal-track build. With
@@ -455,7 +459,8 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
     instead);
   - a code that is not on production, or is only a draft there (promote it first);
   - a **halted** release, unless you pass `resume:true`. Someone halted it on purpose,
-    so resuming it has to be a deliberate step;
+    so resuming it has to be a deliberate step. A resumed release goes to every
+    production country (see [Country targeting](#country-targeting));
   - a release that also holds other version codes. Raising or resuming it would give
     those unchecked codes to more users too.
 - **`release:halt:android`** (`fastlane android halt`) halts the production release
