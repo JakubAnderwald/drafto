@@ -960,13 +960,14 @@ def app_store_release_status(asc_platform:, app_identifier:, app_version:, platf
 end
 
 PHASED_RELEASE_ACTIONS = %w[pause resume complete].freeze
+PHASED_RELEASE_TARGETS = { "pause" => "PAUSED", "resume" => "ACTIVE", "complete" => "COMPLETE" }.freeze
 
 # What `action` does to a phased release in `state`: :change (call it), :noop
 # (already there), or a hard stop. An INACTIVE phased release has not started
 # (it starts when the version is released), and a COMPLETE one has reached
 # everyone, so neither can be paused or resumed.
 def phased_release_step(action, state)
-  target = { "pause" => "PAUSED", "resume" => "ACTIVE", "complete" => "COMPLETE" }.fetch(action) do
+  target = PHASED_RELEASE_TARGETS.fetch(action) do
     UI.user_error!("action: expected one of #{PHASED_RELEASE_ACTIONS.join(', ')}, got #{action.inspect}")
   end
   return :noop if state.to_s == target
@@ -983,7 +984,8 @@ end
 # Pauses, resumes or completes the phased release of App Store version
 # `app_version` through App Store Connect's appStoreVersionPhasedReleases PATCH
 # (AppStoreVersionPhasedRelease#pause / #resume / #complete). Returns the
-# DRAFTO_RESULT payload.
+# DRAFTO_RESULT payload, and fails unless App Store Connect then reads the
+# target state.
 def change_phased_release!(asc_platform:, app_identifier:, app_version:, action:, platform_label:)
   lookup = -> { find_app_store_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version) }
   version = lookup.call
@@ -1001,6 +1003,14 @@ def change_phased_release!(asc_platform:, app_identifier:, app_version:, action:
   if changed
     phased = phased.public_send(action) || lookup.call&.app_store_version_phased_release
     UI.user_error!("App Store Connect accepted the #{action} but the phased release could not be re-read") if phased.nil?
+    target = PHASED_RELEASE_TARGETS.fetch(action)
+    unless phased.phased_release_state.to_s == target
+      UI.user_error!(
+        "App Store Connect accepted the #{action} of the #{asc_platform} #{app_version} phased release, but it now " \
+        "reads #{phased.phased_release_state.inspect}, not #{target}: the change is not confirmed (it may still take " \
+        "effect). Check release_status before trying again."
+      )
+    end
     UI.success("Phased release of #{asc_platform} #{app_version}: #{before} → #{phased.phased_release_state}")
   else
     UI.message("Phased release of #{asc_platform} #{app_version} is already #{before} — nothing to change")
@@ -1050,6 +1060,8 @@ def play_production(action, **args)
     { package_name: PACKAGE_NAME, track: PlayRelease::PRODUCTION_TRACK, json_key: json_key_path, **PLAY_COMMIT_POLICY }
   )
   client = Supply::Client.make_from_config(params: Supply.config)
+  # Commits send changesInReviewBehavior; see "Changes already in review" in play_release.rb.
+  client.extend(PlayRelease::CommitInReview)
   PlayRelease.public_send(
     action,
     client: client, package_name: PACKAGE_NAME, log: ->(message) { UI.message(message) }, **args
@@ -1094,7 +1106,7 @@ platform :android do
   # promote tests in scripts/__tests__/post-release-notes-select.test.mjs find
   # that lane's body by searching for its declaration text. fastlane treats both
   # forms the same.
-  desc "Put an ALREADY-UPLOADED bundle on the Google Play production track as a staged rollout. Never builds or uploads. Options: version_code: (required), rollout: (0.2; 1 = everyone at once), require_tag: (true: refuse a version code without a mobile@<version>+android.<code> tag, i.e. a pre-merge build), dry_run: (false; true has Play validate the change without committing it). Prints a DRAFTO_RESULT line."
+  desc "Put an ALREADY-UPLOADED bundle on the Google Play production track as a staged rollout. Never builds or uploads. Options: version_code: (required), rollout: (0.2; 1 = everyone at once), require_tag: (true: refuse a version code without a mobile@<version>+android.<code> tag, i.e. a pre-merge build), dry_run: (false; true has Play validate the change without committing it), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
   lane(:promote) do |options|
     code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
     raw_rollout = options[:rollout].to_s.strip
@@ -1119,13 +1131,14 @@ platform :android do
       version_code: code,
       rollout: rollout,
       dry_run: dry_run,
+      cancel_review: option_bool(options, :cancel_review, false),
       build_release: ->(**attrs) { AndroidPublisher::TrackRelease.new(**attrs) },
       build_track: ->(**attrs) { AndroidPublisher::Track.new(**attrs) }
     )
     emit_drafto_result(result)
   end
 
-  desc "Raise (or, at rollout:1, complete) the Google Play production staged rollout of a version code. Options: version_code: (required), rollout: (required, a fraction in (0, 1]), resume: (false; true resumes a halted release), dry_run: (false). Prints a DRAFTO_RESULT line."
+  desc "Raise (or, at rollout:1, complete) the Google Play production staged rollout of a version code. Options: version_code: (required), rollout: (required, a fraction in (0, 1]), resume: (false; true resumes a halted release), dry_run: (false), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
   lane :set_rollout do |options|
     code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
     rollout = play_option { PlayRelease.parse_rollout(options[:rollout]) }
@@ -1134,6 +1147,7 @@ platform :android do
       version_code: code,
       rollout: rollout,
       resume: option_bool(options, :resume, false),
+      cancel_review: option_bool(options, :cancel_review, false),
       dry_run: option_bool(options, :dry_run, false)
     )
     emit_drafto_result(result)

@@ -40,7 +40,8 @@ anything:
 | **macOS**   | `cd apps/desktop && pnpm release:status version:<x.y.z>`    | `pnpm release:phased action:<pause\|resume\|complete> version:<x.y.z>` ([phased release](#mac-app-store-status-and-phased-release))                                                                       |
 
 The status lanes only read the store, so they are safe to run any time. The
-rollout-control lanes change what public-store users get, so they need the same
+rollout-control lanes change what public-store users get (on iOS and macOS, only
+through automatic updates), so they need the same
 explicit approval as `promote`. The factory's beta dispatch never runs them: it only
 builds `release:beta:all` and `release:beta`.
 
@@ -71,7 +72,10 @@ nothing.
 Where the lanes look for the tag:
 
 - **Mobile (Android and iOS):** `git fetch --tags origin` first, then the local tags,
-  then `git ls-remote --tags origin`. A git command that fails counts as "no tag".
+  then `git ls-remote --tags origin` if no local tag matches. A failed fetch only logs
+  a warning. The lane still checks the local tags, so an exact tag already present
+  locally is accepted. If listing the local tags fails, the lane goes on to query
+  origin. The lane refuses if `ls-remote` fails and no local tag matched.
 - **macOS:** the local tags, then `git ls-remote --tags origin`. It does not fetch. If
   `ls-remote` fails, the lane refuses, because it cannot verify the tag.
 
@@ -89,7 +93,14 @@ JSON object on the same line. A script that runs a lane reads the **last** stdou
 line starting with `DRAFTO_RESULT `. fastlane's summary table still prints after it.
 The lanes write the line straight to stdout, so it carries no fastlane timestamp. A
 lane that fails or refuses prints no such line, so a missing line means the lane did
-not do what it was asked.
+not confirm success. It does not prove the store is unchanged. A refusal (the tag
+guard, or a Play refusal inside its edit) writes nothing, but a lane can fail after a
+write went through. The Apple `promote` lanes set the phased-release and
+automatic-release settings before `deliver` submits, and a Play commit can land even
+when its response is lost. Before you run a lane that changes the store again, read
+the store's state with the status lane (`release:status:android`,
+`release:status:ios`, `release:status`). The release train does this: when a
+promote prints no result, its next step is a status read, not a second promote.
 
 | Lane                          | Keys                                                                                                                                                                                                                                                                                               |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -401,6 +412,14 @@ nothing else is ready to send in the Play Console. Before every real commit (nev
 on a dry run) the lane logs "Committing the edit: Play also sends for review any Play
 Console changes already ready to send".
 
+A commit also decides what happens to changes Google is still reviewing. `promote`
+and `set_rollout` fail when Play has changes in review, including the train's own
+previous promote if Google hasn't approved it yet. Wait for the review, or rerun with
+`cancel_review:true` to cancel it on purpose and resubmit everything. `halt` always
+cancels a review in progress, since stopping a rollout must not wait for one. Without
+this, every commit would cancel and restart the review, and a rollout step due during
+a slow review would skip the stage before it.
+
 The Play production lanes also never let a commit sit unsent in the Console. After a
 rejected update, Play can refuse to send changes for review automatically and asks
 for `changesNotSentForReview=true`. supply's default would then retry the commit that
@@ -423,8 +442,11 @@ held. A halted release resumed with `set_rollout resume:true` does not get them
 back: it resumes in every production country at the fraction you pass. Before you
 resume a release that was staged in some countries, confirm which countries it
 should reach (the halt run logged the ones it dropped: "Version code N was staged
-in … only"). Then resume it in the Play Console, setting those countries there, not
-with the lane. If you cannot confirm the intended countries, leave it halted.
+in … only", or "Version code N was staged in … plus the rest of the world
+(includeRestOfWorld: true)"). Then resume it in the Play Console, setting those
+countries there, not with the lane. When the line names the rest of the world, turn
+rest-of-world back on there too. If you cannot confirm the intended countries, leave
+it halted.
 
 > **Why the lane drives the Play edit itself.** In fastlane 2.242.0 neither
 > `upload_to_play_store` path can promote an older internal-track build. With
@@ -461,6 +483,10 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
   - a **halted** release, unless you pass `resume:true`. Someone halted it on purpose,
     so resuming it has to be a deliberate step. A resumed release goes to every
     production country (see [Country targeting](#country-targeting));
+  - a staged resume of a halted release while a newer non-draft release is on
+    production. Play then allows only a resume to everyone, which this lane cannot
+    write without dropping the newer release. Halt or raise the newer release instead,
+    or resume the halted one from the Play Console;
   - a release that also holds other version codes. Raising or resuming it would give
     those unchecked codes to more users too.
 - **`release:halt:android`** (`fastlane android halt`) halts the production release
@@ -480,7 +506,8 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
   not show that case, so it fails with Play's own error.
 
 `set_rollout` and `halt` also take `dry_run:true`, which validates without
-committing. All four lanes need the Play service account key
+committing. `promote` and `set_rollout` take `cancel_review:true` (see
+[Play commits the whole app](#play-commits-the-whole-app-not-one-edit)). All four lanes need the Play service account key
 (`apps/mobile/google-play-service-account.json`, or
 `GOOGLE_PLAY_SERVICE_ACCOUNT_KEY_PATH`) and print a
 [`DRAFTO_RESULT`](#lane-results-for-scripts-drafto_result) line.
@@ -799,9 +826,9 @@ on the version page is whatever you entered in App Store Connect.
 ```bash
 cd apps/mobile && pnpm release:status:ios                                 # the package.json version
 cd apps/mobile && pnpm release:status:ios version:1.8.0                   # read-only
-cd apps/mobile && pnpm release:phased:ios action:pause version:1.8.0      # stop the 7-day phased release
+cd apps/mobile && pnpm release:phased:ios action:pause version:1.8.0      # pause automatic updates; manual App Store downloads continue
 cd apps/mobile && pnpm release:phased:ios action:resume version:1.8.0
-cd apps/mobile && pnpm release:phased:ios action:complete version:1.8.0   # release to everyone now
+cd apps/mobile && pnpm release:phased:ios action:complete version:1.8.0   # end phasing: all automatic updates get it now
 ```
 
 Neither lane builds or submits anything. Both need the App Store Connect API key
@@ -834,7 +861,17 @@ Neither lane builds or submits anything. Both need the App Store Connect API key
 `INACTIVE` means the version is not released yet, and its phased release starts
 when it is. A request for the state the release is already in succeeds with
 `changed: false`, so retrying it is harmless. A version with no phased release (every
-user gets it at once), or no such version, is refused.
+user gets it at once), or no such version, is refused. After a change, the lane fails
+unless App Store Connect then reads the target state. The change may still take
+effect, so check `release:status:ios` before you run it again.
+
+> **Phasing limits automatic updates only.** Once a version is released, anyone can
+> update to it by hand from the App Store, during a phased release and while it is
+> paused, and new installs get it too. `pause` stops the version going out through
+> automatic updates. It does not withdraw the build, and the App Store cannot serve an
+> older version. To contain a bad version, ship a fixed build (request expedited review
+> if needed). `complete` ends the phasing, so every automatic update gets the version.
+> It was already available to anyone who updates by hand.
 
 ### Release to App Store (rebuild — hotfix path)
 
@@ -936,14 +973,17 @@ applies.
 
 ```bash
 cd apps/desktop && pnpm release:status version:0.6.0                    # read-only
-cd apps/desktop && pnpm release:phased action:pause version:0.6.0
+cd apps/desktop && pnpm release:phased action:pause version:0.6.0       # pause automatic updates; manual App Store downloads continue
 cd apps/desktop && pnpm release:phased action:resume version:0.6.0
-cd apps/desktop && pnpm release:phased action:complete version:0.6.0
+cd apps/desktop && pnpm release:phased action:complete version:0.6.0    # end phasing: all automatic updates get it now
 ```
 
 `fastlane mac release_status` and `fastlane mac phased_release` match the
 [iOS lanes](#app-store-status-and-phased-release-ios): the same options, the same
-state mapping and the same phased-release transitions. The differences:
+state mapping and the same phased-release transitions. The same limit applies:
+phasing only governs automatic updates, so a paused version can still be downloaded
+by hand from the Mac App Store ([details](#app-store-status-and-phased-release-ios)).
+The differences:
 
 - They read the macOS App Store version. `version:` defaults to
   `apps/desktop/package.json`'s version. If several macOS versions match, the

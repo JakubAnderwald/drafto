@@ -148,12 +148,27 @@ module PlayRelease
   # with changesNotSentForReview=true, which leaves the rollout parked in the
   # Console while the lane reports it committed. The lane fails instead.
   #
+  # Changes already in review. A commit with no changesInReviewBehavior cancels
+  # any review in progress and resubmits everything. That includes the train's
+  # own last promote: if Google is still reviewing a 20% rollout when the next
+  # step comes due, the 50% commit would restart the review and skip the 20%
+  # stage. So promote and set_rollout commit with ERROR_IF_IN_REVIEW and fail
+  # instead; `cancel_review: true` is the operator's explicit override. halt
+  # always cancels the review: an emergency stop must win over a pending one.
+  # Supply's own commit cannot send the parameter, so play_production in
+  # ./Fastfile extends the client with CommitInReview.
+  #
   # Every driver takes the client duck-typed (the Supply::Client methods above),
   # plus builders for the android-publisher TrackRelease / Track objects, so
   # scripts/__tests__/play-release.test.mjs runs them against a fake client with
   # plain `ruby`.
 
   PRODUCTION_TRACK = "production"
+
+  # edits.commit changesInReviewBehavior: what a commit does when Play already
+  # has changes in review. See "Changes already in review" above.
+  ERROR_IF_IN_REVIEW = "ERROR_IF_IN_REVIEW"
+  CANCEL_IN_REVIEW_AND_SUBMIT = "CANCEL_IN_REVIEW_AND_SUBMIT"
 
   # TrackRelease.status values (Supply::ReleaseStatus).
   COMPLETED = "completed"
@@ -283,7 +298,8 @@ module PlayRelease
   # and reports its current state, so a retried promote is safe. A draft of the
   # code is reused (keeping its name and notes) only when it holds that code
   # alone; see refuse_other_codes!.
-  def self.promote(client:, package_name:, version_code:, rollout:, build_release:, build_track:, dry_run: false, log: nil)
+  def self.promote(client:, package_name:, version_code:, rollout:, build_release:, build_track:, cancel_review: false,
+                   dry_run: false, log: nil)
     code = parse_version_code(version_code)
     fraction = parse_rollout(rollout)
     status = release_status_for(fraction)
@@ -318,7 +334,7 @@ module PlayRelease
       release = existing || build_release.call(version_codes: [code.to_s])
       apply_status(release, status, fraction, log)
       write_track(client, track, release, build_track)
-      finish_edit(client, edit, dry_run, log)
+      finish_edit(client, edit, dry_run, log, in_review: in_review_behavior(cancel_review))
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → production, " \
                "#{status}#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
       {
@@ -333,14 +349,18 @@ module PlayRelease
   # both are refused; the same fraction again changes nothing. A HALTED release
   # is resumed only with `resume: true`: someone stopped it on purpose (the
   # `halt` lane or the Play Console), and the train's timer must never undo that.
-  def self.set_rollout(client:, package_name:, version_code:, rollout:, resume: false, dry_run: false, log: nil)
+  # A staged resume under a newer production release is refused: Play resumes
+  # it then only to everyone, and write_track would drop the newer release.
+  def self.set_rollout(client:, package_name:, version_code:, rollout:, resume: false, cancel_review: false,
+                       dry_run: false, log: nil)
     code = parse_version_code(version_code)
     fraction = parse_rollout(rollout)
     status = release_status_for(fraction)
 
     in_edit(client, package_name) do |edit|
       track = client.tracks(PRODUCTION_TRACK).first
-      release = find_release(Array(track&.releases), code)
+      releases = Array(track&.releases)
+      release = find_release(releases, code)
       raise Refused, "Version code #{code} is not on the production track — promote it first" if release.nil?
 
       current = release.user_fraction&.to_f
@@ -356,6 +376,14 @@ module PlayRelease
         unless resume
           raise Refused, "Version code #{code} is halted on production. Resuming it is a deliberate step: re-run " \
                          "with resume:true"
+        end
+        newer = newer_live_releases(releases, release, code)
+        if status == IN_PROGRESS && !newer.empty?
+          named = newer.map { |other| "#{Array(other.version_codes).map(&:to_i).max} (#{other.status})" }.join(", ")
+          raise Refused, "Version code #{code} is halted under a newer production release, #{named}. Play resumes a " \
+                         "halted release under a newer one only to everyone, never to a staged fraction, and this " \
+                         "lane writes only #{code} to the track, so it would also drop #{named}. Halt or raise the " \
+                         "newer release instead, or resume #{code} to everyone from the Play Console"
         end
       when IN_PROGRESS
         # Only a repeat of the same staged fraction is a no-op. rollout:1 asks
@@ -376,7 +404,7 @@ module PlayRelease
 
       apply_status(release, status, fraction, log)
       write_track(client, track, release, nil)
-      finish_edit(client, edit, dry_run, log)
+      finish_edit(client, edit, dry_run, log, in_review: in_review_behavior(cancel_review))
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → #{status}" \
                "#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
       { "platform" => "android", "versionCode" => code, "rollout" => fraction, "status" => status, "dryRun" => dry_run,
@@ -418,7 +446,7 @@ module PlayRelease
       end
 
       write_track(client, track, release, nil)
-      finish_edit(client, edit, dry_run, log)
+      finish_edit(client, edit, dry_run, log, in_review: CANCEL_IN_REVIEW_AND_SUBMIT)
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} halted")
       result_for(code, release, dry_run).merge("changed" => true)
     end
@@ -464,8 +492,7 @@ module PlayRelease
   # serving everyone outside it. Either way the release to stop is the newer
   # one, so the lane changes nothing and names it.
   def self.refuse_serving_fallback!(releases, release, code)
-    newer = releases.reject { |other| other.equal?(release) || other.status == DRAFT }
-                    .select { |other| Array(other.version_codes).any? { |other_code| other_code.to_i > code } }
+    newer = newer_live_releases(releases, release, code)
     return if newer.empty?
 
     named = newer.map { |other| "#{Array(other.version_codes).map(&:to_i).max} (#{other.status})" }.join(", ")
@@ -475,28 +502,52 @@ module PlayRelease
                    "the newer release instead, or ship a fixed, higher version code"
   end
 
-  # Clears the release's country targeting, logging the countries it held.
-  # Play allows it on inProgress production releases only.
+  # Non-draft production releases, other than `release`, holding a version
+  # code above `code`.
+  def self.newer_live_releases(releases, release, code)
+    Array(releases).reject { |other| other.equal?(release) || other.status == DRAFT }
+                   .select { |other| Array(other.version_codes).any? { |other_code| other_code.to_i > code } }
+  end
+
+  # Clears the release's country targeting, logging the countries and the
+  # rest-of-world flag it held. Play allows it on inProgress production
+  # releases only.
   def self.drop_country_targeting(release, log, why)
     targeting = release.country_targeting
     return if targeting.nil?
 
     codes = Array(release.version_codes).map(&:to_i).join(", ")
     countries = Array(targeting.countries).join(", ")
-    say(log, "Version code #{codes} was staged in #{countries.empty? ? 'a country-targeted rollout' : countries} only. #{why}")
+    held = countries.empty? ? "a country-targeted rollout" : countries
+    held = if targeting.include_rest_of_world
+             "#{held} plus the rest of the world (includeRestOfWorld: true)"
+           else
+             "#{held} only"
+           end
+    say(log, "Version code #{codes} was staged in #{held}. #{why}")
     release.country_targeting = nil
   end
 
   # Commits the edit, or on a dry run only asks Play to validate it (in_edit
-  # then deletes it). See "Commit policy" above for why the log line.
-  def self.finish_edit(client, edit, dry_run, log)
+  # then deletes it). `in_review` is the changesInReviewBehavior. See "Commit
+  # policy" and "Changes already in review" above for the log line.
+  def self.finish_edit(client, edit, dry_run, log, in_review:)
     if dry_run
       client.validate_current_edit!
     else
-      say(log, "Committing the edit: Play also sends for review any Play Console changes already ready to send")
-      client.commit_current_edit!
+      review = if in_review == CANCEL_IN_REVIEW_AND_SUBMIT
+                 ", and cancels and resubmits any review in progress"
+               else
+                 "; it fails if Play has changes in review"
+               end
+      say(log, "Committing the edit: Play also sends for review any Play Console changes already ready to send#{review}")
+      client.commit_current_edit!(changes_in_review_behavior: in_review)
       edit[:open] = false
     end
+  end
+
+  def self.in_review_behavior(cancel_review)
+    cancel_review ? CANCEL_IN_REVIEW_AND_SUBMIT : ERROR_IF_IN_REVIEW
   end
 
   # Sets the status and fraction. A release leaving inProgress (completed) also
@@ -530,6 +581,29 @@ module PlayRelease
     log&.call(message)
   end
 
-  private_class_method :refuse_other_codes!, :refuse_serving_fallback!, :drop_country_targeting, :in_edit,
-                       :finish_edit, :apply_status, :write_track, :result_for, :say
+  private_class_method :refuse_other_codes!, :refuse_serving_fallback!, :newer_live_releases, :drop_country_targeting,
+                       :in_edit, :finish_edit, :in_review_behavior, :apply_status, :write_track, :result_for, :say
+
+  # Extends a Supply::Client (play_production in ./Fastfile) so its
+  # commit_current_edit! sends changesInReviewBehavior, which supply's own
+  # commit (fastlane 2.242.0, supply/client.rb) cannot. It is supply's commit
+  # without the rescue_changes_not_sent_for_review retry, which
+  # PLAY_COMMIT_POLICY in ./Fastfile pins off: if that policy ever changes,
+  # this module must change with it. ensure_active_edit! and call_google_api
+  # are the client's own private methods.
+  module CommitInReview
+    def commit_current_edit!(changes_in_review_behavior:)
+      ensure_active_edit!
+      call_google_api do
+        client.commit_edit(
+          current_package_name,
+          current_edit.id,
+          changes_in_review_behavior: changes_in_review_behavior,
+          changes_not_sent_for_review: Supply.config[:changes_not_sent_for_review]
+        )
+      end
+      self.current_edit = nil
+      self.current_package_name = nil
+    end
+  end
 end

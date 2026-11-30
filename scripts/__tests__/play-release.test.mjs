@@ -253,6 +253,28 @@ describe("mobile Fastfile alpha lane", () => {
     );
   });
 
+  it("the Play production lanes commit with changesInReviewBehavior", () => {
+    // Review finding: supply's own commit sends no changesInReviewBehavior, so
+    // Play cancels any review in progress and resubmits. play_production extends
+    // the client with PlayRelease::CommitInReview, and only an explicit
+    // cancel_review: lets promote or set_rollout cancel a review.
+    const fn = src.slice(
+      src.indexOf("def play_production("),
+      src.indexOf("# ---------- Android ----------"),
+    );
+    assert.match(
+      fn,
+      /client = Supply::Client\.make_from_config\(params: Supply\.config\)\r?\n(?:\s*#.*\r?\n)*\s*client\.extend\(PlayRelease::CommitInReview\)/,
+    );
+    const lanes = android.slice(android.indexOf("lane(:promote)"), android.indexOf("lane :halt"));
+    assert.equal(
+      lanes.match(/cancel_review: option_bool\(options, :cancel_review, false\)/g).length,
+      2,
+    );
+    const rb = read("apps/mobile/fastlane/play_release.rb");
+    assert.match(rb, /changes_in_review_behavior: changes_in_review_behavior,/);
+  });
+
   it("PrimeTestLab 11035 release: exposes the lane as pnpm release:alpha:android", () => {
     const pkg = JSON.parse(read("apps/mobile/package.json"));
     assert.equal(pkg.scripts["release:alpha:android"], "bundle exec fastlane android alpha");
@@ -482,8 +504,8 @@ class FakePlay
     hit("validate")
   end
 
-  def commit_current_edit!
-    hit("commit")
+  def commit_current_edit!(changes_in_review_behavior:)
+    hit("commit", changes_in_review_behavior)
   end
 
   def abort_current_edit
@@ -493,8 +515,8 @@ end
 def prod(*releases)
   Trk.new(track: "production", releases: releases)
 end
-def rel(codes, status, fraction = nil, name = nil, countries: nil)
-  targeting = countries && CountryTargeting.new(countries: countries, include_rest_of_world: false)
+def rel(codes, status, fraction = nil, name = nil, countries: nil, rest_of_world: false)
+  targeting = countries && CountryTargeting.new(countries: countries, include_rest_of_world: rest_of_world)
   Rel.new(version_codes: Array(codes).map(&:to_s), status: status, user_fraction: fraction, name: name,
           country_targeting: targeting)
 end
@@ -749,36 +771,131 @@ describe("PlayRelease.promote", { skip: !HAS_RUBY && "no ruby" }, () => {
   it("says, right before every commit, that Play also sends pending Play Console changes", () => {
     // Review finding: committing an edit sends every Console change that is
     // ready to send for review, and Play has no way to commit this edit alone.
-    for (const [driver, call] of [
+    const sends =
+      "Committing the edit: Play also sends for review any Play Console changes already ready to send";
+    for (const [driver, call, review] of [
       [
         "promote",
         `PlayRelease.promote(client: FakePlay.new(bundles: [95], production: prod(rel(94, "completed"))),
            package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.2, build_release: BUILD_RELEASE,
            build_track: BUILD_TRACK, log: LOG)`,
+        "; it fails if Play has changes in review",
       ],
       [
         "set_rollout",
         `PlayRelease.set_rollout(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
            package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.5, log: LOG)`,
+        "; it fails if Play has changes in review",
       ],
       [
         "halt",
         `PlayRelease.halt(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
            package_name: "eu.drafto.mobile", version_code: 95, log: LOG)`,
+        ", and cancels and resubmits any review in progress",
       ],
     ]) {
       const out = play(call);
       assert.equal(out.error, null, driver);
       const commit = out.calls.findIndex(([name]) => name === "commit");
-      assert.deepEqual(
-        out.calls[commit - 1],
-        [
-          "log",
-          "Committing the edit: Play also sends for review any Play Console changes already ready to send",
-        ],
-        driver,
-      );
+      assert.deepEqual(out.calls[commit - 1], ["log", sends + review], driver);
     }
+  });
+
+  it("commits with ERROR_IF_IN_REVIEW unless cancel_review: true; halt always cancels the review", () => {
+    // Review finding: a commit with no changesInReviewBehavior cancels a review
+    // in progress and resubmits, so a rollout step due while Google still
+    // reviews the last one would restart the review and skip that stage.
+    const commitBehaviour = (call) => {
+      const out = play(call);
+      assert.equal(out.error, null, call);
+      return out.calls.find(([name]) => name === "commit")[1];
+    };
+    const promoteCall = (args) =>
+      `PlayRelease.promote(client: FakePlay.new(bundles: [95], production: prod(rel(94, "completed"))),
+         package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.2, build_release: BUILD_RELEASE,
+         build_track: BUILD_TRACK, log: LOG${args})`;
+    const rolloutCall = (args) =>
+      `PlayRelease.set_rollout(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
+         package_name: "eu.drafto.mobile", version_code: 95, rollout: 0.5, log: LOG${args})`;
+    assert.equal(commitBehaviour(promoteCall("")), "ERROR_IF_IN_REVIEW");
+    assert.equal(
+      commitBehaviour(promoteCall(", cancel_review: true")),
+      "CANCEL_IN_REVIEW_AND_SUBMIT",
+    );
+    assert.equal(commitBehaviour(rolloutCall("")), "ERROR_IF_IN_REVIEW");
+    assert.equal(
+      commitBehaviour(rolloutCall(", cancel_review: true")),
+      "CANCEL_IN_REVIEW_AND_SUBMIT",
+    );
+    assert.equal(
+      commitBehaviour(
+        `PlayRelease.halt(client: FakePlay.new(production: prod(rel(95, "inProgress", 0.2))),
+           package_name: "eu.drafto.mobile", version_code: 95, log: LOG)`,
+      ),
+      "CANCEL_IN_REVIEW_AND_SUBMIT",
+    );
+  });
+
+  it("a commit Play refuses because changes are in review propagates, and the edit is deleted", () => {
+    const out = promote(
+      `FakePlay.new(bundles: [95], production: prod(rel(94, "completed")), fail: { "commit" => "Changes are currently in review" })`,
+      `, version_code: 95, rollout: 0.2`,
+    );
+    assert.equal(out.result, null);
+    assert.match(out.error, /Changes are currently in review/);
+    assert.deepEqual(names(out.calls).slice(-2), ["commit", "abort"]);
+    assert.ok(!logs(out.calls).some((m) => /^Committed/.test(m)));
+  });
+
+  it("CommitInReview sends changesInReviewBehavior with supply's own commit parameters", () => {
+    // The module extends a real Supply::Client in play_production; here a fake
+    // with the same private helpers stands in for it.
+    const out = ruby(`
+      module Supply
+        def self.config
+          { changes_not_sent_for_review: false }
+        end
+      end
+      Edit = Struct.new(:id)
+      class FakeService
+        def commit_edit(*args, **kwargs)
+          $commits << [args, kwargs]
+        end
+      end
+      class FakeSupplyClient
+        attr_accessor :client, :current_edit, :current_package_name
+
+        private
+
+        def ensure_active_edit!
+          raise "no active edit" unless current_edit
+        end
+
+        def call_google_api
+          $wrapped = true
+          yield
+        end
+      end
+      $commits = []
+      c = FakeSupplyClient.new
+      c.client = FakeService.new
+      c.current_edit = Edit.new("e1")
+      c.current_package_name = "eu.drafto.mobile"
+      c.extend(PlayRelease::CommitInReview)
+      c.commit_current_edit!(changes_in_review_behavior: PlayRelease::ERROR_IF_IN_REVIEW)
+      puts JSON.generate(commits: $commits, wrapped: $wrapped, edit: c.current_edit, package: c.current_package_name)
+    `);
+    assert.deepEqual(out, {
+      commits: [
+        [
+          ["eu.drafto.mobile", "e1"],
+          { changes_in_review_behavior: "ERROR_IF_IN_REVIEW", changes_not_sent_for_review: false },
+        ],
+      ],
+      wrapped: true,
+      edit: null,
+      package: null,
+    });
   });
 
   it("a draft with country targeting keeps it when staged and drops it when completed", () => {
@@ -1113,6 +1230,31 @@ describe("PlayRelease.set_rollout", { skip: !HAS_RUBY && "no ruby" }, () => {
     assert.match(lower.error, /does not lower/);
   });
 
+  it("refuses a staged resume of a halted release under a newer one", () => {
+    // Review finding: Play resumes a halted release under a newer one only to
+    // everyone, and the lane writes only the halted release, which would drop
+    // the newer one from the track.
+    const staged = setRollout(
+      `prod(rel(95, "halted"), rel(96, "inProgress", 0.1))`,
+      `, version_code: 95, rollout: 0.5, resume: true`,
+    );
+    assert.match(
+      staged.error,
+      /Version code 95 is halted under a newer production release, 96 \(inProgress\)\. Play resumes a halted release under a newer one only to everyone/,
+    );
+    assert.match(staged.error, /resume 95 to everyone from the Play Console$/);
+    assert.equal(writes(staged.calls).length, 0);
+    assert.equal(names(staged.calls).at(-1), "abort");
+
+    // A newer draft serves nobody, so a staged resume is not refused.
+    const draftAbove = setRollout(
+      `prod(rel(95, "halted", 0.2), rel(96, "draft"))`,
+      `, version_code: 95, rollout: 0.5, resume: true`,
+    );
+    assert.equal(draftAbove.error, null);
+    assert.equal(draftAbove.result.status, "inProgress");
+  });
+
   it("refuses a code that is not on production, or only a draft there", () => {
     assert.match(
       setRollout(STAGED, `, version_code: 96, rollout: 0.5`).error,
@@ -1255,6 +1397,25 @@ describe("PlayRelease.halt and production_status", { skip: !HAS_RUBY && "no ruby
       ),
       logs(out.calls).join("\n"),
     );
+  });
+
+  it("halting a rollout targeted at countries plus the rest of the world logs both", () => {
+    const out = halt(
+      `prod(rel(94, "completed"), rel(95, "inProgress", 0.2, nil, countries: ["CA"], rest_of_world: true))`,
+    );
+    assert.equal(out.error, null);
+    assert.deepEqual(writes(out.calls)[0][3], [
+      { version_codes: ["95"], status: "halted", user_fraction: 0.2, name: null },
+    ]);
+    assert.ok(
+      logs(out.calls).some((m) =>
+        /^Version code 95 was staged in CA plus the rest of the world \(includeRestOfWorld: true\)\. Play takes country targeting/.test(
+          m,
+        ),
+      ),
+      logs(out.calls).join("\n"),
+    );
+    assert.ok(!logs(out.calls).some((m) => /CA only/.test(m)));
   });
 
   it("halts a release that also holds other codes: stopping a rollout gives nobody a build", () => {

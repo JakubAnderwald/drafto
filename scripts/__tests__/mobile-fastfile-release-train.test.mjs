@@ -46,14 +46,15 @@ function extractDef(name) {
   return src.slice(start, start + endMatch.index + endMatch[0].length);
 }
 
-// A top-level constant: one line, or through its `}.freeze` line.
+// A top-level constant: one line, or through its `}.freeze` / `].freeze` line.
 function extractConst(name) {
   const m = new RegExp(`^${name} = .*$`, "m").exec(src);
   assert.ok(m, `${name} not found`);
-  if (!m[0].endsWith("{")) return m[0];
-  const end = src.indexOf("\n}.freeze", m.index);
-  assert.notEqual(end, -1, `${name} has no }.freeze`);
-  return src.slice(m.index, end + "\n}.freeze".length);
+  const close = m[0].endsWith("{") ? "\n}.freeze" : m[0].endsWith("[") ? "\n].freeze" : null;
+  if (!close) return m[0];
+  const end = src.indexOf(close, m.index);
+  assert.notEqual(end, -1, `${name} has no ${close.trim()}`);
+  return src.slice(m.index, end + close.length);
 }
 
 const UI_STUB = String.raw`
@@ -221,14 +222,23 @@ describe("mobile Fastfile Android production lanes (source)", () => {
     assert.match(fn, /Supply::Options\.available_options\.select/);
     assert.match(fn, /Supply::Client\.make_from_config\(params: Supply\.config\)/);
     assert.match(fn, /rescue PlayRelease::Refused, ArgumentError => e\r?\n\s*UI\.user_error!/);
+    const allowlist = /%i\[([\s\S]*?)\]\.freeze/
+      .exec(extractConst("PLAY_CLIENT_OPTIONS"))[1]
+      .trim()
+      .split(/\s+/);
     for (const key of [
       "changes_not_sent_for_review",
       "rescue_changes_not_sent_for_review",
       "json_key",
       "timeout",
     ]) {
-      assert.match(extractConst("PLAY_CLIENT_OPTIONS") + src, new RegExp(key), key);
+      assert.ok(allowlist.includes(key), `PLAY_CLIENT_OPTIONS lacks ${key}`);
     }
+    assert.match(
+      extractConst("PLAY_COMMIT_POLICY"),
+      /\{ changes_not_sent_for_review: false, rescue_changes_not_sent_for_review: false \}\.freeze/,
+    );
+    assert.match(fn, /\*\*PLAY_COMMIT_POLICY \}/);
   });
 });
 
@@ -372,6 +382,11 @@ describe("DRAFTO_RESULT line (behaviour)", { skip: !HAS_RUBY && "no ruby" }, () 
 // url rewrites), as in desktop-fastfile-release-train.test.mjs.
 const GIT_ENV = {
   ...process.env,
+  // A git hook (or a caller) can export these; inherited, they'd point the
+  // fixture's commit/tag/push at the real repository and its origin.
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_INDEX_FILE: undefined,
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
@@ -683,6 +698,8 @@ Build = Struct.new(:version)
 class Phased
   attr_reader :phased_release_state, :current_day_number
 
+  # answer: :self answers with the target state, nil with no model, :stale
+  # with the unchanged state.
   def initialize(state, day, answer: :self)
     @phased_release_state = state
     @current_day_number = day
@@ -693,6 +710,7 @@ class Phased
     define_method(action) do
       $log << ["phased", action]
       next nil if @answer.nil?
+      next Phased.new(@phased_release_state, @current_day_number) if @answer == :stale
 
       { "pause" => "PAUSED", "resume" => "ACTIVE", "complete" => "COMPLETE" }.then do |to|
         Phased.new(to.fetch(action), @current_day_number)
@@ -703,15 +721,19 @@ end
 Version = Struct.new(:version_string, :platform, :app_store_state, :app_version_state, :build,
                      :app_store_version_phased_release, :release_type, keyword_init: true)
 class FakeApp
-  def initialize(versions)
+  # reread: what App Store Connect answers on the second and later reads (default: the same as the first).
+  def initialize(versions, reread = nil)
     @versions = versions
+    @reread = reread
+    @reads = 0
   end
 
   def get_app_store_versions(filter:, includes:)
     $log << ["versions", filter, includes]
     raise @versions if @versions.is_a?(String)
 
-    @versions
+    @reads += 1
+    @reads > 1 && !@reread.nil? ? @reread : @versions
   end
 end
 def ver(state: "READY_FOR_SALE", vstate: "READY_FOR_DISTRIBUTION", version: "1.8.0", platform: "IOS", build: "92",
@@ -728,6 +750,7 @@ end
       extractConst("APP_STORE_STATUS_INCLUDES"),
       extractConst("APP_VERSION_STATE_AS_APP_STORE_STATE"),
       extractConst("PHASED_RELEASE_ACTIONS"),
+      extractConst("PHASED_RELEASE_TARGETS"),
       extractDef("release_version_option"),
       extractDef("find_app_store_version"),
       extractDef("app_store_state_of"),
@@ -743,9 +766,9 @@ end
         `app_store_release_status(asc_platform: "ios", app_identifier: "eu.drafto.mobile", app_version: "${version}",
                                 platform_label: "ios")`,
       );
-    const phased = (versions, action) =>
+    const phased = (versions, action, reread) =>
       rubyRun(
-        [...parts(), `$app = FakeApp.new(${versions})`],
+        [...parts(), `$app = FakeApp.new(${versions}${reread ? `, ${reread}` : ""})`],
         `change_phased_release!(asc_platform: "ios", app_identifier: "eu.drafto.mobile", app_version: "1.8.0",
                               action: "${action}", platform_label: "ios")`,
       );
@@ -903,12 +926,43 @@ end
       assert.deepEqual(kinds(inactive.log, "phased"), []);
     });
 
-    it("phased_release re-reads the phased release when the PATCH answers with no model", () => {
-      const out = phased(`[ver(phased: Phased.new("PAUSED", 5, answer: nil))]`, "complete");
+    it("phased_release reports the re-read state when the PATCH answers with no model", () => {
+      const out = phased(
+        `[ver(phased: Phased.new("PAUSED", 5, answer: nil))]`,
+        "complete",
+        `[ver(phased: Phased.new("COMPLETE", 5))]`,
+      );
       assert.equal(out.error, null);
-      // Re-read: the stub still answers PAUSED, which is what App Store Connect said.
       assert.equal(kinds(out.log, "versions").length, 2);
       assert.equal(out.result.changed, true);
+      assert.equal(out.result.previousState, "PAUSED");
+      assert.deepEqual(out.result.phasedRelease, { state: "COMPLETE", currentDayNumber: 5 });
+    });
+
+    it("phased_release fails when the re-read still shows the old state", () => {
+      // The PATCH was accepted, but App Store Connect does not read the target
+      // state, so the lane never claims it.
+      const out = phased(`[ver(phased: Phased.new("PAUSED", 5, answer: nil))]`, "complete");
+      assert.match(
+        out.error,
+        /accepted the complete .* reads "PAUSED", not COMPLETE: the change is not confirmed/,
+      );
+      assert.equal(kinds(out.log, "versions").length, 2);
+      assert.deepEqual(kinds(out.log, "phased"), [["phased", "complete"]]);
+      assert.deepEqual(kinds(out.log, "success"), []);
+      assert.equal(out.result, null);
+    });
+
+    it("phased_release fails when the PATCH answers with no model and the version can't be re-read", () => {
+      const out = phased(`[ver(phased: Phased.new("PAUSED", 5, answer: nil))]`, "complete", `[]`);
+      assert.match(out.error, /accepted the complete but the phased release could not be re-read/);
+    });
+
+    it("phased_release fails when the PATCH answers with the unchanged state", () => {
+      const out = phased(`[ver(phased: Phased.new("ACTIVE", 2, answer: :stale))]`, "pause");
+      assert.match(out.error, /reads "ACTIVE", not PAUSED: the change is not confirmed/);
+      assert.deepEqual(kinds(out.log, "success"), []);
+      assert.equal(out.result, null);
     });
   },
 );

@@ -293,6 +293,8 @@ class FakePhased
       $calls << ["phased.#{name}"]
       raise $phased_error if $phased_error
       return nil if $phased_returns_nil
+      # An answer that still shows the given state, not the target.
+      return FakePhased.new($phased_returns_state, @current_day_number) if $phased_returns_state
 
       FakePhased.new(to, @current_day_number)
     end
@@ -381,8 +383,14 @@ $stdout.flush
 File.write(out_path, JSON.generate(outcome: outcome, error: error, value: value, log: $log, calls: $calls))
 `;
 
+// The caller's git plumbing variables (a hook's GIT_DIR, …) are cleared, or the
+// fixture's init/commit/tag/push, and the Fastfile tag guard run through the
+// Ruby harness, would act on the caller's repository instead of the temp repos.
 const GIT_ENV = {
   ...process.env,
+  GIT_DIR: undefined,
+  GIT_WORK_TREE: undefined,
+  GIT_INDEX_FILE: undefined,
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_TERMINAL_PROMPT: "0",
@@ -776,8 +784,10 @@ $versions = [FakeVersion.new(id: "v1", version_string: "0.5.1", platform: "MAC_O
       it("prefers appStoreState when both are present", () => {
         const r = run(`$lane = :release_status; $options = {}
 $versions = [FakeVersion.new(id: "v1", version_string: "0.5.1", platform: "MAC_OS",
-  app_store_state: "PENDING_DEVELOPER_RELEASE", app_version_state: "PENDING_DEVELOPER_RELEASE")]`);
+  app_store_state: "PENDING_DEVELOPER_RELEASE", app_version_state: "READY_FOR_DISTRIBUTION")]`);
+        assert.equal(r.outcome, "returned", r.error);
         assert.equal(drafto(r.stdout).appStoreState, "PENDING_DEVELOPER_RELEASE");
+        assert.equal(drafto(r.stdout).appVersionState, "READY_FOR_DISTRIBUTION");
       });
 
       it("picks the newest of several matching versions", () => {
@@ -965,12 +975,24 @@ $versions = [FakeVersion.new(id: "i1", version_string: "0.5.1", platform: "IOS",
         assert.equal(called(r.calls, "phased.pause").length, 0);
       });
 
-      it("reports the requested state when the PATCH answers with no model", () => {
+      it("re-reads when the PATCH answers with no model, and fails unless it shows the target", () => {
+        // The re-read returns the same ACTIVE phased release: the pause is not confirmed.
         const r = run(`$lane = :phased_release; $options = { action: "pause" }
 ${withPhased("ACTIVE", 4)}
 $phased_returns_nil = true`);
-        assert.equal(r.outcome, "returned", r.error);
-        assert.deepEqual(drafto(r.stdout).phasedRelease, { state: "PAUSED", currentDayNumber: 4 });
+        assert.equal(r.outcome, "user_error");
+        assert.match(r.error, /reads ACTIVE, not PAUSED: the change is not confirmed/);
+        assert.equal(drafto(r.stdout), null);
+        assert.equal(called(r.calls, "get_app_store_versions").length, 2);
+      });
+
+      it("fails (no result) when App Store Connect answers with the unchanged state", () => {
+        const r = run(`$lane = :phased_release; $options = { action: "pause" }
+${withPhased("ACTIVE", 4)}
+$phased_returns_state = "ACTIVE"`);
+        assert.equal(r.outcome, "user_error");
+        assert.match(r.error, /not confirmed/);
+        assert.equal(drafto(r.stdout), null);
       });
 
       it("fails (no result) when the PATCH errors", () => {

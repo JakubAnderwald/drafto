@@ -900,7 +900,9 @@ end
 # nothing and succeeds (changed: false), so a retried call is harmless. A
 # transition App Store Connect would refuse is stopped here with the reason:
 # INACTIVE (the version is not released yet, so nothing is rolling out) and
-# COMPLETE (every user has it) can be neither paused nor resumed.
+# COMPLETE (every user has it) can be neither paused nor resumed. After a
+# change, the lane fails unless App Store Connect's answer (or, when the PATCH
+# returns no model, a re-read) shows the target state.
 def appstore_phased_release_action(asc_platform:, app_identifier:, app_version:, action:)
   action = action.to_s.strip.downcase
   target, allowed_from =
@@ -944,8 +946,16 @@ def appstore_phased_release_action(asc_platform:, app_identifier:, app_version:,
     when "resume" then phased.resume
     else phased.complete
     end
-  after = updated.nil? ? target : updated.phased_release_state.to_s
-  day = updated.nil? ? phased.current_day_number : updated.current_day_number
+  updated ||= find_appstore_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)&.app_store_version_phased_release
+  after = updated&.phased_release_state.to_s
+  unless after == target
+    UI.user_error!(
+      "App Store Connect accepted the #{action} of the phased release of #{label}, but it now reads " \
+      "#{after.empty? ? 'no phased release' : after}, not #{target}: the change is not confirmed (it may still take " \
+      "effect). Check release_status before trying again."
+    )
+  end
+  day = updated.current_day_number
   UI.success("Phased release of #{label}: #{before} → #{after}")
   result.merge(changed: true, phasedRelease: { state: after, currentDayNumber: day })
 end
