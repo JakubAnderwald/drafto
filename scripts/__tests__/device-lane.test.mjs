@@ -3191,7 +3191,9 @@ describe("scenario sessions", () => {
       ]);
       // One RUN_ID for every step: state (and names) carry across.
       const ids = steps.map((c) => c.args.find((a) => String(a).startsWith("RUN_ID=")));
-      assert.equal(new Set(ids).size, 1);
+      assert.equal(ids.length, 2);
+      assert.match(String(ids[0]), /^RUN_ID=\d{10}$/);
+      assert.equal(ids[1], ids[0]);
     });
 
     it("stops at the first failing step; the rest are NOT RUN", async () => {
@@ -3214,6 +3216,36 @@ describe("scenario sessions", () => {
         row.steps.map((x) => x.status),
         ["PASS", "FAIL", "NOT RUN"],
       );
+    });
+
+    it("a step whose checkpoint ends past the session's cap doesn't start: it stays NOT RUN", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_MIN = "10";
+      fakeSession({
+        flows: { "01-a.yaml": GOOD_FLOW, "02-b.yaml": GOOD_FLOW, "03-s.seq.yaml": SEQ },
+        requests: ["flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      // The checkpoint runSequence takes before its second step (the probe)
+      // is slow: it ends past the session's 10-minute cap.
+      let loopCheckpoints = 0;
+      const pressure = h.deps.memoryPressure;
+      h.deps.memoryPressure = async () => {
+        const frames = String(new Error().stack).split("\n");
+        const at = frames.findIndex((f) => /checkpoint/.test(f));
+        if (at !== -1 && /\brunSequence\b/.test(frames[at + 1] ?? "") && !h.sessionEnded) {
+          loopCheckpoints += 1;
+          if (loopCheckpoints === 2) h.clock += 11 * 60_000;
+        }
+        return pressure();
+      };
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.ok(loopCheckpoints >= 2, `${loopCheckpoints} checkpoints in the sequence's loop`);
+      const r = h.results[0];
+      assert.match(r.text, /: ERROR/);
+      assert.match(r.text, /the session's time ran out before this run finished/);
+      assert.match(r.text, /2\. NOT RUN the image is cached/);
+      assert.match(r.text, /3\. NOT RUN flow flows\/02-b\.yaml/);
+      assert.ok(!h.events.some((e) => e.kind === "probe" && !e.sessionEnded));
     });
 
     it("the final pass re-runs the sequence after the session, as one row with step lines", async () => {
@@ -3686,6 +3718,49 @@ describe("scenario sessions", () => {
       assert.equal(installs, 1 + 2 + 2);
       assert.ok(!callsOf("maestro").some((c) => /final/.test(String(c.args[3]))));
     });
+  });
+
+  it("Android: the final pass uses both reinstall attempts before its only row is marked not run", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join("\n");
+    fakeSession({
+      flows: { "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`, "02-r.seq.yaml": seq },
+      requests: ["flows/02-r.seq.yaml"],
+    });
+    const session = h.onRun;
+    let installs = 0;
+    h.onRun = async (cmd, args, opts) => {
+      const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+      if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+        if (args.includes("list")) return out("  * com.example/.Transport\n");
+        if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+        if (args.includes("enable")) return out("Backup Manager now enabled\n");
+        if (args.includes("backupnow")) {
+          return out(
+            "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+          );
+        }
+      }
+      if (path.basename(cmd) === "adb" && args[2] === "install") {
+        installs += 1;
+        // The lane's own install works; the probe's install and recovery
+        // fail, and so does the final pass's first try. Its second works.
+        if (installs >= 2 && installs <= 4) {
+          return { code: 1, stdout: "Failure\n", timedOut: false };
+        }
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({
+      scenarioSections: [{ heading: "Android", text: "1. step" }],
+    });
+    const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+    assert.deepEqual(
+      rows.map((r) => [r.name, r.status]),
+      [["scenario: 02-r.seq.yaml", "PASS"]],
+    );
+    // Lane, probe + recovery, the final pass's two tries, the row's own probe.
+    assert.equal(installs, 1 + 2 + 2 + 1);
   });
 
   it("the last allowed run starts the grace, even with no further request", async () => {

@@ -1016,11 +1016,13 @@ export async function runSequence(
   for (const [i, step] of seq.steps.entries()) {
     const row = steps[i];
     const n = i + 1;
+    // The deadline after the checkpoint, which can take time of its own: a
+    // step that hasn't started stays NOT RUN.
+    await ctx.checkpoint();
     if (kit.late()) {
       failure = LATE;
       break;
     }
-    await ctx.checkpoint();
     if (step.kind === "flow") {
       const m = kit.maestroIn(`step-${n}`);
       shotsDirs.push(m.dir);
@@ -1629,7 +1631,9 @@ export async function finalPass(
     }
     index += 1;
     const label = `scenario: ${name}`;
-    if (appMissing(ctx, platform) && reinstalls < 2) {
+    // Every attempt left is used before a row is marked not run: a single
+    // row still gets both.
+    while (appMissing(ctx, platform) && reinstalls < 2) {
       reinstalls += 1;
       await reinstallAfterProbe(ctx, platform, { deviceId, root });
     }
