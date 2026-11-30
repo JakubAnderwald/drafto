@@ -3574,6 +3574,25 @@ update_behind_pr() {
     log "WARNING: couldn't read #$issue_num's branch-update budget; counting it as spent"
     updates="$FACTORY_MAX_BRANCH_UPDATES"
   fi
+  # An update from this very head was already accepted. If the live head has
+  # moved, the snapshot (PR view or compare) is only lagging behind the merge:
+  # wait for it, whatever the budget says, so neither a re-run nor a promotion
+  # acts on the head the merge replaced, and no budget is spent on an
+  # update-branch GitHub would refuse (expected_head_sha). If the live head is
+  # still this one, the merge never landed (GitHub runs it after accepting the
+  # request, and can drop it); a live head that can't be read is no proof of a
+  # move either. Both go on to the budget check below, which bounds the tries,
+  # so a card whose budget is spent goes on as it stands.
+  local same_from=0
+  if [[ -n "$head_sha" && "$(echo "$record" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")" == "$head_sha" ]]; then
+    same_from=1
+    live_head=$(pr_head_oid "$pr_num")
+    if [[ -n "$live_head" && "$live_head" != "$head_sha" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was already updated from ${head_sha:0:12}; waiting for GitHub to show the merged head"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
+  fi
   if [[ "$((updates + reserve))" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
     if [[ "$reserve" -gt 0 && "$updates" -lt "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
       log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but it has used $updates of $FACTORY_MAX_BRANCH_UPDATES branch update(s) and the rest are kept for the update before In Test; not updating it $purpose"
@@ -3582,22 +3601,7 @@ update_behind_pr() {
     fi
     return 0
   fi
-  # An update from this very head was already accepted. If the live head has
-  # moved, the snapshot (PR view or compare) is only lagging behind the merge,
-  # and another try would spend budget on an update-branch GitHub refuses
-  # (expected_head_sha). If the live head is still this one, the merge never
-  # landed (GitHub runs it after accepting the request, and can drop it): try
-  # again, so the card can't wait on it forever. A live head that can't be
-  # read is no proof of a move, so it goes on the same way. Either way the
-  # budget above bounds the tries, and a card whose budget is spent never gets
-  # here.
-  if [[ -n "$head_sha" && "$(echo "$record" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")" == "$head_sha" ]]; then
-    live_head=$(pr_head_oid "$pr_num")
-    if [[ -n "$live_head" && "$live_head" != "$head_sha" ]]; then
-      log "Issue #$issue_num: PR #$pr_num was already updated from ${head_sha:0:12}; waiting for GitHub to show the merged head"
-      BRANCH_UPDATE_RESULT="retry"
-      return 0
-    fi
+  if [[ "$same_from" -eq 1 ]]; then
     if [[ -z "$live_head" ]]; then
       log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} before, and its live head can't be read; trying again"
     else

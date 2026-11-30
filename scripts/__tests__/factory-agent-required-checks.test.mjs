@@ -1641,6 +1641,20 @@ esac; }`,
         );
       });
 
+      // CodeRabbit CLI on #956: with the budget spent, a head the last update
+      // already replaced must not be re-run or promoted while GitHub lags.
+      it("waits on a lagging snapshot even with the budget spent", () => {
+        const out = recover({ from: SHA_915, updates: "3", head: "f".repeat(40) }).stdout;
+        assert.match(out, /was already updated from 9b9d1c2e3f4a; waiting for GitHub/);
+        assert.doesNotMatch(out, /update-branch|GH run rerun|GH issue comment|TRANSITION/);
+      });
+
+      it("a spent budget with an unchanged or unreadable live head goes on as before", () => {
+        const same = recover({ from: SHA_915, updates: "3" }).stdout;
+        assert.doesNotMatch(same, /waiting for GitHub|update-branch|never landed/);
+        assert.match(same, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
+      });
+
       it("a spent budget goes on as before, whatever branchUpdatedFrom says", () => {
         const out = recover({ from: SHA_915, updates: "3", head: "" }).stdout;
         assert.doesNotMatch(out, /waiting for GitHub|update-branch/);
