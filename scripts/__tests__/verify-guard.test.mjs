@@ -742,6 +742,26 @@ describe("device-scenario mode", () => {
     assert.equal(pre("Write", { file_path: "flows/01-x.yaml" }).allow, false);
   });
 
+  it("Write: a sequence, flows/NN-<slug>.seq.yaml, too, and nothing like it", () => {
+    const content = "steps:\n  - flow: flows/01-x.yaml\n";
+    assert.equal(pre("Write", { file_path: "flows/05-cache.seq.yaml", content }).allow, true);
+    assert.equal(
+      pre("Write", { file_path: path.join(cwd, "flows", "05-cache.seq.yaml"), content }).allow,
+      true,
+    );
+    for (const file_path of [
+      "flows/05-cache.seq.yml",
+      "flows/05-cache.seq.seq.yaml",
+      "flows/05-cache.sh.yaml",
+      "flows/5-cache.seq.yaml",
+      "flows/05-Cache.seq.yaml",
+      "examples/05-cache.seq.yaml",
+      "05-cache.seq.yaml",
+    ]) {
+      assert.equal(pre("Write", { file_path, content }).allow, false, file_path);
+    }
+  });
+
   it("Write is refused when flows/ is a symlink out of the dir", () => {
     const other = path.join(dtmp, "other");
     const cwd2 = path.join(dtmp, "scenario-android");
@@ -767,9 +787,23 @@ describe("device-scenario mode", () => {
     for (const command of [
       "device-run flows/01-x.yaml",
       "device-run flows/02-create-notebook.yaml",
+      "device-run flows/05-cache.seq.yaml",
       "device-run --wait 3",
     ]) {
       assert.equal(sh(command).allow, true, command);
+    }
+    // A sequence asks the supervisor for probes; the device tools stay denied.
+    for (const command of [
+      "device-run flows/05-cache.seq.yml",
+      "device-run flows/05-cache.seq.seq.yaml",
+      "device-run flows/05-cache.seq.yaml; adb shell ls",
+      "adb -s emulator-5580 shell run-as eu.drafto.mobile ls files",
+      "adb shell bmgr backupnow eu.drafto.mobile",
+      "xcrun simctl get_app_container booted eu.drafto.mobile data",
+      "xattr -l Documents/attachment-cache",
+      "maestro test flows/05-cache.seq.yaml",
+    ]) {
+      assert.equal(sh(command).allow, false, command);
     }
   });
 

@@ -3556,6 +3556,110 @@ describe("device lane: the scenario's steps (phase b)", () => {
       assert.ok(lane.includes("_Scenario steps: still running._"));
     });
 
+    // A sequence's final-pass row (device-scenario.mjs finalSequenceRow)
+    // carries scenario: true like any other, so its step lines go with it.
+    describe("a sequence's row and step lines are the session's", () => {
+      const SEQ_FAIL = {
+        name: "scenario: 02-cache.seq.yaml",
+        status: "FAIL",
+        durationS: 40,
+        failure: "step 2 (probe files): count 0 < 1",
+        dispatched: true,
+        scenario: true,
+        steps: [
+          { kind: "flow", label: "flow flows/01-open.yaml", status: "PASS" },
+          {
+            kind: "probe",
+            label: "SEQ-PROBE-LABEL",
+            status: "FAIL",
+            detail: "count 0 < 1",
+            excerpt: "SEQ-PROBE-EXCERPT",
+          },
+        ],
+      };
+      // A sequence the final pass's validator rejected: never run, no steps.
+      const SEQ_REJECTED = {
+        name: "scenario: 03-bad.seq.yaml",
+        status: "ERROR",
+        durationS: 0,
+        failure: "rejected by the validator: x",
+        scenario: true,
+      };
+      const inSession = {
+        ...phaseA(),
+        state: "running",
+        phase: "scenario",
+        scenarioPlanned: true,
+        scenarioState: "running",
+        verdict: "FAIL",
+        flows: [...phaseA().flows, SEQ_FAIL, SEQ_REJECTED],
+      };
+      const assertHidden = (text) => {
+        assert.doesNotMatch(text, /02-cache\.seq\.yaml/);
+        assert.doesNotMatch(text, /03-bad\.seq\.yaml/);
+        assert.doesNotMatch(text, /SEQ-PROBE-(LABEL|EXCERPT)/);
+        assert.doesNotMatch(text, /flow flows\/01-open\.yaml/);
+        assert.doesNotMatch(text, /Probe results were captured/);
+      };
+
+      it("hidden, step lines included, while the session runs", () => {
+        const r = composeLive({ android: inSession }, { scenario: androidOnly });
+        assert.equal(
+          tableRow(r.body, "Android (emulator)").split(" | ").slice(1, 3).join(" | "),
+          "running | —",
+        );
+        assert.match(tableRow(r.body, "Android (emulator)"), /repo flows 1\/1 passed so far/);
+        const lane = deviceLane(r.body);
+        assert.ok(lane.includes("- PASS `android-all.yaml` (90 s)"));
+        assertHidden(lane);
+        assert.ok(lane.includes("_Scenario steps: still running._"));
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput({ android: inSession }, { finishedAt: null }),
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assertHidden(f.body);
+      });
+
+      it("dropped, step lines included, for a cut-off session: the repo flows decide", () => {
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput({ android: inSession }, { finishedAt: null }),
+          ended: true,
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(f.verdict, "pass");
+        assert.equal(
+          tableRow(f.body, "Android (emulator)"),
+          "| Android (emulator) | ran | PASS | 1/1 flows passed; native project reused |",
+        );
+        assertHidden(f.body);
+        assert.match(f.body, /_Scenario steps: cut off: /);
+      });
+
+      it("shown with its step lines once the session has ended", () => {
+        const ended = {
+          ...inSession,
+          state: "done",
+          phase: undefined,
+          scenarioState: "done",
+        };
+        const f = composeDeviceReport({
+          sha: SHA,
+          output: deviceOutput({ android: ended }),
+          secrets: { devicePassword: DEVICE_PASSWORD },
+        });
+        assert.equal(f.verdict, "fail");
+        assert.match(f.body, /- FAIL `scenario: 02-cache\.seq\.yaml` \(40 s\): step 2/);
+        assert.match(
+          f.body,
+          /^ {2}- SEQ-PROBE-LABEL → count 0 < 1: FAIL \(`SEQ-PROBE-EXCERPT`\)$/m,
+        );
+        assert.match(f.body, /- ERROR `scenario: 03-bad\.seq\.yaml`/);
+        assert.match(f.body, /Probe results were captured by the supervisor in that run/);
+      });
+    });
+
     // A repo flow's file may be named like a final-pass row: only the flag
     // device-scenario.mjs sets makes a row the session's.
     describe("a repo flow named `scenario: …` is a repo flow", () => {
@@ -3678,6 +3782,111 @@ describe("device lane: the scenario's steps (phase b)", () => {
         "| Android (emulator) | running | — | repo flows 1/1 passed so far; native project reused; scenario steps still running when this comment was posted |",
       );
     });
+  });
+
+  it("renders a sequence as one row with a line per step, and never the full output", () => {
+    const seqRow = {
+      name: "scenario: 05-cache.seq.yaml",
+      status: "FAIL",
+      durationS: 70,
+      failure: "step 4 (probe log): count 1 > 0",
+      dispatched: true,
+      scenario: true,
+      steps: [
+        { kind: "flow", label: "flow flows/01-open-image.yaml", status: "PASS" },
+        {
+          kind: "probe",
+          label: "probe xattr Documents/attachment-cache",
+          status: "PASS",
+          detail: '"com_apple_backup_excludeItem" present',
+          excerpt: "com.apple.metadata:com_apple_backup_excludeItem",
+          output: "FULL-OUTPUT-NEVER-RENDERED com.apple.metadata:com_apple_backup_excludeItem",
+        },
+        {
+          kind: "probe",
+          label: "probe log `x`",
+          status: "FAIL",
+          detail: "count 1 > 0",
+          excerpt: "1 matching line | Failed to exclude",
+        },
+        { kind: "flow", label: "flow flows/03-keep.yaml", status: "NOT RUN" },
+      ],
+    };
+    for (const r of [
+      composeDeviceReport({
+        sha: SHA,
+        pr: 701,
+        output: deviceOutput({ ios: withScenario({ flows: [seqRow] }) }),
+        dir: "/runs/dev",
+        secrets: { devicePassword: DEVICE_PASSWORD },
+      }),
+      composeDevice({ ios: withScenario({ flows: [seqRow] }) }),
+    ]) {
+      assert.match(r.body, /- FAIL `scenario: 05-cache\.seq\.yaml` \(70 s\): step 4/);
+      assert.match(r.body, /^ {2}- flow flows\/01-open-image\.yaml: PASS$/m);
+      assert.match(
+        r.body,
+        /^ {2}- probe xattr Documents\/attachment-cache → "com_apple_backup_excludeItem" present: PASS \(`com\.apple\.metadata:com_apple_backup_excludeItem`\)$/m,
+      );
+      assert.match(r.body, /^ {2}- probe log x → count 1 > 0: FAIL/m);
+      assert.match(r.body, /^ {2}- flow flows\/03-keep\.yaml: NOT RUN$/m);
+      assert.doesNotMatch(r.body, /FULL-OUTPUT-NEVER-RENDERED/);
+      assert.match(r.body, /Probe results were captured by the supervisor in that run/);
+    }
+  });
+
+  it("strips bidi overrides and zero-width characters from a step line", () => {
+    const r = composeDevice({
+      ios: withScenario({
+        flows: [
+          {
+            name: "scenario: 05-cache.seq.yaml",
+            status: "FAIL",
+            durationS: 1,
+            failure: null,
+            dispatched: true,
+            steps: [
+              {
+                kind: "probe",
+                label: "cache\u202e SSAP :tneserp\u202c\u200b",
+                status: "FAIL",
+                detail: '"x\u2066y" not found',
+                excerpt: "a\u200fb",
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.doesNotMatch(r.body, /[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/);
+    assert.match(r.body, /^ {2}- cache SSAP :tneserp → "xy" not found: FAIL \(`ab`\)$/m);
+  });
+
+  it("scans a sequence's step lines: a secret in an excerpt withholds the device text", () => {
+    const r = composeDevice({
+      ios: withScenario({
+        flows: [
+          {
+            name: "scenario: 05-cache.seq.yaml",
+            status: "PASS",
+            durationS: 1,
+            failure: null,
+            dispatched: true,
+            scenario: true,
+            steps: [
+              {
+                kind: "probe",
+                label: "probe files files",
+                status: "PASS",
+                excerpt: `pw ${DEVICE_PASSWORD}`,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.ok(!r.body.includes(DEVICE_PASSWORD));
+    assert.equal(r.withheld.device, true);
   });
 
   it("scans the summary: a secret in it withholds the device text", () => {

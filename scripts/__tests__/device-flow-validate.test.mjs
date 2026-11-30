@@ -280,3 +280,50 @@ describe("helpers", () => {
     assert.equal(normaliseRef("."), null);
   });
 });
+
+describe("validateFlow: keepApp (a sequence's flow step)", () => {
+  // One app run carries across a sequence's steps (issue #867's "set again
+  // after signing back in, in the same app run"): nothing may restart it.
+  const keep = { runFlowAllow: [...ALLOW, "../helpers/sign-in-keep.yaml"] };
+  const keepOk = (body) => {
+    const r = validateFlow(`${HEADER}${body}`, { platform: "ios", ...keep, keepApp: true });
+    assert.equal(r.ok, true, `${body}\n${r.errors.join("\n")}`);
+  };
+  const keepBad = (body) => {
+    const r = validateFlow(`${HEADER}${body}`, { platform: "ios", ...keep, keepApp: true });
+    assert.equal(r.ok, false, `expected a denial for:\n${body}`);
+    assert.ok(
+      r.errors.some((e) => /restarts or clears the app/.test(e)),
+      r.errors.join("\n"),
+    );
+    // The same flow is fine on its own (a plain flow).
+    const plain = validateFlow(`${HEADER}${body}`, { platform: "ios", ...keep });
+    assert.equal(plain.ok, true, plain.errors.join("\n"));
+  };
+
+  it("refuses a bare launchApp (Maestro stops the app first), stopApp and killApp", () => {
+    keepBad("- launchApp\n");
+    keepBad("- launchApp: eu.drafto.mobile\n");
+    keepBad("- launchApp:\n    appId: eu.drafto.mobile\n");
+    keepBad("- stopApp\n");
+    keepBad("- killApp\n");
+    // Nested too: in a repeat, a retry or an inline runFlow.
+    keepBad("- repeat:\n    times: 2\n    commands:\n      - launchApp\n");
+    keepBad("- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - stopApp\n");
+  });
+
+  it("refuses clearing state or the keychain, even with stopApp: false", () => {
+    keepBad("- launchApp:\n    stopApp: false\n    clearState: true\n");
+    keepBad("- launchApp:\n    stopApp: false\n    clearKeychain: true\n");
+  });
+
+  it("refuses the clean sign-in, and allows the keep-state one", () => {
+    keepBad("- runFlow: ../helpers/sign-in.yaml\n");
+    keepOk("- runFlow: ../helpers/sign-in-keep.yaml\n");
+  });
+
+  it("allows bringing the running app up with stopApp: false", () => {
+    keepOk("- launchApp:\n    stopApp: false\n");
+    keepOk('- launchApp:\n    stopApp: false\n    clearState: false\n- tapOn: "Notebooks"\n');
+  });
+});

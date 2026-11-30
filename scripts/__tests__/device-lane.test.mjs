@@ -86,6 +86,8 @@ import {
   MEDIA_FIXTURE,
   Interrupt,
 } from "../lib/device-lane.mjs";
+import { parseAllDocuments } from "yaml";
+
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
 import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
@@ -3097,6 +3099,668 @@ describe("scenario sessions", () => {
     assert.equal(rows.find((f) => f.name === "scenario: 01-nb.yaml").scenario, true);
     assert.equal(rows.find((f) => f.name === "scenario: 02-bad.yaml").scenario, true);
     assert.ok(rows.filter((f) => !f.name.startsWith("scenario: ")).every((f) => !f.scenario));
+  });
+
+  describe("sequences", () => {
+    const SKIP = "# device-lane: skip\n";
+    let container;
+    beforeEach(() => {
+      container = path.join(h.tmp, "sim-container");
+      mkdirSync(path.join(container, "Documents", "attachment-cache"), { recursive: true });
+      writeFileSync(path.join(container, "Documents", "attachment-cache", "a.jpg"), "123");
+    });
+
+    /** fakeSession, plus a simulator that names the app's data container. */
+    function withContainer() {
+      const session = h.onRun;
+      h.onRun = async (cmd, args, opts) => {
+        if (path.basename(cmd) === "xcrun" && args[1] === "get_app_container") {
+          h.events.push({ kind: "probe", what: "container", sessionEnded: h.sessionEnded });
+          return { code: 0, stdout: `${container}\n`, timedOut: false };
+        }
+        return session(cmd, args, opts);
+      };
+    }
+
+    const SEQ = [
+      "name: cache carries",
+      "steps:",
+      "  - flow: flows/01-a.yaml",
+      "  - probe: files",
+      "    path: Documents/attachment-cache",
+      "    expect:",
+      "      countAtLeast: 1",
+      "    label: the image is cached",
+      "  - flow: flows/02-b.yaml",
+      "",
+    ].join("\n");
+
+    function requestCalls(tag) {
+      return callsOf("maestro").filter((c) => c.cwd?.includes(`${path.sep}${tag}${path.sep}`));
+    }
+
+    it("one reset and one sign-in, then the steps in order with no reset between, as one run", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "3";
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+        requests: ["flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      const r = h.results[0];
+      assert.match(r.text, /request 1 \(flows\/03-s\.seq\.yaml\): PASS/);
+      assert.match(r.text, /1\. PASS flow flows\/01-a\.yaml/);
+      assert.match(r.text, /2\. PASS the image is cached — count 1 ≥ 1/);
+      assert.match(r.text, /\| Documents\/attachment-cache\/a\.jpg 3/);
+      assert.match(r.text, /3\. PASS flow flows\/02-b\.yaml/);
+      // One sequence is one run.
+      assert.match(r.text, /runs left: 2/);
+      const calls = requestCalls("req-1");
+      const kinds = calls.map((c) => {
+        const f = String(c.args[3]);
+        if (f.endsWith(".reset.yaml")) return "reset";
+        if (f.endsWith(`helpers${path.sep}sign-in.yaml`)) return "sign-in";
+        return path.basename(f);
+      });
+      // Every Maestro call of the request: one reset, one sign-in, the steps.
+      assert.deepEqual(kinds, ["reset", "sign-in", "01-a.yaml", "02-b.yaml"]);
+      // The flow steps run from their own snapshots, after the one reset.
+      const steps = callsOf("maestro").filter((c) => /req-1-step-\d/.test(String(c.args[3])));
+      assert.deepEqual(
+        steps.map((c) => path.basename(String(c.args[3]))),
+        ["01-a.yaml", "02-b.yaml"],
+      );
+      const all = h.calls.filter(
+        (c) =>
+          (path.basename(c.cmd) === "maestro" && String(c.args[3]).includes("req-1")) ||
+          (path.basename(c.cmd) === "xcrun" && c.args[1] === "get_app_container"),
+      );
+      const order = all.map((c) =>
+        path.basename(c.cmd) === "xcrun" ? "probe" : path.basename(String(c.args[3])),
+      );
+      assert.deepEqual(order.slice(0, 5), [
+        ".reset.yaml",
+        "sign-in.yaml",
+        "01-a.yaml",
+        "probe",
+        "02-b.yaml",
+      ]);
+      // One RUN_ID for every step: state (and names) carry across.
+      const ids = steps.map((c) => c.args.find((a) => String(a).startsWith("RUN_ID=")));
+      assert.equal(ids.length, 2);
+      assert.match(String(ids[0]), /^RUN_ID=\d{10}$/);
+      assert.equal(ids[1], ids[0]);
+    });
+
+    it("stops at the first failing step; the rest are NOT RUN", async () => {
+      const failing = SEQ.replace("countAtLeast: 1", "countAtLeast: 5");
+      fakeSession({
+        flows: { "01-a.yaml": GOOD_FLOW, "02-b.yaml": GOOD_FLOW, "03-s.seq.yaml": failing },
+        requests: ["flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+      const r = h.results[0];
+      assert.equal(r.exitCode, 1);
+      assert.match(r.text, /: FAIL/);
+      assert.match(r.text, /failure: step 2 \(the image is cached\): count 1 < 5/);
+      assert.match(r.text, /3\. NOT RUN flow flows\/02-b\.yaml/);
+      assert.ok(!callsOf("maestro").some((c) => /req-1-step-3/.test(String(c.args[3]))));
+      const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
+      assert.equal(row.status, "FAIL");
+      assert.deepEqual(
+        row.steps.map((x) => x.status),
+        ["PASS", "FAIL", "NOT RUN"],
+      );
+    });
+
+    it("a step whose checkpoint ends past the session's cap doesn't start: it stays NOT RUN", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_MIN = "10";
+      fakeSession({
+        flows: { "01-a.yaml": GOOD_FLOW, "02-b.yaml": GOOD_FLOW, "03-s.seq.yaml": SEQ },
+        requests: ["flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      // The checkpoint runSequence takes before its second step (the probe)
+      // is slow: it ends past the session's 10-minute cap.
+      let loopCheckpoints = 0;
+      const pressure = h.deps.memoryPressure;
+      h.deps.memoryPressure = async () => {
+        const frames = String(new Error().stack).split("\n");
+        const at = frames.findIndex((f) => /checkpoint/.test(f));
+        if (at !== -1 && /\brunSequence\b/.test(frames[at + 1] ?? "") && !h.sessionEnded) {
+          loopCheckpoints += 1;
+          if (loopCheckpoints === 2) h.clock += 11 * 60_000;
+        }
+        return pressure();
+      };
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.ok(loopCheckpoints >= 2, `${loopCheckpoints} checkpoints in the sequence's loop`);
+      const r = h.results[0];
+      assert.match(r.text, /: ERROR/);
+      assert.match(r.text, /the session's time ran out before this run finished/);
+      assert.match(r.text, /2\. NOT RUN the image is cached/);
+      assert.match(r.text, /3\. NOT RUN flow flows\/02-b\.yaml/);
+      assert.ok(!h.events.some((e) => e.kind === "probe" && !e.sessionEnded));
+    });
+
+    it("the final pass re-runs the sequence after the session, as one row with step lines", async () => {
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+          "04-nb.yaml": GOOD_FLOW,
+        },
+      });
+      withContainer();
+      const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      const ios = output.platforms.ios;
+      assert.deepEqual(
+        ios.flows.map((f) => f.name),
+        ["ios-all.yaml", "scenario: 03-s.seq.yaml", "scenario: 04-nb.yaml"],
+      );
+      const row = ios.flows[1];
+      assert.equal(row.status, "PASS");
+      assert.equal(row.dispatched, true);
+      // A final-pass row like any other: verify-report.mjs tells it by this.
+      assert.equal(row.scenario, true);
+      assert.equal(ios.flows[0].scenario, undefined);
+      assert.deepEqual(
+        row.steps.map((x) => [x.kind, x.label, x.status]),
+        [
+          ["flow", "flow flows/01-a.yaml", "PASS"],
+          ["probe", "the image is cached", "PASS"],
+          ["flow", "flow flows/02-b.yaml", "PASS"],
+        ],
+      );
+      assert.equal(row.steps[1].detail, "count 1 ≥ 1");
+      assert.match(row.steps[1].excerpt, /Documents\/attachment-cache\//);
+      // The probe ran in the final pass only after the session had ended.
+      const probes = h.events.filter((e) => e.kind === "probe");
+      assert.ok(probes.length > 0 && probes.every((e) => e.sessionEnded));
+      const shots = readJson(path.join(runDir, "evidence", "shots.json"));
+      assert.deepEqual(
+        shots.map((x) => x.file),
+        [
+          "device-ios/01-ios-all.png",
+          "device-ios/02-scenario-03-s.seq.png",
+          "device-ios/03-scenario-04-nb.png",
+        ],
+      );
+    });
+
+    it("Android: backup-restore reinstalls the lane's own APK without launching it", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      const seq = [
+        "steps:",
+        "  - flow: flows/01-a.yaml",
+        "  - probe: backup-restore",
+        "  - probe: files",
+        "    path: files",
+        "    expect:",
+        "      absent: attachment-cache",
+        "",
+      ].join("\n");
+      fakeSession({
+        flows: { "01-a.yaml": `${SKIP}${GOOD_FLOW}`, "02-r.seq.yaml": seq },
+        requests: ["flows/02-r.seq.yaml"],
+      });
+      const session = h.onRun;
+      h.onRun = async (cmd, args, opts) => {
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
+        }
+        if (path.basename(cmd) === "adb" && args.includes("run-as")) {
+          // find prints its start path first; ls only what's in it.
+          const at = args.indexOf("find");
+          return out(at === -1 ? "SQLite\n" : `${args[at + 1]}\n${args[at + 1]}/SQLite\n`);
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      assert.match(h.results[0].text, /request 1 \(flows\/02-r\.seq\.yaml\): PASS/);
+      const adb = callsOf("adb").map((c) => c.args.slice(2).join(" "));
+      const installs = adb.filter((a) => a.startsWith("install -r"));
+      const apk = androidApkPath(deviceRootFor(h.knobs, "android"));
+      // The lane's install, then one reinstall per run of the sequence.
+      assert.deepEqual(installs, [`install -r ${apk}`, `install -r ${apk}`, `install -r ${apk}`]);
+      assert.ok(adb.includes("shell bmgr transport com.example/.Transport"));
+      assert.ok(!adb.some((a) => /am start|monkey/.test(a)));
+      const row = output.platforms.android.flows.find((f) => f.name === "scenario: 02-r.seq.yaml");
+      assert.deepEqual(
+        row.steps.map((x) => x.status),
+        ["PASS", "PASS", "PASS"],
+      );
+    });
+
+    it("a rejected sequence runs nothing and uses no run", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "2";
+      const bad = "steps:\n  - flow: flows/09-missing.yaml\n  - probe: shell\n    text: ls\n";
+      fakeSession({
+        flows: { "01-a.yaml": GOOD_FLOW, "03-s.seq.yaml": bad },
+        requests: ["flows/03-s.seq.yaml"],
+      });
+      const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /flows\/09-missing\.yaml doesn't exist/);
+      assert.match(h.results[0].text, /runs left: 2/);
+      assert.ok(!callsOf("maestro").some((c) => c.cwd?.includes(`${path.sep}req-1${path.sep}`)));
+      const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
+      assert.equal(row.status, "ERROR");
+      assert.match(row.failure, /rejected by the validator/);
+      // The final pass's row, never run: the session's, not dispatched.
+      assert.equal(row.scenario, true);
+      assert.equal(row.dispatched, undefined);
+    });
+
+    it("a sequence's flow step may not restart the app, even in a flow it runFlows", async () => {
+      // examples/ flows start with `- launchApp`, which stops the app first:
+      // inside a sequence that would hide a broken "same app run" re-flag.
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "3";
+      const restart = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- launchApp");
+      const viaRef = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: 04-restart.yaml");
+      const keepUp = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- launchApp:\n    stopApp: false\n- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      const seq = (step) => `steps:\n  - flow: flows/01-a.yaml\n  - flow: flows/${step}\n`;
+      fakeSession({
+        flows: {
+          "01-a.yaml": GOOD_FLOW,
+          "02-restart.yaml": restart,
+          "03-via.yaml": viaRef,
+          "04-restart.yaml": restart,
+          "05-up.yaml": keepUp,
+          "06-a.seq.yaml": seq("02-restart.yaml"),
+          "07-b.seq.yaml": seq("03-via.yaml"),
+          "08-c.seq.yaml": `# device-lane: restarts-app\n${seq("02-restart.yaml")}`,
+          "09-d.seq.yaml": seq("05-up.yaml"),
+        },
+        requests: [
+          "flows/06-a.seq.yaml",
+          "flows/07-b.seq.yaml",
+          "flows/08-c.seq.yaml",
+          "flows/09-d.seq.yaml",
+          "flows/02-restart.yaml",
+        ],
+      });
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /02-restart\.yaml.*restarts or clears the app/);
+      assert.match(h.results[1].text, /REJECTED/);
+      assert.match(h.results[1].text, /04-restart\.yaml.*restarts or clears the app/);
+      // Rejected sequences use no run; the marked one and the keep-up one run.
+      assert.match(h.results[2].text, /request 3 \(flows\/08-c\.seq\.yaml\): PASS/);
+      assert.match(h.results[3].text, /request 4 \(flows\/09-d\.seq\.yaml\): PASS/);
+      // The same flow on its own is a plain flow, and may restart the app.
+      assert.match(h.results[4].text, /request 5 \(flows\/02-restart\.yaml\): PASS/);
+    });
+
+    /** Every Maestro command in a helper's command list, nested ones included. */
+    function commandsOf(yamlText) {
+      const docs = parseAllDocuments(yamlText);
+      assert.equal(docs.length, 2);
+      for (const d of docs) assert.deepEqual(d.errors, []);
+      const out = [];
+      const walk = (list) => {
+        for (const c of list) {
+          if (typeof c === "string") {
+            out.push({ name: c, arg: null });
+            continue;
+          }
+          for (const [name, arg] of Object.entries(c)) {
+            out.push({ name, arg });
+            if (arg && typeof arg === "object" && Array.isArray(arg.commands)) walk(arg.commands);
+          }
+        }
+      };
+      walk(docs[1].toJS());
+      return out;
+    }
+
+    it("writes the keep-state sign-in, which a flow may runFlow, gated on Log In", async () => {
+      const keep = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      const steps = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep-steps.yaml",
+      );
+      fakeSession({
+        flows: { "01-keep.yaml": keep, "02-steps.yaml": steps },
+        requests: ["flows/01-keep.yaml", "flows/02-steps.yaml"],
+      });
+      const { runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /PASS/);
+      assert.match(h.results[1].text, /REJECTED/);
+      const helpers = path.join(runDir, "scenario-ios", "helpers");
+      const wrapper = readFileSync(path.join(helpers, "sign-in-keep.yaml"), "utf8");
+      assert.match(wrapper, /- launchApp:\n {4}stopApp: false/);
+      assert.match(wrapper, /when:\n {6}visible: "Log In"\n {4}file: sign-in-keep-steps\.yaml/);
+      assert.match(wrapper, /SIGN_IN_EMAIL: \$\{E2E_TEST_EMAIL\}/);
+      const stepsText = readFileSync(path.join(helpers, "sign-in-keep-steps.yaml"), "utf8");
+      assert.equal(stepsText, dr.signInKeepStepsYaml());
+      assert.match(h.session.input, /"signInKeep": "\.\.\/helpers\/sign-in-keep\.yaml"/);
+    });
+
+    it("the keep-state sign-in never clears, stops or restarts the app, at any depth", () => {
+      // Issue #867's "in the same app run": a restart (even the iOS
+      // save-password one sign-in-clean.yaml does) would set the flag anyway.
+      for (const text of [dr.signInKeepYaml(), dr.signInKeepStepsYaml()]) {
+        const cmds = commandsOf(text);
+        for (const c of cmds) {
+          assert.ok(
+            !["clearState", "clearKeychain", "stopApp", "killApp"].includes(c.name),
+            c.name,
+          );
+          if (c.name === "launchApp") assert.deepEqual(c.arg, { stopApp: false });
+          if (c.arg && typeof c.arg === "object") {
+            assert.ok(
+              !Object.hasOwn(c.arg, "clearState") && !Object.hasOwn(c.arg, "clearKeychain"),
+            );
+          }
+        }
+      }
+      assert.ok(!/^\s*- (stopApp|launchApp)\s*$/m.test(dr.signInKeepStepsYaml()));
+    });
+
+    it("the keep-state sign-in erases a form the flow prepared, hides the password, and erases it on failure", () => {
+      const cmds = commandsOf(dr.signInKeepStepsYaml());
+      const seq = cmds.map((c) =>
+        c.name === "tapOn" && c.arg?.id
+          ? `tapOn#${c.arg.id}`
+          : c.name === "inputText"
+            ? `inputText ${c.arg}`
+            : c.name,
+      );
+      const at = (x, from = 0) => seq.indexOf(x, from);
+      // The toggle is put back to hidden before anything is typed.
+      assert.ok(at("tapOn#password-input-toggle") !== -1);
+      assert.ok(at("tapOn#password-input-toggle") < at("inputText ${SIGN_IN_EMAIL}"));
+      const toggleWhen = cmds.find(
+        (c) => c.name === "runFlow" && c.arg?.when?.visible === "Hide password",
+      );
+      assert.ok(toggleWhen, "the toggle is tapped only while the password is shown");
+      // Each field is emptied right before it is typed: a tap leaves the
+      // cursor mid-text, so each round erases, moves to the end on Android
+      // and erases again.
+      const round = (id) => [`tapOn#${id}`, "eraseText", "runFlow", "pressKey", "eraseText"];
+      const email = at("tapOn#email-input");
+      assert.deepEqual(seq.slice(email, email + 11), [
+        ...round("email-input"),
+        ...round("email-input"),
+        "inputText ${SIGN_IN_EMAIL}",
+      ]);
+      const pw = at("tapOn#password-input");
+      assert.deepEqual(seq.slice(pw, pw + 12), [
+        ...round("password-input"),
+        ...round("password-input"),
+        "assertNotVisible",
+        "inputText ${SIGN_IN_PASSWORD}",
+      ]);
+      // The password is typed only into a field that shows no dots: never
+      // beside text a flow left there.
+      const empty =
+        cmds[cmds.findIndex((c) => c.name === "inputText" && /PASSWORD/.test(c.arg)) - 1];
+      assert.deepEqual(empty.arg, { id: "password-input", text: ".*\u2022.*" });
+      const dpad = cmds.find((c) => c.name === "runFlow" && c.arg?.when?.platform === "Android");
+      assert.deepEqual(dpad.arg.commands, [{ pressKey: "Remote Dpad Down" }, { eraseText: 100 }]);
+      // Each attempt is optional, so the cleanup after it runs whatever
+      // command of it failed.
+      const retry = parseAllDocuments(dr.signInKeepStepsYaml())[1].toJS()[0].retry.commands;
+      assert.equal(retry.length, 2);
+      assert.equal(retry[0].runFlow.optional, true);
+      // Not on Notebooks after the sign-in: the password is hidden and erased, then it fails.
+      const cleanup = retry[1];
+      assert.equal(cleanup.runFlow.when.notVisible, "Notebooks");
+      const inner = cleanup.runFlow.commands;
+      assert.deepEqual(inner.at(-1), { assertVisible: "Notebooks" });
+      const erase = inner[0].runFlow.commands;
+      assert.equal(inner[0].runFlow.when.visible.id, "password-input");
+      assert.equal(erase[0].runFlow.when.visible, "Hide password");
+      assert.deepEqual(
+        erase.slice(1).map((c) => Object.keys(c)[0]),
+        ["tapOn", "eraseText", "runFlow", "tapOn", "eraseText", "runFlow"],
+      );
+      // iOS's save-password sheet: background and back, never a restart.
+      const sheet = cmds.find((c) => c.name === "runFlow" && c.arg?.when?.platform === "iOS");
+      assert.deepEqual(sheet.arg.commands, [
+        { pressKey: "Home" },
+        { launchApp: { stopApp: false } },
+      ]);
+      assert.equal(sheet.arg.when.notVisible, "Notebooks");
+    });
+
+    it("sign-in-keep.yaml runs its steps optional, then erases the password if Log In is still up", () => {
+      const body = parseAllDocuments(dr.signInKeepYaml())[1].toJS();
+      const steps = body.find((c) => c.runFlow?.file === "sign-in-keep-steps.yaml");
+      assert.equal(steps.runFlow.optional, true);
+      assert.equal(steps.runFlow.when.visible, "Log In");
+      const last = body.at(-1).runFlow;
+      assert.equal(last.when.visible.id, "password-input");
+      assert.equal(last.commands[0].runFlow.when.visible, "Hide password");
+      assert.deepEqual(last.commands.at(-1), { assertVisible: "Notebooks" });
+      assert.ok(last.commands.some((c) => c.eraseText === 100));
+    });
+
+    it("the session's sign-in wrapper erases the password when the sign-in fails", () => {
+      const text = dr.signInWrapperYaml();
+      const docs = parseAllDocuments(text);
+      const body = docs[1].toJS();
+      assert.equal(body[0].runFlow.file, "sign-in-clean.yaml");
+      assert.equal(body[0].runFlow.optional, true);
+      assert.ok(body[0].runFlow.env.SIGN_IN_PASSWORD);
+      assert.equal(body[1].runFlow.when.notVisible, "Notebooks");
+      assert.deepEqual(body[1].runFlow.commands.at(-1), { assertVisible: "Notebooks" });
+    });
+
+    it("a PR head without sign-in-clean.yaml: sign-in.yaml isn't a runFlow target, sign-in-keep still is", async () => {
+      rmSync(
+        path.join(
+          deviceRootFor(h.knobs, "ios"),
+          "apps",
+          "mobile",
+          "e2e",
+          "helpers",
+          "sign-in-clean.yaml",
+        ),
+      );
+      const plain = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: ../helpers/sign-in.yaml");
+      const keep = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      fakeSession({
+        flows: {
+          "01-plain.yaml": `# device-lane: no-sign-in\n${plain}`,
+          "02-keep.yaml": `# device-lane: no-sign-in\n${keep}`,
+        },
+        requests: ["flows/01-plain.yaml", "flows/02-keep.yaml"],
+      });
+      const { runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /sign-in\.yaml.*isn't one of the files runFlow may use/);
+      assert.match(h.results[1].text, /PASS/);
+      const helpers = path.join(runDir, "scenario-ios", "helpers");
+      assert.ok(!existsSync(path.join(helpers, "sign-in.yaml")));
+      assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
+      assert.match(h.session.input, /"signIn": null/);
+    });
+
+    it("Android: a backup-restore that can't reinstall the app stops the runs; the final pass reinstalls first", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "4";
+      const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join(
+        "\n",
+      );
+      fakeSession({
+        flows: {
+          "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`,
+          "02-r.seq.yaml": seq,
+          "03-nb.yaml": GOOD_FLOW,
+        },
+        requests: ["flows/02-r.seq.yaml", "flows/03-nb.yaml"],
+      });
+      const session = h.onRun;
+      let installs = 0;
+      let installsBeforeEnd = 0;
+      h.onRun = async (cmd, args, opts) => {
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
+        }
+        if (path.basename(cmd) === "adb" && args[2] === "install") {
+          installs += 1;
+          // The lane's own install works; every reinstall in the session fails.
+          if (installs > 1 && !h.sessionEnded) {
+            installsBeforeEnd += 1;
+            return {
+              code: 1,
+              stdout: "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n",
+              timedOut: false,
+            };
+          }
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      assert.match(h.results[0].text, /request 1 \(flows\/02-r\.seq\.yaml\): ERROR/);
+      assert.match(h.results[0].text, /the app is no longer installed/);
+      // The next request isn't run: it would fail at the lane's reset.
+      assert.match(h.results[1].text, /REFUSED/);
+      assert.match(h.results[1].text, /no longer installed/);
+      assert.ok(!callsOf("maestro").some((c) => c.cwd?.includes(`${path.sep}req-2${path.sep}`)));
+      // The probe's install and its recovery, both failed.
+      assert.equal(installsBeforeEnd, 2);
+      // The final pass installed the app again before its first row, and ran.
+      const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+      assert.deepEqual(
+        rows.map((r) => [r.name, r.status]),
+        [
+          ["scenario: 02-r.seq.yaml", "PASS"],
+          ["scenario: 03-nb.yaml", "PASS"],
+        ],
+      );
+    });
+
+    it("Android: when the final pass can't reinstall the app either, its rows say so and run nothing", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join(
+        "\n",
+      );
+      fakeSession({
+        flows: {
+          "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`,
+          "02-r.seq.yaml": seq,
+          "03-nb.yaml": GOOD_FLOW,
+        },
+        requests: ["flows/02-r.seq.yaml"],
+      });
+      const session = h.onRun;
+      let installs = 0;
+      h.onRun = async (cmd, args, opts) => {
+        const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+        if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+          if (args.includes("list")) return out("  * com.example/.Transport\n");
+          if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+          if (args.includes("enable")) return out("Backup Manager now enabled\n");
+          if (args.includes("backupnow")) {
+            return out(
+              "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+            );
+          }
+        }
+        if (path.basename(cmd) === "adb" && args[2] === "install") {
+          installs += 1;
+          if (installs > 1) return { code: 1, stdout: "Failure\n", timedOut: false };
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+      assert.deepEqual(
+        rows.map((r) => r.status),
+        ["ERROR", "ERROR"],
+      );
+      for (const r of rows) {
+        assert.match(r.failure, /^not run: the app is no longer installed/);
+        assert.equal(r.scenario, true);
+        assert.equal(r.dispatched, undefined);
+      }
+      // Probe install + recovery, then the final pass's two tries.
+      assert.equal(installs, 1 + 2 + 2);
+      assert.ok(!callsOf("maestro").some((c) => /final/.test(String(c.args[3]))));
+    });
+  });
+
+  it("Android: the final pass uses both reinstall attempts before its only row is marked not run", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    const seq = ["steps:", "  - flow: flows/01-a.yaml", "  - probe: backup-restore", ""].join("\n");
+    fakeSession({
+      flows: { "01-a.yaml": `# device-lane: skip\n${GOOD_FLOW}`, "02-r.seq.yaml": seq },
+      requests: ["flows/02-r.seq.yaml"],
+    });
+    const session = h.onRun;
+    let installs = 0;
+    h.onRun = async (cmd, args, opts) => {
+      const out = (stdout) => ({ code: 0, stdout, timedOut: false });
+      if (path.basename(cmd) === "adb" && args.includes("bmgr")) {
+        if (args.includes("list")) return out("  * com.example/.Transport\n");
+        if (args.includes("transport")) return out(`Selected transport ${args.at(-1)}\n`);
+        if (args.includes("enable")) return out("Backup Manager now enabled\n");
+        if (args.includes("backupnow")) {
+          return out(
+            "Package eu.drafto.mobile with result: Success\nBackup finished with result: Success\n",
+          );
+        }
+      }
+      if (path.basename(cmd) === "adb" && args[2] === "install") {
+        installs += 1;
+        // The lane's own install works; the probe's install and recovery
+        // fail, and so does the final pass's first try. Its second works.
+        if (installs >= 2 && installs <= 4) {
+          return { code: 1, stdout: "Failure\n", timedOut: false };
+        }
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({
+      scenarioSections: [{ heading: "Android", text: "1. step" }],
+    });
+    const rows = output.platforms.android.flows.filter((f) => f.name.startsWith("scenario: "));
+    assert.deepEqual(
+      rows.map((r) => [r.name, r.status]),
+      [["scenario: 02-r.seq.yaml", "PASS"]],
+    );
+    // Lane, probe + recovery, the final pass's two tries, the row's own probe.
+    assert.equal(installs, 1 + 2 + 2 + 1);
   });
 
   it("the last allowed run starts the grace, even with no further request", async () => {
