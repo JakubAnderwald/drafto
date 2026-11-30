@@ -287,6 +287,19 @@ describe("cleanDeviceAccount", () => {
     assert.equal(CLEANUP_LIMITS.maxDeletes, 500);
   });
 
+  it("a cut-off notes listing keeps every notebook and gives their budget to notes", async () => {
+    const notebooks = [nb(`NB ${RUN.first}`), nb(`NB ${RUN.first + 1}`)];
+    const notes = Array.from({ length: 5 }, () => note(notebooks[0], `Note ${RUN.first}`));
+    const sb = fakeSupabase({ email: EMAIL, password: PASSWORD, notebooks, notes });
+    // Notebooks: one page and an empty one. Notes: two pages of five, cut off.
+    const { r } = await clean(sb, { limits: { pageSize: 2, maxPages: 2, maxDeletes: 2 } });
+    assert.ok(r.errors.includes("list notes: stopped after 4 rows"), JSON.stringify(r));
+    assert.equal(r.notebooks, 0, "no notebook goes on a cut-off notes listing");
+    assert.equal(r.notes, 2, "the notebooks' unused slots go to notes");
+    assert.equal(sb.db.notebooks.length, 2);
+    assert.equal(sb.db.notes.length, 3);
+  });
+
   it("a dry run lists names and deletes nothing", async () => {
     const staleNb = nb("NB 1764000000", OLD);
     const sb = fakeSupabase({

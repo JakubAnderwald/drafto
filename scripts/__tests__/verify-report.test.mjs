@@ -3140,6 +3140,11 @@ describe("device lane: the supervisor's notes and its clean-up line", () => {
       deviceCleanupLine({ notebooks: 0, notes: 0, left: 0, errors: 0 }),
       "Cleanup: nothing to remove from the dev device account.",
     );
+    // Zero counts with errors (a failed sign-in, the time cap) aren't "nothing to remove".
+    assert.equal(
+      deviceCleanupLine({ notebooks: 0, notes: 0, files: 0, left: 0, errors: 1 }),
+      "Cleanup: incomplete, no deletion confirmed in the dev device account; 1 error (see device-output.json).",
+    );
     // The notes' attachment files, when there were any.
     assert.equal(
       deviceCleanupLine({ notebooks: 1, notes: 2, files: 1, left: 0, errors: 0 }),

@@ -3553,18 +3553,44 @@ export async function runCleanupCommand({ repoRoot, dryRun }, deps) {
   const problem = deviceAccountProblem(knobs.accountFile, deps.fs);
   if (problem) return { text: `device account file: ${problem}\n`, exitCode: 2 };
   const account = readDeviceAccount(knobs.accountFile, deps.fs);
-  const { cleanDeviceAccount } = await import("./device-cleanup.mjs");
-  const r = await cleanDeviceAccount(
-    {
-      account,
-      envText: readText(deps.fs, path.join(repoRoot, "apps", "mobile", ".env")),
-      range: null,
-      stale: true,
-      dryRun,
-      names: true,
-    },
-    { fetch: deps.fetch, nowMs: deps.nowMs },
-  );
+  // A real clean-up holds the device lock, as a run does through its own
+  // clean-up: a flow mustn't touch a note whose files are being removed. A
+  // dry run deletes nothing and needs no lock.
+  const lockFile = deviceLockPath(knobs);
+  if (!dryRun) {
+    if (!volumeMounted(deps.fs, knobs.volume)) {
+      return { text: `device lock: ${knobs.volume} isn't mounted\n`, exitCode: 2 };
+    }
+    let took;
+    try {
+      took = takePidLock(lockFile, deps.pid, deps);
+    } catch (err) {
+      return { text: `device lock: ${err.message}\n`, exitCode: 2 };
+    }
+    if (!took.ok) {
+      return {
+        text: `device lock: a device run holds it (pid ${took.holder ?? "?"}); try again when it ends\n`,
+        exitCode: 2,
+      };
+    }
+  }
+  let r;
+  try {
+    const { cleanDeviceAccount } = await import("./device-cleanup.mjs");
+    r = await cleanDeviceAccount(
+      {
+        account,
+        envText: readText(deps.fs, path.join(repoRoot, "apps", "mobile", ".env")),
+        range: null,
+        stale: true,
+        dryRun,
+        names: true,
+      },
+      { fetch: deps.fetch, nowMs: deps.nowMs },
+    );
+  } finally {
+    if (!dryRun) releasePidLock(lockFile, deps.pid, deps);
+  }
   const secrets = { password: account.password };
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   const what =

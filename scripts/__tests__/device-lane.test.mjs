@@ -3532,6 +3532,29 @@ describe("cleanup CLI", () => {
     );
   });
 
+  it("refuses while a device run holds the lock; a dry run needs no lock", async () => {
+    seedStale();
+    const lock = path.join(h.volume, "drafto-device.lock");
+    writeFileSync(lock, "4242\n");
+    h.alive.add(4242);
+    const out = await main(["cleanup", "--stale", "--repo-root", h.repoRoot], h.deps);
+    assert.deepEqual(out, {
+      text: "device lock: a device run holds it (pid 4242); try again when it ends\n",
+      exitCode: 2,
+    });
+    assert.equal(h.supabase.requests.length, 0);
+    assert.equal(readFileSync(lock, "utf8"), "4242\n", "the run's lock is left alone");
+    const dry = await main(["cleanup", "--stale", "--dry-run", "--repo-root", h.repoRoot], h.deps);
+    assert.equal(dry.exitCode, 0);
+    assert.equal(h.supabase.requests.filter((q) => q.method === "DELETE").length, 0);
+    // The run ends: the clean-up takes the lock, and gives it back.
+    h.alive.delete(4242);
+    const done = await main(["cleanup", "--stale", "--repo-root", h.repoRoot], h.deps);
+    assert.equal(done.exitCode, 0, done.text);
+    assert.equal(h.supabase.db.notebooks.length, 1);
+    assert.ok(!existsSync(lock), "released");
+  });
+
   it("needs --stale, and names an account problem without a request", async () => {
     await assert.rejects(main(["cleanup", "--repo-root", h.repoRoot], h.deps), /needs --stale/);
     chmodSync(h.account, 0o644);

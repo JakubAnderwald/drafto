@@ -942,10 +942,14 @@ export function deviceCleanupLine(cleanup) {
   const withFiles = files
     ? ` (with ${countText(files, "attachment file", "attachment files")})`
     : "";
+  // Zero counts with errors (a failed sign-in, the time cap) prove nothing:
+  // rows may remain. "Nothing to remove" only for a clean empty result.
   const removed =
     notebooks || notes || files
       ? `removed ${rows}${withFiles} from the dev device account`
-      : "nothing to remove from the dev device account";
+      : errors
+        ? "incomplete, no deletion confirmed in the dev device account"
+        : "nothing to remove from the dev device account";
   const extra = [];
   if (left) extra.push(`${countText(left, "row", "rows")} left for the next run`);
   if (errors) extra.push(`${countText(errors, "error", "errors")} (see device-output.json)`);

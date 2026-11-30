@@ -403,9 +403,11 @@ export async function cleanDeviceAccount(o, deps = {}) {
     let runNotebooks = take(pick.runNotebooks);
     let staleNotebooks = take(pick.staleNotebooks);
     // A cut-off notes listing can't say which notes (and files) a notebook
-    // would take with it: then no notebook goes this time.
+    // would take with it: then no notebook goes this time, and their slots go
+    // back to the budget for notes, so a backlog still shrinks.
     if (notes.truncated) {
       out.left += runNotebooks.length + staleNotebooks.length;
+      budget += runNotebooks.length + staleNotebooks.length;
       runNotebooks = [];
       staleNotebooks = [];
     }
