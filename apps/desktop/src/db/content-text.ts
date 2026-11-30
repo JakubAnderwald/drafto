@@ -18,5 +18,17 @@ export function contentTextFor(content: string | null | undefined): string | nul
   } catch {
     return content;
   }
+  return contentTextOfParsed(parsed, content);
+}
+
+/**
+ * `contentTextFor` for content that is already parsed, such as a pulled row's
+ * jsonb, given with its serialized form. A bare JSON value (`42`, `true`,
+ * `null`, `"text"`) isn't an editor document: desktop's note loader shows it as
+ * its raw text, so that text is kept, as it is for content that isn't JSON.
+ * Arrays and objects go through `extractTextFromContent`.
+ */
+export function contentTextOfParsed(parsed: unknown, serialized: string): string {
+  if (parsed === null || typeof parsed !== "object") return serialized;
   return extractTextFromContent(parsed);
 }

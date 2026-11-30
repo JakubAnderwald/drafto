@@ -1,5 +1,5 @@
 // Byte-identical in apps/{mobile,desktop}/__tests__/db/; keep the two in sync.
-import { contentTextFor } from "@/db/content-text";
+import { contentTextFor, contentTextOfParsed } from "@/db/content-text";
 
 /** Structural tokens of BlockNote JSON that must never reach the search column. */
 const STRUCTURAL_TOKENS = [
@@ -156,7 +156,29 @@ describe("contentTextFor", () => {
     expect(contentTextFor("[]")).toBe("");
   });
 
-  it("returns an empty string, never null, for JSON null", () => {
-    expect(contentTextFor("null")).toBe("");
+  it.each(["42", "true", "null", '"just words"'])(
+    "returns the bare JSON value %s as its raw text, which the editor shows",
+    (content) => {
+      expect(contentTextFor(content)).toBe(content);
+    },
+  );
+});
+
+describe("contentTextOfParsed", () => {
+  it("extracts the visible text of an already-parsed document", () => {
+    expect(contentTextOfParsed(BLOCKNOTE_DOC, JSON.stringify(BLOCKNOTE_DOC))).toBe(
+      "Hello world site Alpha Beta",
+    );
   });
+
+  it("returns an empty string for an empty array", () => {
+    expect(contentTextOfParsed([], "[]")).toBe("");
+  });
+
+  it.each([42, true, "just words"])(
+    "returns the serialized form of the bare JSON value %j",
+    (value) => {
+      expect(contentTextOfParsed(value, JSON.stringify(value))).toBe(JSON.stringify(value));
+    },
+  );
 });

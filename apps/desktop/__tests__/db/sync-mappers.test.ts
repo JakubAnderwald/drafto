@@ -291,6 +291,23 @@ describe("sync pull/push behavior", () => {
       await syncDatabase(mockDb);
     });
 
+    it("maps a note whose content is a bare JSON value to that raw text", async () => {
+      expect.assertions(2);
+      // The note loader shows a non-document value as its raw text, so search
+      // matches that text.
+      setupPullMocks([], [{ ...sampleNoteRow, content: 42 }]);
+
+      mockSynchronize.mockImplementation(async (opts: SynchronizeOpts) => {
+        const result = await opts.pullChanges({ lastPulledAt: null });
+        const note = result.changes.notes.updated[0] as Record<string, unknown>;
+
+        expect(note.content).toBe("42");
+        expect(note.content_text).toBe("42");
+      });
+
+      await syncDatabase(mockDb);
+    });
+
     it("maps attachment rows with local_uri=null and upload_status=uploaded", async () => {
       setupPullMocks([], [], [sampleAttachmentRow]);
 

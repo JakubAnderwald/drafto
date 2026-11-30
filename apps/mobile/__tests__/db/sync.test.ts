@@ -335,6 +335,13 @@ describe("pullChanges", () => {
 
       expect(note.content_text).toBe("");
     });
+
+    it("keeps a bare JSON value as its raw text, as the editor shows it", async () => {
+      const note = await pulledNote("just words");
+
+      expect(note.content).toBe('"just words"');
+      expect(note.content_text).toBe('"just words"');
+    });
   });
 });
 

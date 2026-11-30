@@ -4,16 +4,11 @@ import { synchronize } from "@nozbe/watermelondb/sync";
 import type { Database as WMDatabase } from "@nozbe/watermelondb";
 import type { SyncPullResult, SyncPushResult } from "@nozbe/watermelondb/sync";
 
-import {
-  contentUsageFromError,
-  extractTextFromContent,
-  isContentQuotaError,
-  isVisibleRemoteChange,
-} from "@drafto/shared";
+import { contentUsageFromError, isContentQuotaError, isVisibleRemoteChange } from "@drafto/shared";
 import type { Database, StorageUsage } from "@drafto/shared";
 
 import { flushActivityDays, invalidateActivityDays, markAppOpened } from "@/db/activity-days";
-import { contentTextFor } from "@/db/content-text";
+import { contentTextFor, contentTextOfParsed } from "@/db/content-text";
 import { clientTag, supabase } from "@/lib/supabase";
 
 type NotebookRow = Database["public"]["Tables"]["notebooks"]["Row"];
@@ -55,15 +50,16 @@ function changedLocally(raw: { _changed?: unknown }, column: string): boolean {
 }
 
 function mapNoteRow(row: NoteRow): SyncRecord {
+  const content = row.content ? JSON.stringify(row.content) : null;
   return {
     id: row.id,
     remote_id: row.id,
     notebook_id: row.notebook_id,
     user_id: row.user_id,
     title: row.title,
-    content: row.content ? JSON.stringify(row.content) : null,
+    content,
     // Local-only search text (ADR-0110); pushNoteChanges never sends it.
-    content_text: row.content ? extractTextFromContent(row.content) : null,
+    content_text: content === null ? null : contentTextOfParsed(row.content, content),
     is_trashed: row.is_trashed,
     trashed_at: row.trashed_at ? toTimestamp(row.trashed_at) : null,
     created_at: toTimestamp(row.created_at),
