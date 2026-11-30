@@ -160,7 +160,7 @@ the network.
 
 | Concern                                | Path                                                                                                           |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Mobile schema (version 2)              | `apps/mobile/src/db/schema.ts`                                                                                 |
+| Mobile schema (version 4)              | `apps/mobile/src/db/schema.ts`                                                                                 |
 | Mobile migrations                      | `apps/mobile/src/db/migrations.ts`                                                                             |
 | Mobile WatermelonDB instance           | `apps/mobile/src/db/index.ts`                                                                                  |
 | Mobile models                          | `apps/mobile/src/db/models/{notebook,note,attachment}.ts`                                                      |
@@ -343,9 +343,15 @@ it. This file is hand-maintained, not generated: when a column changes, update
 **Conflict resolution (per ADR 0010, refined by ADR 0048):**
 
 - The `conflictResolver` callback in `syncDatabase()` returns the `resolved`
-  record WatermelonDB hands it unchanged. That record takes the remote values,
-  except for the columns this device changed since its last push, which keep
-  their local values (the next push then writes them to the server).
+  record WatermelonDB hands it. That record takes the remote values, except for
+  the columns this device changed since its last push, which keep their local
+  values (the next push then writes them to the server). One adjustment: when
+  this device changed a note's `content`, the callback re-derives the local-only
+  `content_text` from the resolved `content`
+  ([ADR-0110](../adr/0110-native-search-derived-content-text.md)). An edit that
+  keeps the visible text (bold, a heading, an image) leaves `content_text` out
+  of the changed columns, so without this the resolution would pair local
+  `content` with the remote `content_text`.
 - WatermelonDB calls the resolver for every pulled record that differs from its
   local copy, including the echo of this device's own push (new `updated_at`,
   jsonb keys re-sorted). So the callback counts only `isVisibleRemoteChange`
