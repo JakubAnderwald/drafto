@@ -7,10 +7,12 @@
  * Identical in apps/mobile/__tests__/db and apps/desktop/__tests__/db.
  */
 import { Database, Q } from "@nozbe/watermelondb";
+import type { Query } from "@nozbe/watermelondb";
 import type { Clause } from "@nozbe/watermelondb/QueryDescription";
 import LokiJSAdapter from "@nozbe/watermelondb/adapters/lokijs";
 import { setGenerator } from "@nozbe/watermelondb/utils/common/randomId";
 
+import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { contentTextFor } from "@/db/content-text";
 import { migrations } from "@/db/migrations";
 import { Attachment } from "@/db/models/attachment";
@@ -126,10 +128,10 @@ async function matching(db: Database, ...clauses: Clause[]): Promise<string[]> {
   return notes.map((note) => note.id).sort();
 }
 
-/** The query `useSearch` runs, in its result order. */
-async function search(db: Database, term: string): Promise<string[]> {
+/** The query `useSearch` runs. */
+function searchQuery(db: Database, term: string): Query<Note> {
   const sanitized = Q.sanitizeLikeString(term);
-  const notes = await db
+  return db
     .get<Note>("notes")
     .query(
       Q.experimentalJoinTables(["notebooks"]),
@@ -140,9 +142,56 @@ async function search(db: Database, term: string): Promise<string[]> {
       ),
       Q.sortBy("updated_at", Q.desc),
       Q.take(SEARCH_RESULT_LIMIT),
-    )
-    .fetch();
+    );
+}
+
+/** Ids of the notes the `useSearch` query finds, in its result order. */
+async function search(db: Database, term: string): Promise<string[]> {
+  const notes = await searchQuery(db, term).fetch();
   return notes.map((note) => note.id);
+}
+
+/** The slice of the Loki store the backfill's UPDATEs touch. */
+interface LokiNotesRow {
+  content_text: string | null;
+}
+interface LokiStore {
+  getCollection(name: "notes"): {
+    by(field: "id", id: string): LokiNotesRow;
+    update(row: LokiNotesRow): void;
+  };
+}
+
+/**
+ * The backfill writes with SQL, which LokiJS can't run, so this replays each of
+ * its `update notes set content_text = ? where id = ?` statements on the Loki
+ * store. Returns a function that restores the adapter.
+ */
+function runBackfillSqlOnLoki(db: Database): () => void {
+  const { adapter } = db;
+  const unsafeExecute = adapter.unsafeExecute.bind(adapter);
+  const spy = jest.spyOn(adapter, "unsafeExecute").mockImplementation((work) => {
+    if (!("sqls" in work)) return unsafeExecute(work);
+    return unsafeExecute({
+      loki: (loki: LokiStore) => {
+        const notes = loki.getCollection("notes");
+        for (const [, [text, id]] of work.sqls) {
+          const row = notes.by("id", String(id));
+          row.content_text = typeof text === "string" ? text : null;
+          notes.update(row);
+        }
+      },
+    });
+  });
+  return () => spy.mockRestore();
+}
+
+/** Waits for `done`, letting LokiJS's queued work run in between. */
+async function waitUntil(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 50 && !done(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  expect(done()).toBe(true);
 }
 
 let db: Database;
@@ -223,6 +272,45 @@ describe("notes.content_text search", () => {
       expect(results[0]).toBe(`bulk-${SEARCH_RESULT_LIMIT + 4}`);
       expect(results).not.toContain(NOTE_B);
     });
+  });
+
+  it("re-runs a search observed before the backfill, so it finds the filled note", async () => {
+    // A note from before schema v4: content, but no content_text yet.
+    await db.write(async () => {
+      await db.get<Note>("notes").create((note) => {
+        note._raw.id = "note-old";
+        note.remoteId = "note-old";
+        note.notebookId = NOTEBOOK_ID;
+        note.userId = USER_ID;
+        note.title = "Survey";
+        note.content = blockNoteDoc("Zebra crossing count");
+        note.contentText = null;
+        note.isTrashed = false;
+        note.updatedAt = new Date(500);
+      });
+    });
+    const old = await db.get<Note>("notes").find("note-old");
+    const rawBefore = { ...old._raw };
+
+    const emissions: string[][] = [];
+    const subscription = searchQuery(db, "zebra")
+      .observe()
+      .subscribe((notes) => emissions.push(notes.map((note) => note.id)));
+    await waitUntil(() => emissions.length === 1);
+    expect(emissions).toEqual([[]]);
+
+    const restore = runBackfillSqlOnLoki(db);
+    try {
+      await expect(backfillNoteContentText(db)).resolves.toBe(1);
+      await waitUntil(() => emissions.length === 2);
+    } finally {
+      restore();
+      subscription.unsubscribe();
+    }
+
+    expect(emissions[1]).toEqual(["note-old"]);
+    // Only content_text changed: updated_at, _status and _changed are as they were.
+    expect(old._raw).toEqual({ ...rawBefore, content_text: "Zebra crossing count" });
   });
 
   it("keeps content_text null for a note with no content", async () => {

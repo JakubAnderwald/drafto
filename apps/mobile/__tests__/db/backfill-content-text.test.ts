@@ -18,6 +18,8 @@ type FakeNote = {
 
 type SqlOperations = { sqls: [string, unknown[]][] };
 
+type Notification = [string, { record: FakeNote; type: string }[]][];
+
 function makeNote(id: string, content: string | null): FakeNote {
   return {
     id,
@@ -63,8 +65,13 @@ function makeDb(chunks: FakeNote[][]) {
   const get = jest.fn<{ query: typeof query }, [string]>(() => ({ query }));
   const write = jest.fn<Promise<unknown>, [() => Promise<unknown>, string?]>((work) => work());
   const unsafeExecute = jest.fn<Promise<void>, [SqlOperations]>().mockResolvedValue(undefined);
-  const fake = { write, get, adapter: { unsafeExecute } };
-  return { database: fake as unknown as Database, write, get, query, unsafeExecute };
+  const notify = jest.fn<void, [Notification]>();
+  const fake = { write, get, adapter: { unsafeExecute }, _notify: notify };
+  return { database: fake as unknown as Database, write, get, query, unsafeExecute, notify };
+}
+
+function updatedNotification(notes: FakeNote[]): Notification {
+  return [["notes", notes.map((record) => ({ record, type: "updated" }))]];
 }
 
 function expectedSqls(notes: FakeNote[]): SqlOperations {
@@ -222,15 +229,103 @@ describe("backfillNoteContentText", () => {
   it("stops instead of looping when a chunk comes back unchanged", async () => {
     const stuck = makeNotes(BACKFILL_CHUNK_SIZE, "stuck");
     // An UPDATE that wrote nothing would hand the same rows back every time.
-    const { database, write, unsafeExecute } = makeDb([stuck, stuck, stuck]);
+    const { database, write, unsafeExecute, notify } = makeDb([stuck, stuck, stuck]);
 
     const filled = await backfillNoteContentText(database);
 
     expect(filled).toBe(BACKFILL_CHUNK_SIZE);
     expect(write).toHaveBeenCalledTimes(2);
     expect(unsafeExecute).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy.mock.calls[0][0]).toMatch(/^\[Backfill\].*not updated/);
+  });
+
+  it("notifies each filled chunk as updated notes, once the raw rows are patched", async () => {
+    const fullChunk = makeNotes(BACKFILL_CHUNK_SIZE, "full");
+    const shortChunk = makeNotes(2, "short");
+    const { database, notify } = makeDb([fullChunk, shortChunk]);
+    // Observers re-run their queries inside the notification, so the filled
+    // text has to be on the cached rows by then.
+    const patchedWhenNotified: boolean[] = [];
+    notify.mockImplementation((changes) => {
+      patchedWhenNotified.push(
+        changes[0][1].every(({ record }) => record._raw.content_text !== null),
+      );
+    });
+
+    await backfillNoteContentText(database);
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenNthCalledWith(1, updatedNotification(fullChunk));
+    expect(notify).toHaveBeenNthCalledWith(2, updatedNotification(shortChunk));
+    expect(patchedWhenNotified).toEqual([true, true]);
+  });
+
+  it("sends no notification when no row needs filling", async () => {
+    const { database, notify } = makeDb([[]]);
+
+    await backfillNoteContentText(database);
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("sends no notification for a chunk whose UPDATE failed", async () => {
+    const { database, unsafeExecute, notify } = makeDb([makeNotes(2, "fail")]);
+    unsafeExecute.mockRejectedValueOnce(new Error("disk I/O error"));
+
+    await backfillNoteContentText(database);
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("yields to the event loop after a full chunk, outside database.write", async () => {
+    const { database, write } = makeDb([makeNotes(BACKFILL_CHUNK_SIZE, "full"), makeNotes(2, "b")]);
+    let writing = false;
+    write.mockImplementation(async (work) => {
+      writing = true;
+      try {
+        return await work();
+      } finally {
+        writing = false;
+      }
+    });
+    const yieldedInsideWrite: boolean[] = [];
+    const timeoutSpy = jest.spyOn(globalThis, "setTimeout");
+    timeoutSpy.mockImplementation(((handler: () => void) => {
+      yieldedInsideWrite.push(writing);
+      handler();
+      return 0;
+    }) as unknown as typeof setTimeout);
+
+    try {
+      await backfillNoteContentText(database);
+
+      expect(timeoutSpy).toHaveBeenCalledTimes(1);
+      expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 0);
+      expect(yieldedInsideWrite).toEqual([false]);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(timeoutSpy.mock.invocationCallOrder[0]).toBeGreaterThan(
+        write.mock.invocationCallOrder[0],
+      );
+      expect(timeoutSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        write.mock.invocationCallOrder[1],
+      );
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it("doesn't yield after an empty or a short chunk", async () => {
+    const timeoutSpy = jest.spyOn(globalThis, "setTimeout");
+    try {
+      await backfillNoteContentText(makeDb([[]]).database);
+      await backfillNoteContentText(makeDb([makeNotes(3, "short")]).database);
+
+      expect(timeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it("returns what it filled before a later chunk fails", async () => {
