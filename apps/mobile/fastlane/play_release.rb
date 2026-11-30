@@ -378,7 +378,9 @@ module PlayRelease
                          "with resume:true"
         end
         newer = newer_live_releases(releases, release, code)
-        if status == IN_PROGRESS && !newer.empty?
+        # Any resume, staged or to everyone: the lane writes only this release
+        # to the track, so the newer one would be dropped.
+        unless newer.empty?
           named = newer.map { |other| "#{Array(other.version_codes).map(&:to_i).max} (#{other.status})" }.join(", ")
           raise Refused, "Version code #{code} is halted under a newer production release, #{named}. Play resumes a " \
                          "halted release under a newer one only to everyone, never to a staged fraction, and this " \

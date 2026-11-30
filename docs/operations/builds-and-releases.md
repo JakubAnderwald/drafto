@@ -483,7 +483,7 @@ cd apps/mobile && pnpm release:rollout:android version_code:95 rollout:0.5 resum
   - a **halted** release, unless you pass `resume:true`. Someone halted it on purpose,
     so resuming it has to be a deliberate step. A resumed release goes to every
     production country (see [Country targeting](#country-targeting));
-  - a staged resume of a halted release while a newer non-draft release is on
+  - any resume of a halted release while a newer non-draft release is on
     production. Play then allows only a resume to everyone, which this lane cannot
     write without dropping the newer release. Halt or raise the newer release instead,
     or resume the halted one from the Play Console;

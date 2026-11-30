@@ -1230,10 +1230,10 @@ describe("PlayRelease.set_rollout", { skip: !HAS_RUBY && "no ruby" }, () => {
     assert.match(lower.error, /does not lower/);
   });
 
-  it("refuses a staged resume of a halted release under a newer one", () => {
+  it("refuses any resume of a halted release under a newer one", () => {
     // Review finding: Play resumes a halted release under a newer one only to
     // everyone, and the lane writes only the halted release, which would drop
-    // the newer one from the track.
+    // the newer one from the track, whether the resume is staged or full.
     const staged = setRollout(
       `prod(rel(95, "halted"), rel(96, "inProgress", 0.1))`,
       `, version_code: 95, rollout: 0.5, resume: true`,
@@ -1245,6 +1245,18 @@ describe("PlayRelease.set_rollout", { skip: !HAS_RUBY && "no ruby" }, () => {
     assert.match(staged.error, /resume 95 to everyone from the Play Console$/);
     assert.equal(writes(staged.calls).length, 0);
     assert.equal(names(staged.calls).at(-1), "abort");
+
+    // A resume to everyone (rollout:1) would drop the newer release too.
+    const full = setRollout(
+      `prod(rel(95, "halted"), rel(96, "inProgress", 0.1))`,
+      `, version_code: 95, rollout: 1, resume: true`,
+    );
+    assert.match(
+      full.error,
+      /Version code 95 is halted under a newer production release, 96 \(inProgress\)/,
+    );
+    assert.equal(writes(full.calls).length, 0);
+    assert.equal(names(full.calls).at(-1), "abort");
 
     // A newer draft serves nobody, so a staged resume is not refused.
     const draftAbove = setRollout(
