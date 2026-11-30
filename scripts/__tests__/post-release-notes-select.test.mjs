@@ -615,11 +615,13 @@ describe("App Store promote lanes", () => {
       assert.match(
         lane,
         new RegExp(
-          `if submit\\r?\\n\\s+assert_submitted_for_review!\\(asc_platform: "${f.ascPlatform}", ` +
+          `if submit\\r?\\n\\s+verified = assert_submitted_for_review!\\(asc_platform: "${f.ascPlatform}", ` +
             `app_identifier: ${f.appIdentifier},`,
         ),
         "promote must check the submission happened, only on a submitting run",
       );
+      // DRAFTO_RESULT reports a submission the lookup could not see as "unverified".
+      assert.match(lane, /submitted = verified \? true : "unverified"/);
       const uploadAt = lane.indexOf("upload_to_app_store(");
       const assertAt = lane.indexOf("assert_submitted_for_review!(");
       const successAt = lane.indexOf("UI.success(");

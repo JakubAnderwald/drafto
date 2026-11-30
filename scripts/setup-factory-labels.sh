@@ -14,7 +14,9 @@
 # factory-failure are kill-switch / failure-trap signals; driver:interactive
 # marks a card an interactive session owns (ADR-0091); factory-oversize
 # flags a plan whose size estimate suggests a split (ADR-0083);
-# oversize-approved lets such a card be implemented as-is (ADR-0103); and
+# oversize-approved lets such a card be implemented as-is (ADR-0103);
+# release-train marks the production release train's Release issue, and
+# prod-migrated is its migration gate; and
 # factory-split marks a card the factory split into sub-cards (ADR-0104).
 
 set -euo pipefail
@@ -56,7 +58,9 @@ LABELS=(
   "status:testing|F9A825|Factory is running automated verification before In Test."
   "status:in-test|006B75|Vercel preview ready; awaiting human approval to ship."
   "status:approved|0E8A16|Approved for release; factory will merge + dispatch."
-  "status:released|2E7D32|Merged + beta channels dispatched (Phase D)."
+  "status:on-beta|D4C5F9|Merged; waiting for the release train to ship it to production."
+  "status:releasing|F9D0C4|Release train approved; the stores and drafto.eu are rolling out."
+  "status:released|2E7D32|Merged + beta channels dispatched (Phase D); with the release train on, live in production."
   "status:done|0E8A16|Final acceptance from reporter; issue closed."
   "status:blocked|B60205|Spec incomplete, retry budget exhausted, or hard gate."
 
@@ -68,6 +72,13 @@ LABELS=(
   "factory-device-run|0E8A16|Run the device lane (Android emulator + iOS simulator) on this card's PR head now (ADR-0106)."
   "oversize-approved|0052CC|Lets the factory implement this oversize card as-is, without a split (ADR-0103)."
   "factory-failure|B60205|Filed by the factory failure trap when a run errors out."
+
+  # Release train (FACTORY_TRAIN). release-train marks the Release issue,
+  # which every factory mode skips like a card under factory-pause; on it,
+  # Approved means production approval. prod-migrated is the operator's word
+  # that the train's migrations are already pushed to the prod database.
+  "release-train|5319E7|A Release issue: the production release train; the factory never merges it as a card."
+  "prod-migrated|0052CC|Operator pushed this release train's migrations to the prod database."
 
   # Planning signals — set and cleared by the factory from the plan's size
   # estimate (ADR-0083), and set when it files a split (ADR-0104).

@@ -151,6 +151,27 @@ None of these spends an attempt: main CI red or pending, a build root in use or 
 
 **After a give-up:** fix the cause, then run `node scripts/lib/state-cli.mjs reset-release-attempts <n>` on the Mac mini and remove the label. Alternatively, ship by hand (`cd apps/mobile && pnpm release:beta:android|ios`, or `git pull && pnpm install && cd apps/desktop && pnpm release:beta` for desktop). The nightly log lists every platform's outcome under `Phase 4:`. Lane logs are in `logs/support-release/`.
 
+### Fixes and the release train
+
+While the dark factory's production release train is on (`FACTORY_TRAIN=1`, [ADR-0109](../adr/0109-production-release-train.md)), a merged fix doesn't reach drafto.eu at merge: Vercel stages the deployment, and the train promotes it once its Release issue is approved and the stores have released. So the closed/completed email changes:
+
+- `github-sync.mjs state-change-info` adds `webShipsOnMerge` to its output: `false` while the train's state file says `enabled: true` or `webStaged: true`, otherwise `true`. The train sets `webStaged` once it sees Vercel's auto-assignment off. Turning the train off (`enabled: false`) leaves it set, because merges still don't reach drafto.eu then. Only `release-train.mjs unstage-web` clears it, after it has turned auto-assignment back on and confirmed drafto.eu serves `main`. `support-agent.sh --state-sync` copies it into the `github_state_change` bundle, because `build-bundle.mjs` passes on only the fields it knows.
+- `state-change-info` also adds `liveNoticeFollows`: `true` only when the state file was read, parsed as an object and says `enabled: true`, so the train is on and its "Now live" comment will follow. It is `false` when the train is off (staged or not), or the file is corrupt or unverifiable. `support-agent.sh` copies it into the bundle the same way.
+- A closed/completed issue gets one of three emails. A missing field counts as `false`.
+  - "We've fixed this — live on drafto.eu now." when `webShipsOnMerge` is `true` and the fix touched web.
+  - "We've fixed this.", with no release timing and no promised email, when the fix touched web, `webShipsOnMerge` isn't `true` and `liveNoticeFollows` isn't `true`: web is still staged with the train off, or the state can't be verified, so nothing is scheduled to tell the customer when it goes live.
+  - "We've fixed this. It'll go out with our next release; we'll email you when it's live." for every other one: a web fix while the train is on, and any fix that didn't touch web.
+- When the train ships, its "Now live" comment on the issue names each platform the fix reached and carries `<!-- drafto-progress -->`, so `--comment-sync` emails it to the customer.
+
+The factory writes `enabled` (and the train `webStaged`) into `logs/release-train.json`, in its own checkout, and the support agent runs from the primary one. So the reader reads exactly one file:
+
+1. `DRAFTO_RELEASE_TRAIN_STATE_FILE`, if set;
+2. otherwise the factory checkout's `logs/release-train.json`. That checkout is `DRAFTO_FACTORY_CHECKOUT`, else `<DRAFTO_BUILDS_VOLUME_DIR, or /Volumes/DraftoFactory>/drafto-factory`.
+
+It never falls back to this checkout's `logs/release-train.json`: only the factory loop keeps the file current, so a copy in the primary checkout can only be stale.
+
+A missing file means the train is off only when it proves the train never ran: the file was named by `--train-state-file` or `DRAFTO_RELEASE_TRAIN_STATE_FILE` and its directory exists, or the factory checkout is there without one. A named file whose directory is missing (a pin onto a locked build volume) can't be verified either: it counts as on and staged, with `unverifiable: true`. When the factory checkout itself is missing (the build volume is locked or unmounted, [ADR-0060](../adr/0060-dedicated-factory-build-volume.md)), the state can't be verified, whatever the primary checkout holds: it counts as on and staged, and the output adds `unverifiable: true`. So does a missing file whose directory has gone by the time the read fails (the volume unmounted between the check and the read). A file that exists but can't be read or parsed, or a path through a regular file, also counts as on and staged, with `liveNoticeFollows: false`, so a web fix is never called live and no later email is promised. `node scripts/lib/github-sync.mjs release-train-enabled` prints `{enabled, webStaged, webShipsOnMerge, liveNoticeFollows, path}`, plus `unverifiable: true` when it applies.
+
 ### Account-deletion and data-rights requests
 
 `support@drafto.eu` is the published email fallback for deleting a Drafto account. The public page [drafto.eu/account/delete](https://drafto.eu/account/delete), `/support`, `/privacy` and the store privacy policy (`apps/mobile/store/metadata/privacy-policy.md`) all send people who no longer have the app here. Publish no other address for this: `support@drafto.eu` is the mailbox the agent polls, so only mail sent here reaches the escalation rule below. Users who can still sign in delete their account instantly in the app; see [`auth.md` → Account deletion](./auth.md#account-deletion).
@@ -179,7 +200,7 @@ The golden fixture `scripts/__fixtures__/support-emails/06-account-deletion-requ
 ## Cross-platform notes
 
 - The agent itself does not touch `apps/**` or `packages/**`. It's a pure scripts-layer system on top of `gh` + the Zoho REST API.
-- `scripts/comment-released-issues.mjs` is wired into both `apps/mobile/fastlane/Fastfile` and `apps/desktop/fastlane/Fastfile` after each Fastlane lane's `post_release_notes` step. Web releases (Vercel auto-deploy on merge) are announced via the `closed/completed` state-sync email, which mentions "Live on drafto.eu now." when the closing PR touched `apps/web`.
+- `scripts/comment-released-issues.mjs` is wired into both `apps/mobile/fastlane/Fastfile` and `apps/desktop/fastlane/Fastfile` after each Fastlane lane's `post_release_notes` step. Web releases (Vercel auto-deploy on merge) are announced via the `closed/completed` state-sync email, which mentions "Live on drafto.eu now." when the closing PR touched `apps/web`. With the release train on, that email says the fix goes out with the next release instead, and the train's own "Now live" comment announces web and the stores ([Fixes and the release train](#fixes-and-the-release-train)).
 
 ---
 

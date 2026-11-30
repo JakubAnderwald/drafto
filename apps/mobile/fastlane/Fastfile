@@ -7,6 +7,9 @@ default_platform(:android)
 PACKAGE_NAME = "eu.drafto.mobile"
 PROJECT_ROOT = File.expand_path("..", __dir__)
 
+require "json"
+require "open3"
+
 # Google Play track helpers (version code across tracks, track labels). Kept in a
 # plain Ruby file so scripts/__tests__/play-release.test.mjs can test them.
 require File.expand_path("play_release.rb", __dir__)
@@ -613,6 +616,10 @@ end
 # not verify": deliver already returned without raising, so that only warns and
 # names what to check in App Store Connect. The lane fails only when App Store
 # Connect answers and still has no submission for this version.
+#
+# Returns true when App Store Connect showed the submission and false when it
+# could not be verified, so a lane's DRAFTO_RESULT can report "unverified"
+# instead of claiming a submission nobody saw.
 def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
   platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
   attempts = 4
@@ -624,7 +631,7 @@ def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
     lookup = review_submission_for_version(platform: platform, app_identifier: app_identifier, app_version: app_version)
     if lookup[:matched]
       UI.success("App Store Connect has #{app_identifier} #{app_version} (#{asc_platform}) in review submission #{lookup[:matched].id} (#{lookup[:matched].state})")
-      return
+      return true
     end
     UI.message("Review submission for #{app_identifier} #{app_version} (#{asc_platform}) not confirmed yet (attempt #{attempt + 1}/#{attempts})") if attempt < attempts - 1
   end
@@ -636,7 +643,7 @@ def assert_submitted_for_review!(asc_platform:, app_identifier:, app_version:)
       "App Store Connect → Apps → #{app_identifier} → #{asc_platform} version #{app_version}: it should read " \
       "Waiting for Review. If it still reads Prepare for Submission, submit it there or re-run the lane."
     )
-    return
+    return false
   end
 
   others = lookup[:others].empty? ? "none" : lookup[:others].join(", ")
@@ -806,6 +813,263 @@ rescue PlayRelease::TrackUnreadable => e
   UI.user_error!(e.message)
 end
 
+# ---------- release train: results, tag guard, store status ----------
+
+# The release-train engine (scripts/lib/release-train.mjs) runs the promote,
+# rollout, halt, status and phased-release lanes from bash and reads what they
+# did from the LAST stdout line that starts with this prefix, followed by one
+# JSON object. Printed with $stdout.puts, not UI.message, which would prefix a
+# timestamp. A lane prints it only once it has done what the line reports, so a
+# failed lane prints none.
+DRAFTO_RESULT_PREFIX = "DRAFTO_RESULT "
+
+def drafto_result_line(payload)
+  "#{DRAFTO_RESULT_PREFIX}#{JSON.generate(payload)}"
+end
+
+def emit_drafto_result(payload)
+  line = drafto_result_line(payload)
+  $stdout.puts(line)
+  $stdout.flush
+  line
+end
+
+# Names of the release tags matching `glob` (a `git tag --list` pattern): the
+# local tags after `git fetch --tags origin`, or, when none match (a failed
+# fetch, a checkout that never fetched), origin's own list through
+# `git ls-remote --tags origin`. Read with Open3, not `sh`, so a failed git
+# call is a "no tag" answer the caller refuses on rather than a crash.
+def release_tags_matching(glob)
+  Dir.chdir(PROJECT_ROOT) do
+    _fetch_output, fetched = Open3.capture2e("git", "fetch", "--tags", "--quiet", "origin")
+    UI.important("git fetch --tags origin failed — checking local tags, then origin directly") unless fetched.success?
+
+    local, listed = Open3.capture2("git", "tag", "--list", glob)
+    names = listed.success? ? local.lines.map(&:strip).reject(&:empty?) : []
+    next names unless names.empty?
+
+    remote, queried = Open3.capture2("git", "ls-remote", "--tags", "origin", glob)
+    next [] unless queried.success?
+
+    remote.lines.filter_map { |line| line.split("\t", 2)[1] }
+          .map { |ref| ref.strip.delete_prefix("refs/tags/").delete_suffix("^{}") }
+          .reject(&:empty?)
+          .uniq
+  end
+end
+
+# Hard stop unless a release tag `accept` approves matches `glob`, locally or
+# on origin. The beta lanes tag only builds of merged main (tag_release never
+# tags a DRAFTO_INTEST_ISSUE pre-merge build), so a tag is the proof that a
+# build number is a release candidate and not a test build of an unmerged PR,
+# which "the newest build" can be. Returns the tag.
+def assert_release_tag!(glob:, what:, accept:)
+  tag = release_tags_matching(glob).select { |name| accept.call(name) }.min
+  if tag.nil?
+    UI.user_error!(
+      "Refusing to promote #{what}: no release tag #{glob} locally or on origin. Only builds of merged " \
+      "main are tagged — a pre-merge (In Test) build never is. Promote a tagged build, or pass " \
+      "require_tag:false if you really mean this one."
+    )
+  end
+  UI.message("Release tag #{tag} found — #{what} is a build of merged main")
+  tag
+end
+
+# The tag the iOS beta lane pushes for a TestFlight build of merged main.
+def ios_release_tag_name(app_version:, build_number:)
+  "#{PlayRelease::SHARED_TAG_PREFIX}#{app_version}+ios.#{build_number}"
+end
+
+# The `version:` option of the App Store status lanes (default: package.json).
+def release_version_option(options)
+  raw = options[:version].to_s.strip
+  version = raw.empty? ? package_json_version.to_s : raw
+  UI.user_error!("version: expected x.y.z, got #{version.inspect}") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+  version
+end
+
+# Relationships the status lanes read with every App Store version. A
+# relationship Apple answers as empty inflates to nil (see
+# apply_appstore_release_settings), so nil means "none", not "unknown".
+APP_STORE_STATUS_INCLUDES = "build,appStoreVersionPhasedRelease"
+
+# The App Store version `app_version` on `asc_platform`, with its build and
+# phased release included, or nil when App Store Connect has none. A failed
+# lookup raises: a read-only lane that guessed would tell the train a version
+# is missing or released when it does not know.
+def find_app_store_version(asc_platform:, app_identifier:, app_version:)
+  platform = Spaceship::ConnectAPI::Platform.map(asc_platform)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  UI.user_error!("#{app_identifier} not found in App Store Connect") if app.nil?
+
+  app.get_app_store_versions(
+    filter: { platform: platform, versionString: app_version },
+    includes: APP_STORE_STATUS_INCLUDES
+  ).find { |version| version.version_string == app_version && version.platform == platform }
+end
+
+# appStoreState, which the train acts on (READY_FOR_SALE = released). App Store
+# Connect still sends it beside its replacement appVersionState; should it ever
+# stop, the appVersionState names that differ are mapped onto it.
+APP_VERSION_STATE_AS_APP_STORE_STATE = {
+  "READY_FOR_DISTRIBUTION" => "READY_FOR_SALE",
+  "PROCESSING_FOR_DISTRIBUTION" => "PROCESSING_FOR_APP_STORE"
+}.freeze
+
+def app_store_state_of(version)
+  state = version.app_store_state.to_s
+  return state unless state.empty?
+
+  fallback = version.app_version_state.to_s
+  return nil if fallback.empty?
+
+  APP_VERSION_STATE_AS_APP_STORE_STATE.fetch(fallback, fallback)
+end
+
+def phased_release_summary(phased)
+  return nil if phased.nil?
+
+  { "state" => phased.phased_release_state, "currentDayNumber" => phased.current_day_number }
+end
+
+# The DRAFTO_RESULT payload of the release_status lane. `version` nil (no such
+# App Store version) gives appStoreState: null.
+def app_store_release_payload(platform_label:, app_version:, version:)
+  payload = { "platform" => platform_label, "version" => app_version }
+  if version.nil?
+    return payload.merge(
+      "appStoreState" => nil, "appVersionState" => nil, "build" => nil, "phasedRelease" => nil, "releaseType" => nil
+    )
+  end
+
+  build = version.build&.version
+  payload.merge(
+    "appStoreState" => app_store_state_of(version),
+    "appVersionState" => version.app_version_state,
+    "build" => build.nil? ? nil : build.to_s,
+    "phasedRelease" => phased_release_summary(version.app_store_version_phased_release),
+    "releaseType" => version.release_type
+  )
+end
+
+def app_store_release_status(asc_platform:, app_identifier:, app_version:, platform_label:)
+  version = find_app_store_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version)
+  UI.important("No #{asc_platform} App Store version #{app_version} in App Store Connect") if version.nil?
+  app_store_release_payload(platform_label: platform_label, app_version: app_version, version: version)
+end
+
+PHASED_RELEASE_ACTIONS = %w[pause resume complete].freeze
+PHASED_RELEASE_TARGETS = { "pause" => "PAUSED", "resume" => "ACTIVE", "complete" => "COMPLETE" }.freeze
+
+# What `action` does to a phased release in `state`: :change (call it), :noop
+# (already there), or a hard stop. An INACTIVE phased release has not started
+# (it starts when the version is released), and a COMPLETE one has reached
+# everyone, so neither can be paused or resumed.
+def phased_release_step(action, state)
+  target = PHASED_RELEASE_TARGETS.fetch(action) do
+    UI.user_error!("action: expected one of #{PHASED_RELEASE_ACTIONS.join(', ')}, got #{action.inspect}")
+  end
+  return :noop if state.to_s == target
+
+  allowed = { "pause" => %w[ACTIVE], "resume" => %w[PAUSED], "complete" => %w[ACTIVE PAUSED] }.fetch(action)
+  return :change if allowed.include?(state.to_s)
+
+  UI.user_error!(
+    "Cannot #{action} a phased release that is #{state.inspect}: " \
+    "#{state.to_s == 'INACTIVE' ? 'it starts only once the version is released' : "only #{allowed.join(' or ')} can be"}."
+  )
+end
+
+# Pauses, resumes or completes the phased release of App Store version
+# `app_version` through App Store Connect's appStoreVersionPhasedReleases PATCH
+# (AppStoreVersionPhasedRelease#pause / #resume / #complete). Returns the
+# DRAFTO_RESULT payload, and fails unless App Store Connect then reads the
+# target state.
+def change_phased_release!(asc_platform:, app_identifier:, app_version:, action:, platform_label:)
+  lookup = -> { find_app_store_version(asc_platform: asc_platform, app_identifier: app_identifier, app_version: app_version) }
+  version = lookup.call
+  UI.user_error!("No #{asc_platform} App Store version #{app_version} in App Store Connect") if version.nil?
+  phased = version.app_store_version_phased_release
+  if phased.nil?
+    UI.user_error!(
+      "#{asc_platform} version #{app_version} has no phased release — every user gets it at once, so there is " \
+      "nothing to #{action}."
+    )
+  end
+
+  before = phased.phased_release_state
+  changed = phased_release_step(action, before) == :change
+  if changed
+    phased = phased.public_send(action) || lookup.call&.app_store_version_phased_release
+    UI.user_error!("App Store Connect accepted the #{action} but the phased release could not be re-read") if phased.nil?
+    target = PHASED_RELEASE_TARGETS.fetch(action)
+    unless phased.phased_release_state.to_s == target
+      UI.user_error!(
+        "App Store Connect accepted the #{action} of the #{asc_platform} #{app_version} phased release, but it now " \
+        "reads #{phased.phased_release_state.inspect}, not #{target}: the change is not confirmed (it may still take " \
+        "effect). Check release_status before trying again."
+      )
+    end
+    UI.success("Phased release of #{asc_platform} #{app_version}: #{before} → #{phased.phased_release_state}")
+  else
+    UI.message("Phased release of #{asc_platform} #{app_version} is already #{before} — nothing to change")
+  end
+
+  app_store_release_payload(platform_label: platform_label, app_version: app_version, version: version).merge(
+    "action" => action, "changed" => changed, "previousState" => before, "phasedRelease" => phased_release_summary(phased)
+  )
+end
+
+# ---------- Google Play production (release train) ----------
+
+# The rollout a production promote starts at when rollout: is not given.
+PLAY_PROMOTE_DEFAULT_ROLLOUT = "0.2"
+
+# Option parsing for the Play production lanes: a bad value is a user error.
+def play_option
+  yield
+rescue ArgumentError => e
+  UI.user_error!(e.message)
+end
+
+# Runs one PlayRelease production driver (promote, set_rollout, halt,
+# production_status) against Google Play with a fresh Supply client; see
+# play_release.rb for why the lanes drive the edit themselves instead of
+# calling upload_to_play_store. Supply.config holds only the options the client
+# reads, the way fastlane's own google_play_track_version_codes action builds it.
+PLAY_CLIENT_OPTIONS = %i[
+  package_name track json_key json_key_data key issuer root_url timeout
+  changes_not_sent_for_review rescue_changes_not_sent_for_review
+].freeze
+
+# The commit is always sent for review, never parked in the Play Console, and
+# a SUPPLY_* env var cannot change that. With supply's default rescue, a commit
+# Play will not send automatically (after a rejected update) is retried with
+# changesNotSentForReview=true: the rollout then waits in the Console while
+# DRAFTO_RESULT reports it committed. Turned off, the lane fails with Play's
+# message and the edit is deleted. See "Commit policy" in play_release.rb.
+PLAY_COMMIT_POLICY = { changes_not_sent_for_review: false, rescue_changes_not_sent_for_review: false }.freeze
+
+def play_production(action, **args)
+  require "supply"
+  require "supply/options"
+
+  Supply.config = FastlaneCore::Configuration.create(
+    Supply::Options.available_options.select { |option| PLAY_CLIENT_OPTIONS.include?(option.key) },
+    { package_name: PACKAGE_NAME, track: PlayRelease::PRODUCTION_TRACK, json_key: json_key_path, **PLAY_COMMIT_POLICY }
+  )
+  client = Supply::Client.make_from_config(params: Supply.config)
+  # Commits send changesInReviewBehavior; see "Changes already in review" in play_release.rb.
+  client.extend(PlayRelease::CommitInReview)
+  PlayRelease.public_send(
+    action,
+    client: client, package_name: PACKAGE_NAME, log: ->(message) { UI.message(message) }, **args
+  )
+rescue PlayRelease::Refused, ArgumentError => e
+  UI.user_error!(e.message)
+end
+
 # ---------- Android ----------
 
 platform :android do
@@ -825,6 +1089,80 @@ platform :android do
   desc "Build and submit to Google Play production track"
   lane :production do
     build_and_submit(track: "production")
+  end
+
+  # ----- production release train: promote, rollout, halt, status -----
+  #
+  # None of these build or upload. They move a bundle Play already holds (the
+  # tagged internal-track beta of merged main) onto production, walk its staged
+  # rollout and report it, through PlayRelease's production drivers
+  # (play_release.rb). The release train runs them from bash with the exact
+  # arguments scripts/lib/dispatch-release.mjs assertTrainStoreLane allows; the
+  # operator can run them by hand. No release notes, no tag and no "Now live"
+  # comment: the train announces the release once every platform is out.
+  #
+  # Declared with parentheses, `lane(:promote)`, only so the iOS promote below
+  # stays the first unparenthesised promote lane in this file: the App Store
+  # promote tests in scripts/__tests__/post-release-notes-select.test.mjs find
+  # that lane's body by searching for its declaration text. fastlane treats both
+  # forms the same.
+  desc "Put an ALREADY-UPLOADED bundle on the Google Play production track as a staged rollout. Never builds or uploads. Options: version_code: (required), rollout: (0.2; 1 = everyone at once), require_tag: (true: refuse a version code without a mobile@<version>+android.<code> tag, i.e. a pre-merge build), dry_run: (false; true has Play validate the change without committing it), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
+  lane(:promote) do |options|
+    code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
+    raw_rollout = options[:rollout].to_s.strip
+    rollout = play_option { PlayRelease.parse_rollout(raw_rollout.empty? ? PLAY_PROMOTE_DEFAULT_ROLLOUT : raw_rollout) }
+    dry_run = option_bool(options, :dry_run, false)
+
+    # Before anything reaches Play: production must only ever get a build of
+    # merged main, and Play's internal track serves the newest upload, which is
+    # often a pre-merge test build.
+    if option_bool(options, :require_tag, true)
+      assert_release_tag!(
+        glob: PlayRelease.android_tag_glob(code),
+        what: "Android version code #{code}",
+        accept: ->(name) { PlayRelease.android_release_tag?(name, code) }
+      )
+    else
+      UI.important("require_tag:false — not checking that version code #{code} is a tagged build of merged main")
+    end
+
+    result = play_production(
+      :promote,
+      version_code: code,
+      rollout: rollout,
+      dry_run: dry_run,
+      cancel_review: option_bool(options, :cancel_review, false),
+      build_release: ->(**attrs) { AndroidPublisher::TrackRelease.new(**attrs) },
+      build_track: ->(**attrs) { AndroidPublisher::Track.new(**attrs) }
+    )
+    emit_drafto_result(result)
+  end
+
+  desc "Raise (or, at rollout:1, complete) the Google Play production staged rollout of a version code. Options: version_code: (required), rollout: (required, a fraction in (0, 1]), resume: (false; true resumes a halted release), dry_run: (false), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
+  lane :set_rollout do |options|
+    code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
+    rollout = play_option { PlayRelease.parse_rollout(options[:rollout]) }
+    result = play_production(
+      :set_rollout,
+      version_code: code,
+      rollout: rollout,
+      resume: option_bool(options, :resume, false),
+      cancel_review: option_bool(options, :cancel_review, false),
+      dry_run: option_bool(options, :dry_run, false)
+    )
+    emit_drafto_result(result)
+  end
+
+  desc "Halt the Google Play production rollout of a version code: no new user gets it. Options: version_code: (required), dry_run: (false). Prints a DRAFTO_RESULT line."
+  lane :halt do |options|
+    code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
+    result = play_production(:halt, version_code: code, dry_run: option_bool(options, :dry_run, false))
+    emit_drafto_result(result)
+  end
+
+  desc "Read-only: the Google Play production track's releases (version codes, status, rollout fraction). Prints a DRAFTO_RESULT line."
+  lane :release_status do
+    emit_drafto_result(play_production(:production_status))
   end
 
   private_lane :build_and_submit do |options|
@@ -920,12 +1258,30 @@ platform :ios do
     build_and_submit(destination: "appstore", submit: options[:submit])
   end
 
-  desc "Submit an ALREADY-UPLOADED TestFlight build for App Store review. Does not build — no expo prebuild, no CocoaPods, no gym — so it never touches native tooling. Options: build_number: (default: newest iOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false)."
+  desc "Submit an ALREADY-UPLOADED TestFlight build for App Store review. Does not build — no expo prebuild, no CocoaPods, no gym — so it never touches native tooling. Options: build_number: (default: newest iOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), require_tag: (false; true needs build_number: and refuses a build without its mobile@<version>+ios.<build> tag, i.e. a pre-merge build). Prints a DRAFTO_RESULT line."
   lane :promote do |options|
     app_version = package_json_version
     submit = option_bool(options, :submit, true)
     phased_release = option_bool(options, :phased_release, true)
     automatic_release = option_bool(options, :automatic_release, false)
+
+    # The release train passes require_tag:true: "the newest build of the
+    # version" can be a pre-merge test build of an unmerged PR, and only builds
+    # of merged main carry a release tag. Checked before App Store Connect is
+    # touched at all.
+    if option_bool(options, :require_tag, false)
+      requested = options[:build_number].to_s.strip
+      unless requested.match?(/\A\d+\z/)
+        UI.user_error!(
+          "require_tag:true needs an explicit build_number: (digits), got #{options[:build_number].inspect}: " \
+          "the newest build of #{app_version} may be a pre-merge test build."
+        )
+      end
+      release_tag = ios_release_tag_name(app_version: app_version, build_number: requested)
+      assert_release_tag!(
+        glob: release_tag, what: "iOS build #{requested} of #{app_version}", accept: ->(name) { name == release_tag }
+      )
+    end
 
     api_key = app_store_connect_api_key(
       key_id: ENV["ASC_API_KEY_ID"],
@@ -981,9 +1337,14 @@ platform :ios do
 
     # upload_to_app_store returning normally does not prove a submission was made
     # (see assert_submitted_for_review!), so confirm App Store Connect holds one
-    # before the lane reports "submitted for review".
+    # before the lane reports "submitted for review". DRAFTO_RESULT's `submitted`
+    # is true only when App Store Connect showed the submission, "unverified" when
+    # the lookup failed (deliver returned cleanly, so the lane still succeeds), and
+    # false for a submit:false dry run.
+    submitted = false
     if submit
-      assert_submitted_for_review!(asc_platform: "ios", app_identifier: PACKAGE_NAME, app_version: app_version)
+      verified = assert_submitted_for_review!(asc_platform: "ios", app_identifier: PACKAGE_NAME, app_version: app_version)
+      submitted = verified ? true : "unverified"
     end
 
     # No comment_released_issues / tag_release here: submitting for review is not
@@ -1013,6 +1374,16 @@ platform :ios do
         "version's release settings exactly as they are."
       )
     end
+
+    # Last: the release train reads this line (see DRAFTO_RESULT_PREFIX).
+    emit_drafto_result(
+      "platform" => "ios",
+      "version" => app_version,
+      "build" => build_number.to_s,
+      "submitted" => submitted,
+      "phasedRelease" => phased_release,
+      "automaticRelease" => automatic_release
+    )
   end
 
   desc "Upload fastlane/screenshots (from store/screenshots/generate-ios.sh) to the App Store version"
@@ -1134,5 +1505,49 @@ platform :ios do
       comment_intest_build(platform: "ios", build: new_build_number, track: track_label)
     end
     tag_release(platform: "ios", build: new_build_number)
+  end
+
+  # ----- production release train: App Store status and phased release -----
+  #
+  # Kept after build_and_submit so the App Store promote tests, which read the
+  # promote lane up to the next private_lane, see only promote.
+
+  desc "Read-only: the iOS App Store version's state, build, release type and phased-release progress. Options: version: (default: the package.json version). Prints a DRAFTO_RESULT line; appStoreState is null when App Store Connect has no such version."
+  lane :release_status do |options|
+    app_version = release_version_option(options)
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    payload = app_store_release_status(
+      asc_platform: "ios", app_identifier: PACKAGE_NAME, app_version: app_version, platform_label: "ios"
+    )
+    UI.message("iOS #{app_version}: #{payload['appStoreState'] || 'no App Store version'}")
+    emit_drafto_result(payload)
+  end
+
+  desc "Pause, resume or complete the iOS App Store version's 7-day phased release. Options: action: (pause, resume or complete; required), version: (default: the package.json version). Prints a DRAFTO_RESULT line."
+  lane :phased_release do |options|
+    action = options[:action].to_s.strip.downcase
+    unless PHASED_RELEASE_ACTIONS.include?(action)
+      UI.user_error!("action: expected one of #{PHASED_RELEASE_ACTIONS.join(', ')}, got #{options[:action].inspect}")
+    end
+    app_version = release_version_option(options)
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      change_phased_release!(
+        asc_platform: "ios", app_identifier: PACKAGE_NAME, app_version: app_version, action: action,
+        platform_label: "ios"
+      )
+    )
   end
 end

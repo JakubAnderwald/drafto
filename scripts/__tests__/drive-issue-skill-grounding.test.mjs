@@ -4,7 +4,15 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { DRIVER_LABEL, LOG_STEPS, PR_MARKER, SCENARIO_MARKERS } from "../drive-issue.mjs";
+import {
+  COLUMN_ORDER,
+  DRIVER_LABEL,
+  HANDBACK_NEXT,
+  LOG_STEPS,
+  PR_MARKER,
+  SCENARIO_MARKERS,
+  TRAIN_STATE_FILE,
+} from "../drive-issue.mjs";
 import { FACTORY_PLAN_MARKER } from "../lib/factory-bundle.mjs";
 
 // The /drive-issue skill (ADR-0091) points the session at named sections of
@@ -246,5 +254,60 @@ describe("/drive-issue CodeRabbit gap-fill step", () => {
     const rule = manual.split("\n").find((l) => /^\| CodeRabbit gap-fill\s+\|/.test(l)) ?? "";
     assert.match(rule, /coderabbit-cli\.mjs review/);
     assert.match(rule, /never a block/);
+  });
+});
+
+// Stage 4 under the production release train (FACTORY_TRAIN): merge, then
+// hand the card to the train in On Beta, with no post-merge betas; the old
+// flow stays for a train that is off.
+describe("/drive-issue Stage 4 and the release train", () => {
+  const stage4 = (() => {
+    const start = skill.indexOf("## Stage 4");
+    const end = skill.indexOf("\n## ", start + 1);
+    assert.ok(start !== -1 && end !== -1, "Stage 4 not found");
+    return skill.slice(start, end);
+  })();
+
+  it("checks the train first, with the CLI's own command and state file", () => {
+    assert.ok(stage4.includes("node scripts/drive-issue.mjs train"));
+    assert.ok(stage4.includes(TRAIN_STATE_FILE));
+    assert.ok(stage4.includes("FACTORY_TRAIN=1"));
+    assert.ok(read("scripts/drive-issue.mjs").includes('case "train":'));
+    // This checkout's copy can be stale whichever way it reads.
+    assert.match(stage4, /this checkout's copy.*confirm/s);
+    // A forced handback waives the merged-into-main check, so it's checked first.
+    assert.match(stage4, /--force.*merged into `?main/is);
+  });
+
+  it("hands a merged card to the train in On Beta, with no betas and no bump", () => {
+    assert.match(stage4, /release <n> --to "On Beta"/);
+    assert.match(stage4, /Run \*\*no\*\* post-merge betas/);
+    assert.match(stage4, /the factory bumps versions; no feature PR bumps them/);
+    assert.match(stage4, /only through the Release issue/);
+  });
+
+  it("keeps the old flow for a train that is off", () => {
+    const at = stage4.indexOf("**With the train off**");
+    assert.notEqual(at, -1);
+    const off = stage4.slice(at);
+    assert.match(off, /\*\*With the train off\*\*, the old flow/);
+    for (const cmd of [
+      "cd apps/mobile && pnpm release:beta:android`",
+      "cd apps/mobile && pnpm release:beta:ios`",
+      "cd apps/desktop && pnpm release:beta`",
+    ]) {
+      assert.ok(off.includes(cmd), cmd);
+    }
+    assert.match(off, /release <n> --to Released/);
+    assert.match(off, /pnpm version:mobile\|desktop patch\|minor\|major/);
+  });
+
+  it("lists the train's columns in the handback rules, and the CLI knows them all", () => {
+    assert.match(skill, /^ {2}\| Releasing +\| Never a target, even with `--force`/m);
+    assert.match(skill, /^ {2}\| On Beta +\| The PR on `factory\/issue-<n>` merged/m);
+    // Planning is never a handback target, so it has no "factory next".
+    for (const col of COLUMN_ORDER.filter((c) => c !== "Planning")) {
+      assert.ok(Object.hasOwn(HANDBACK_NEXT, col), `HANDBACK_NEXT has no ${col}`);
+    }
   });
 });

@@ -21,6 +21,12 @@
     "release:prod:ios": "bundle exec fastlane ios production",
     "release:prod:all": "bundle exec fastlane android production && bundle exec fastlane ios production",
     "release:promote:ios": "bundle exec fastlane ios promote",
+    "release:promote:android": "bundle exec fastlane android promote",
+    "release:rollout:android": "bundle exec fastlane android set_rollout",
+    "release:halt:android": "bundle exec fastlane android halt",
+    "release:status:android": "bundle exec fastlane android release_status",
+    "release:status:ios": "bundle exec fastlane ios release_status",
+    "release:phased:ios": "bundle exec fastlane ios phased_release",
     "store:screenshots:ios": "bash store/screenshots/generate-ios.sh",
     "store:screenshots:upload:ios": "bundle exec fastlane ios upload_screenshots"
   },

@@ -14,6 +14,47 @@
 // desktop lane.
 export const NOW_LIVE_PLATFORMS = Object.freeze(["android", "ios", "macos"]);
 
+// The production keys, posted when a release train ships to the public stores
+// and drafto.eu. They are separate platforms on purpose: a beta notice
+// (`now-live:ios:…`) must not suppress the App Store one, and an App Store
+// notice must not read as "the beta shipped" to the nightly support runner
+// (scripts/lib/support-release.mjs looks only at the beta keys). The trailing
+// `:` of nowLivePrefix keeps `ios` and `ios-store` apart.
+export const NOW_LIVE_STORE_PLATFORMS = Object.freeze([
+  "ios-store",
+  "macos-store",
+  "android-store",
+  "web",
+]);
+
+// Beta/store platform → its production key, for callers that think in store
+// platforms (the release train).
+export const NOW_LIVE_STORE_KEY = Object.freeze({
+  ios: "ios-store",
+  macos: "macos-store",
+  android: "android-store",
+  web: "web",
+});
+
+export const NOW_LIVE_ALL_PLATFORMS = Object.freeze([
+  ...NOW_LIVE_PLATFORMS,
+  ...NOW_LIVE_STORE_PLATFORMS,
+]);
+
+// Is `platform` a key the hook and the support runner agree on? A typo
+// ("ios_store") would mint a fingerprint nothing ever looks for, so the hook
+// refuses it.
+export function isNowLivePlatform(platform) {
+  return NOW_LIVE_ALL_PLATFORMS.includes(platform);
+}
+
+// A build identifier that is safe inside the HTML-comment fingerprint: a build
+// number, a version code, a sha or a deployment id. No whitespace, no `-->`,
+// no `:` (which would blur the platform/build boundary).
+export function isNowLiveBuild(build) {
+  return typeof build === "string" && /^[A-Za-z0-9._+-]+$/.test(build) && !build.includes("--");
+}
+
 export function nowLiveFingerprint(platform, build) {
   return `<!-- now-live:${platform}:${build} -->`;
 }

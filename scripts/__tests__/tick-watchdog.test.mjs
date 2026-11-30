@@ -1197,6 +1197,7 @@ describe("loop writes the stage marker", () => {
       ["_stage self-update", "fetch --quiet origin main"],
       ["_stage health-check", 'lib/toolchain-health.mjs" check'],
       ["_stage release", '/bin/bash "$AGENT" --release'],
+      ["_stage release-train", '/bin/bash "$RELEASE_TRAIN_RUNNER"'],
       ["_stage watch", '/bin/bash "$AGENT" --watch'],
       ["_stage browser", '/bin/bash "$AGENT" --browser'],
       ["_stage implement", '/bin/bash "$AGENT" --implement'],

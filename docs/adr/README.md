@@ -139,4 +139,5 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0106](./0106-factory-device-lane.md)                                          | Factory Device Lane: Maestro on an Android Emulator and an iOS Simulator        | Accepted           | 2026-11-25 |
 | [0107](./0107-mobile-attachment-cache-excluded-from-backups.md)                | Mobile Attachment Cache Excluded from Device Backups                            | Accepted           | 2026-11-25 |
 | [0108](./0108-factory-tick-watchdog.md)                                        | A Separate Watchdog Alerts on a Stuck Factory Tick, and Never Kills It          | Accepted           | 2026-11-28 |
+| [0109](./0109-production-release-train.md)                                     | Production Release Train                                                        | Accepted           | 2026-11-28 |
 | [0110](./0110-native-search-derived-content-text.md)                           | Native Search Matches a Derived Plain-Text Column, Not Raw Note JSON            | Accepted           | 2026-11-30 |
