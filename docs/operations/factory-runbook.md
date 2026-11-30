@@ -1469,7 +1469,7 @@ On 2026-11-27 at 01:06 a tick logged `self-update: synced` and then sat for 34 h
 The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs `scripts/factory-watchdog.sh` every 10 minutes ([ADR-0108](../adr/0108-factory-tick-watchdog.md)). The wrapper takes its own lock (`/tmp/drafto-factory-watchdog.lock`) and runs `node scripts/lib/tick-watchdog.mjs check`, which:
 
 - reads the loop's lock: the pid in `<lock>/pid`, and the stage the loop last wrote to `<lock>/stage` (`self-update`, `health-check`, `release`, `watch`, `browser`, `implement` or `plan`, with the time it entered it),
-- asks `ps -o etime= -p <pid>` how long that pid has run. A pid ps doesn't list is dead. If `ps` itself fails or times out, the run changes nothing, so a flaky probe never sends a false "recovered" email,
+- asks `ps -o etime= -p <pid>` how long that pid has run. A pid ps doesn't list is dead, and so is one that started after the lock's pid file was written: that is a reused pid in a lock a dead tick left behind. If `ps` itself fails or times out, or the pid file exists but can't be read, the run changes nothing, so a flaky probe never sends a false "recovered" email,
 - when the pid is alive and has run longer than `FACTORY_WATCHDOG_STUCK_MIN` minutes (default 120), takes one `ps -ax` snapshot, builds the tick's process tree, appends it to `logs/factory/tick-watchdog.log` and emails the operator.
 
 **It never kills the tick.** Killing it could dismiss the very dialog it waits on, and the next tick would block on the same prompt. The watchdog never signals any process except its own: the node check's `ps` and `zoho-cli` children are capped by spawnSync timeouts, and the wrapper kills its own node child after 240 s (node itself may be blocked by a dialog), writing `tick-watchdog: node check did not finish in 240s and was killed` to the watchdog log. 240 s is above the check's own worst case of 160 s (two `ps` calls at 20 s and two emails at 60 s, `WORST_CASE_RUN_MS` in `tick-watchdog.mjs`; a test ties the two), so the wrapper only kills a node that is wedged, never a slow run in the middle of a send.
@@ -1538,6 +1538,8 @@ node scripts/lib/tick-watchdog.mjs check --stuck-min 1 --dry-run | jq .
 ```
 
 While a tick has held the lock for over a minute, that prints `"stuck":true` with the stage, the blocker and the planned `log-tree` and `email` actions. The current stage is also just `cat /tmp/drafto-factory-agent.lock/stage`.
+
+Don't run `check` live (without `--dry-run`) by hand: it uses the launchd job's state file but not the wrapper's lock, so a hand run that overlaps a launchd run can send the same alert twice. To force a real run, `launchctl kickstart` the job as above, or run the wrapper (`/bin/bash scripts/factory-watchdog.sh`), which takes the lock. A test run of `check` takes its own `--state-file`.
 
 **Uninstall.**
 

@@ -160,16 +160,23 @@ export function parsePs(text) {
 // env assignment whose name says it holds one, or a secret-bearing header.
 const SECRET_TAIL_RE = new RegExp(
   [
-    String.raw`(?:^|\s)--?(?:token|access-token|auth-token|password|passwd|pass|secret|client-secret|api-key|apikey|key|auth|authorization|bearer|cookie|private-key)(?:[=\s]|$)`,
+    String.raw`(?:^|\s)--?(?:token|access-token|auth-token|password|passwd|pass|secret|client-secret|api-key|apikey|key|auth|authorization|bearer|cookie|private-key|u|user)(?:[=\s]|$)`,
+    // curl's `-uname:password`, the credentials attached to the flag.
+    String.raw`(?:^|\s)-u\S*:`,
     String.raw`(?:^|\s)(?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SERVICE_ROLE_KEY|AUTH|BYPASS|COOKIE)[A-Za-z0-9_]*=`,
     String.raw`(?:authorization|x-vercel-protection-bypass|cookie|x-api-key)\s*:`,
   ].join("|"),
   "i",
 );
 
+// The user info in a URL (`https://user:password@host/`).
+const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+
 /** A command or log line as it may be emailed: secrets dropped, then truncated. */
 export function redactCommand(text, max = MAX_COMMAND_CHARS) {
-  let s = String(text ?? "").replace(/[\r\n\t]+/g, " ");
+  let s = String(text ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(URL_USERINFO_RE, "$1[redacted]@");
   const m = s.match(SECRET_TAIL_RE);
   if (m) {
     const head = s.slice(0, m.index).trimEnd();
@@ -235,7 +242,8 @@ export function findDialogs(rows) {
   const hits = [];
   for (const r of rows) {
     const name = commandName(r.command);
-    const known = DIALOG_PROCESS_NAMES.find((d) => r.command.includes(`/${d}`) || name === d);
+    // The executable itself, not an argument: `grep /SecurityAgent` is no dialog.
+    const known = DIALOG_PROCESS_NAMES.find((d) => name === d);
     if (known) hits.push({ pid: r.pid, name: known, elapsedSec: r.elapsedSec });
     else if (tccd.has(r.ppid))
       hits.push({ pid: r.pid, name: `tccd helper: ${name}`, elapsedSec: r.elapsedSec });
@@ -274,6 +282,20 @@ function readText(file, fs) {
   }
 }
 
+// A pid file that exists but can't be read (EACCES, EIO) says nothing about
+// the tick, unlike one that is gone.
+function readPidFile(file, fs) {
+  try {
+    return { text: fs.readFileSync(file, "utf8") };
+  } catch (err) {
+    return { text: null, missing: err?.code === "ENOENT" };
+  }
+}
+
+// Seconds of slack between the lock's pid-file mtime and the pid's start time
+// (both whole seconds) before the pid is taken for a different process.
+const OWNER_SLACK_SEC = 5;
+
 function runPs(args, spawn) {
   const res = spawn("ps", args, {
     encoding: "utf8",
@@ -292,8 +314,13 @@ function runPs(args, spawn) {
  * the pid file's mtime (the lock start), and `ps` for the pid's elapsed time.
  * A pid ps doesn't list is dead; nothing is ever signalled to find out.
  */
-export function observeLock(lockDir, { spawn = spawnSync, fs = { readFileSync, statSync } } = {}) {
-  const pidText = readText(path.join(lockDir, "pid"), fs);
+export function observeLock(
+  lockDir,
+  { spawn = spawnSync, fs = { readFileSync, statSync }, nowMs = Date.now() } = {},
+) {
+  const { text: pidText, missing } = readPidFile(path.join(lockDir, "pid"), fs);
+  if (pidText === null && !missing)
+    return { present: true, pid: null, alive: false, unknown: true };
   if (pidText === null) {
     const present = (() => {
       try {
@@ -318,7 +345,13 @@ export function observeLock(lockDir, { spawn = spawnSync, fs = { readFileSync, s
   // ps that couldn't run (timed out, missing) says nothing about the pid. Read
   // as "dead", it would send a false "recovered" email for a tick still stuck.
   const unknown = ps.failed;
-  return { present: true, pid, alive: elapsedSec !== null, unknown, elapsedSec, lockStart, stage };
+  // The tick wrote its own pid into the lock after it started, so the lock's
+  // owner has run at least as long as the pid file exists. A pid that started
+  // later is a reused one in a lock its tick left behind: that tick is gone.
+  const owner =
+    elapsedSec !== null &&
+    (lockStart === null || elapsedSec + OWNER_SLACK_SEC >= Math.floor(nowMs / 1000) - lockStart);
+  return { present: true, pid, alive: owner, unknown, elapsedSec, lockStart, stage };
 }
 
 /** The last <n> timestamped lines of a log, read from its tail only. */
@@ -356,7 +389,7 @@ export function tailTimestamped(
 // ── state machine ───────────────────────────────────────────────────────────
 
 export function emptyWatchdogState() {
-  return { version: 1, incident: null, pendingRecovery: null };
+  return { version: 1, incident: null, pendingRecoveries: [] };
 }
 
 export function signatureOf(lock) {
@@ -394,16 +427,27 @@ export function decide(
   if (obs.lock?.unknown) return actions;
   const prev = state.incident ?? null;
   const stuck = isStuck(obs.lock, stuckMin);
-  const sig = stuck ? signatureOf(obs.lock) : null;
+  // Which tick holds the lock, whatever the threshold: raising --stuck-min
+  // while a reported tick still runs must not read as its recovery.
+  const sig = obs.lock?.alive ? signatureOf(obs.lock) : null;
+  if (!Array.isArray(state.pendingRecoveries)) state.pendingRecoveries = [];
 
   // The stuck tick this state tracks is gone (or a new one holds the lock):
-  // tell the operator once, if they were told it was stuck.
+  // tell the operator once, if they were told it was stuck. Queued by
+  // signature, so an unsent recovery isn't replaced by a later tick's.
   if (prev && prev.signature !== sig) {
-    if (prev.lastEmailAt) state.pendingRecovery = { ...prev, recoveredAt: now };
+    if (prev.lastEmailAt) state.pendingRecoveries.push({ ...prev, recoveredAt: now });
     state.incident = null;
   }
-  if (state.pendingRecovery) {
-    actions.push({ type: "email", kind: "recovered", incident: state.pendingRecovery });
+  // One recovery per run keeps the per-run send cap; a backlog drains a run at a time.
+  const recovery = state.pendingRecoveries[0];
+  if (recovery) {
+    actions.push({
+      type: "email",
+      kind: "recovered",
+      signature: recovery.signature,
+      incident: recovery,
+    });
   }
   if (!stuck) return actions;
 
@@ -422,7 +466,9 @@ export function decide(
 export function recordSuccess(state, action, { now = new Date().toISOString() } = {}) {
   if (action.type !== "email") return;
   if (action.kind === "recovered") {
-    state.pendingRecovery = null;
+    state.pendingRecoveries = (state.pendingRecoveries ?? []).filter(
+      (r) => r.signature !== action.signature,
+    );
   } else if (state.incident && state.incident.signature === action.signature) {
     state.incident.lastEmailAt = now;
   }
@@ -504,9 +550,7 @@ export function emailContent(kind, obs, { now = new Date().toISOString(), incide
     `macOS dialog process present: ${dialogText(obs.dialogs, obs.olderDialogs)}`,
     "",
     "Process tree (pid [elapsed stat] command):",
-    obs.tree?.length
-      ? formatTree(obs.tree, obs.blocker)
-      : "(the lock holder is not in the ps snapshot)",
+    obs.tree?.length ? formatTree(obs.tree, obs.blocker) : "(the ps snapshot failed)",
     "",
     `Last ${LOG_TAIL_LINES} timestamped lines of the launchd stdout log:`,
     logLines,
@@ -543,7 +587,7 @@ function readStateFile(file) {
   }
 }
 
-/** The newer of the state file and its fallback, by savedAt. */
+/** The newer of the state file and its fallback: by revision, then savedAt. */
 export function loadState(file, fallbackFile = null) {
   let primary = null;
   try {
@@ -561,9 +605,27 @@ export function loadState(file, fallbackFile = null) {
       // An unreadable fallback is no worse than none.
     }
   }
+  const rev = (st) => Number(st?.revision) || 0;
   const savedMs = (st) => Date.parse(st?.savedAt) || 0;
-  const newer = fallback && (!primary || savedMs(fallback) > savedMs(primary)) ? fallback : primary;
+  const fallbackNewer =
+    fallback &&
+    (!primary ||
+      rev(fallback) > rev(primary) ||
+      (rev(fallback) === rev(primary) && savedMs(fallback) > savedMs(primary)));
+  const newer = fallbackNewer ? fallback : primary;
   return { ...emptyWatchdogState(), ...(newer ?? {}) };
+}
+
+// Two names for one file (the same path, a symlink, a hard link).
+function sameFile(a, b) {
+  if (path.resolve(a) === path.resolve(b)) return true;
+  try {
+    const x = statSync(a);
+    const y = statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
 }
 
 function writeStateFile(state, file) {
@@ -580,9 +642,11 @@ function writeStateFile(state, file) {
 
 /**
  * Write the state atomically (temp file + rename, mode 600), stamped with
- * savedAt. If the state file can't be written, write the fallback instead;
- * throws only when neither can be. After a good primary write the fallback is
- * removed, so a stale copy never shadows it.
+ * savedAt and a revision one above the one it was loaded with. Saves within a
+ * run share one savedAt, so loadState orders the two copies by revision. If
+ * the state file can't be written, write the fallback instead; throws only
+ * when neither can be. After a good primary write the fallback is removed, so
+ * a stale copy never shadows it.
  */
 export function saveState(
   state,
@@ -590,6 +654,7 @@ export function saveState(
   { fallbackFile = null, now = new Date().toISOString() } = {},
 ) {
   state.savedAt = now;
+  state.revision = (Number(state.revision) || 0) + 1;
   try {
     writeStateFile(state, file);
   } catch (err) {
@@ -603,7 +668,7 @@ export function saveState(
     }
     return { file: fallbackFile, fallback: true, error: String(err.message) };
   }
-  if (fallbackFile) {
+  if (fallbackFile && !sameFile(file, fallbackFile)) {
     try {
       rmSync(fallbackFile, { force: true });
     } catch {
@@ -624,7 +689,7 @@ export function appendTreeLog(file, obs, now) {
   const entry = [
     `[${now}] stuck tick pid ${lock.pid} for ${formatDuration(lock.elapsedSec)}; ` +
       `stage ${lock.stage?.name ?? "unknown"}; dialog: ${dialogText(obs.dialogs, obs.olderDialogs)}`,
-    obs.tree?.length ? formatTree(obs.tree, obs.blocker) : "(lock holder not in ps snapshot)",
+    obs.tree?.length ? formatTree(obs.tree, obs.blocker) : "(the ps snapshot failed)",
     "",
   ].join("\n");
   appendFileSync(file, `${entry}\n`, { mode: 0o600 });
@@ -658,6 +723,7 @@ export function performActions(
     if (a.type !== "email") continue;
     const r = sendEmail(emailContent(a.kind, obs, { now, incident }), { to, zohoCli, spawn });
     const result = { ...shown, ok: r.ok, error: r.ok ? undefined : r.error };
+    if (r.cleanupError) result.cleanupError = r.cleanupError;
     if (r.ok) {
       recordSuccess(state, a, { now });
       // Saved before the next send: if this run is killed or a later save
@@ -681,8 +747,16 @@ function parseFlags(argv) {
     const a = argv[i];
     if (!a.startsWith("--")) continue;
     const key = a.slice(2);
-    if (key === "dry-run") flags[key] = true;
-    else flags[key] = argv[++i];
+    if (key === "dry-run") {
+      flags[key] = true;
+      continue;
+    }
+    // A missing value must not swallow the next flag: `--stdout-log --dry-run`
+    // would otherwise run for real.
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${a} needs a value`);
+    flags[key] = value;
+    i++;
   }
   return flags;
 }
@@ -694,12 +768,18 @@ function positiveNumber(value, name) {
 }
 
 /** Read the lock, and the ps snapshot and log tail only when the tick is stuck. */
-export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync }) {
-  const lock = observeLock(lockDir, { spawn });
+export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync, nowMs = Date.now() }) {
+  const lock = observeLock(lockDir, { spawn, nowMs });
   const obs = { lock, tree: [], blocker: null, dialogs: [], olderDialogs: [], logTail: [] };
   if (!isStuck(lock, stuckMin)) return obs;
   const ps = runPs(["-ax", "-ww", "-o", "pid,ppid,pgid,etime,stat,command"], spawn);
   const rows = ps.ok ? parsePs(ps.stdout) : [];
+  // The holder exited between the two ps calls: a snapshot that ran and
+  // doesn't list it is proof, so no stuck alert. A failed snapshot isn't.
+  if (ps.ok && !rows.some((r) => r.pid === lock.pid)) {
+    obs.lock = { ...lock, alive: false };
+    return obs;
+  }
   obs.tree = buildTree(rows, lock.pid);
   obs.blocker = pickBlocker(obs.tree);
   // The tick's age from the same snapshot as the dialogs' ages.
@@ -728,13 +808,16 @@ export async function check(
   const fallbackFile =
     flags["fallback-state-file"] ??
     (stateFile === DEFAULT_STATE_FILE ? DEFAULT_FALLBACK_STATE_FILE : null);
+  if (fallbackFile && sameFile(stateFile, fallbackFile)) {
+    throw new Error("--fallback-state-file must not be the state file itself");
+  }
   const logFile = flags["log-file"] ?? DEFAULT_LOG_FILE;
   const stdoutLog = flags["stdout-log"] ?? DEFAULT_STDOUT_LOG;
   const to = flags.to || env.SUPPORT_ADMIN_EMAIL || DEFAULT_TO;
   const zohoCli = flags["zoho-cli"] ?? DEFAULT_ZOHO_CLI;
   const dryRun = Boolean(flags["dry-run"]);
 
-  const obs = observe({ lockDir, stuckMin, stdoutLog, spawn });
+  const obs = observe({ lockDir, stuckMin, stdoutLog, spawn, nowMs: Date.parse(now) });
   const state = loadState(stateFile, fallbackFile);
   const actions = decide(state, obs, { now, stuckMin });
 

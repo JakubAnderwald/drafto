@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -187,6 +188,11 @@ describe("process tree, blocker and dialogs", () => {
       const hit = findDialogs(parsePs(` 7 1 7 00:01 S /System/Library/x/${name}.app/${name}`));
       assert.equal(hit[0]?.name, name);
     }
+    assert.deepEqual(
+      findDialogs(parsePs(" 8 1 8 00:01 S grep /SecurityAgent /var/log/system.log")),
+      [],
+      "a dialog agent's name in an argument is no dialog",
+    );
   });
 
   it("counts only dialog processes that started during the tick", () => {
@@ -267,6 +273,20 @@ describe("redaction", () => {
     );
   });
 
+  it("drops a URL's user info and curl's -u credentials", () => {
+    assert.equal(
+      redactCommand("git clone https://alice:hunter2@github.com/x/y.git"),
+      "git clone https://[redacted]@github.com/x/y.git",
+    );
+    assert.equal(redactCommand("curl -u alice:hunter2 https://x"), "curl [redacted]");
+    assert.equal(redactCommand("curl --user alice:hunter2 https://x"), "curl [redacted]");
+    assert.equal(redactCommand("curl -ualice:hunter2 https://x"), "curl [redacted]");
+    assert.equal(
+      redactCommand("[01:00:00] fetch https://tok@host/p"),
+      "[01:00:00] fetch https://[redacted]@host/p",
+    );
+  });
+
   it("redacts keys verify-guard's redactForLog knows and truncates long commands", () => {
     assert.match(redactCommand("echo dk_0123456789abcdef"), /dk_\[redacted\]/);
     const long = redactCommand(`node ${"a".repeat(500)}`);
@@ -326,7 +346,7 @@ describe("decide", () => {
     assert.deepEqual(kinds(actions), ["email:recovered"]);
     assert.equal(actions[0].incident.pid, 1000);
     assert.equal(s.incident, null);
-    assert.equal(s.pendingRecovery, null);
+    assert.deepEqual(s.pendingRecoveries, []);
     assert.deepEqual(tick(s, noLock, T1), [], "recovered is sent once");
   });
 
@@ -365,9 +385,38 @@ describe("decide", () => {
     const s = emptyWatchdogState();
     tick(s, stuckObs(), T0);
     decide(s, noLock, { now: T1 }); // recovered send failed
-    assert.equal(s.pendingRecovery.pid, 1000);
+    assert.equal(s.pendingRecoveries[0].pid, 1000);
     assert.deepEqual(kinds(tick(s, noLock, T1)), ["email:recovered"]);
-    assert.equal(s.pendingRecovery, null);
+    assert.deepEqual(s.pendingRecoveries, []);
+  });
+
+  it("keeps an unsent recovery when a later stuck tick ends too", () => {
+    const s = emptyWatchdogState();
+    tick(s, stuckObs(), T0); // tick A alerted
+    const b = stuckObs({ pid: 1001, lockStart: 1795999999 });
+    // A ended and B is stuck: A's recovered email fails, B's stuck email goes out.
+    for (const a of decide(s, b, { now: T1 })) {
+      if (a.kind !== "recovered") recordSuccess(s, a, { now: T1 });
+    }
+    // B ends while A's recovery is still owed: both are kept, one sent per run.
+    const first = tick(s, noLock, T_DAY);
+    assert.deepEqual(kinds(first), ["email:recovered"]);
+    assert.equal(first[0].incident.pid, 1000);
+    const second = tick(s, noLock, T_DAY);
+    assert.deepEqual(kinds(second), ["email:recovered"]);
+    assert.equal(second[0].incident.pid, 1001);
+    assert.deepEqual(tick(s, noLock, T_DAY), []);
+  });
+
+  it("raising stuckMin while a reported tick still runs is not a recovery", () => {
+    const s = emptyWatchdogState();
+    tick(s, stuckObs(), T0); // reported at 3 h with the default 120 min
+    // The operator raises the threshold to 4 h; the same tick holds the lock.
+    assert.deepEqual(decide(s, stuckObs(), { now: T1, stuckMin: 240 }), []);
+    assert.equal(s.incident.signature, "1000@1795000000");
+    assert.deepEqual(s.pendingRecoveries, []);
+    // Past 4 h it is still the same incident: no second stuck alert.
+    assert.deepEqual(kinds(tick(s, stuckObs({ elapsedSec: 5 * 3600 }), T1)), ["log-tree"]);
   });
 });
 
@@ -460,7 +509,7 @@ describe("side effects", () => {
     };
     const persist = () =>
       events.push(
-        `save recovered=${s.pendingRecovery === null} stuck=${Boolean(s.incident.lastEmailAt)}`,
+        `save recovered=${s.pendingRecoveries.length === 0} stuck=${Boolean(s.incident.lastEmailAt)}`,
       );
     performActions(actions, {
       state: s,
@@ -592,6 +641,37 @@ describe("side effects", () => {
     assert.equal(hung.unknown, true);
     assert.deepEqual(observeLock(join(dir, "none")), { present: false, pid: null, alive: false });
   });
+
+  it("a pid file that exists but can't be read is unknown, not a dead tick", () => {
+    const fs = {
+      readFileSync: () => {
+        throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      },
+      statSync: () => ({ isDirectory: () => true, mtimeMs: 0 }),
+    };
+    const lock = observeLock("/x/lock", { fs, spawn: () => assert.fail("no ps without a pid") });
+    assert.equal(lock.unknown, true);
+    const s = emptyWatchdogState();
+    tick(s, stuckObs(), T0);
+    assert.deepEqual(decide(s, quiet(lock), { now: T1 }), [], "no false recovered email");
+    assert.equal(s.incident.signature, "1000@1795000000");
+  });
+
+  it("a pid younger than its lock is a reused pid, not the tick that took the lock", () => {
+    const fs = {
+      readFileSync: (f) => (f.endsWith("pid") ? "1000\n" : ""),
+      statSync: () => ({ isDirectory: () => true, mtimeMs: 1_795_000_000_000 }),
+    };
+    const at = (sec) => 1_795_000_000_000 + sec * 1000;
+    const ps = (etime) => () => ({ status: 0, stdout: `${etime}\n` });
+    // The lock is 3 h old and its pid has run 3 h: the tick that took it.
+    const owner = observeLock("/x/lock", { fs, spawn: ps("03:00:00"), nowMs: at(3 * 3600) });
+    assert.equal(owner.alive, true);
+    // The tick died without removing its lock and a new process got its pid an hour ago.
+    const reused = observeLock("/x/lock", { fs, spawn: ps("01:00:00"), nowMs: at(3 * 3600) });
+    assert.equal(reused.alive, false);
+    assert.equal(reused.unknown, false);
+  });
 });
 
 describe("check() never signals anything", () => {
@@ -712,6 +792,71 @@ describe("check() keeps what it sent", () => {
       env: {},
     });
     assert.deepEqual(sent, ["[drafto factory] tick stuck: xcrun"], "one email, not one per run");
+  });
+
+  it("no stuck alert when the holder is gone from the ps -ax snapshot", async () => {
+    const sent = [];
+    const spawn = (cmd, args) => {
+      if (cmd === "ps" && args[0] === "-o") return { status: 0, stdout: "1-10:00:05\n" };
+      if (cmd === "ps") return { status: 0, stdout: PS_FIXTURE.replace(/^ 1000 .*\n/m, "") };
+      sent.push(args[args.indexOf("--subject") + 1]);
+      return { status: 0, stdout: "" };
+    };
+    const r = await check(argv(join(dir, "s.json")), { spawn, now: T0, env: {} });
+    assert.equal(r.stuck, false);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(r.actions, []);
+  });
+
+  it("rejects a value-taking flag with no value instead of running for real", async () => {
+    const sent = [];
+    for (const bad of [["--stdout-log", "--dry-run"], ["--stdout-log"]]) {
+      await assert.rejects(
+        check(["--lock-dir", lock, "--state-file", join(dir, "s.json"), ...bad], {
+          spawn: spawner(sent),
+          now: T0,
+          env: {},
+        }),
+        /--stdout-log needs a value/,
+      );
+    }
+    assert.deepEqual(sent, []);
+    assert.equal(existsSync(join(dir, "s.json")), false);
+  });
+
+  it("rejects a fallback state file that is the state file itself", async () => {
+    const sent = [];
+    const stateFile = join(dir, "s.json");
+    await assert.rejects(
+      check(argv(stateFile, ["--fallback-state-file", join(dir, ".", "s.json")]), {
+        spawn: spawner(sent),
+        now: T0,
+        env: {},
+      }),
+      /must not be the state file itself/,
+    );
+    assert.deepEqual(sent, []);
+    // saveState never deletes the file it just wrote through an alias of it.
+    const alias = join(dir, "alias.json");
+    writeFileSync(stateFile, "{}");
+    symlinkSync(stateFile, alias);
+    saveState({ ...emptyWatchdogState(), incident: { pid: 3 } }, stateFile, {
+      fallbackFile: alias,
+    });
+    assert.equal(JSON.parse(readFileSync(stateFile, "utf8")).incident.pid, 3);
+  });
+
+  it("orders the two state copies by revision when a run saved to both", () => {
+    // The pre-send save reached the primary; the volume then went read-only and
+    // the post-send save, with the same savedAt, went to the fallback.
+    const primary = join(dir, "primary.json");
+    const fallback = join(dir, "fallback.json");
+    const s = loadState(primary, fallback);
+    s.incident = { signature: "1000@1", lastEmailAt: null };
+    saveState(s, primary, { now: T0 });
+    s.incident.lastEmailAt = T0;
+    saveState(s, fallback, { now: T0 });
+    assert.equal(loadState(primary, fallback).incident.lastEmailAt, T0);
   });
 
   it("the wrapper's timeout on node is above the check's own worst case", () => {
@@ -857,7 +1002,7 @@ describe("tick-watchdog CLI end to end (PATH-stubbed ps / zoho)", () => {
     );
     const state = JSON.parse(readFileSync(stateFile, "utf8"));
     assert.equal(state.incident, null);
-    assert.equal(state.pendingRecovery, null);
+    assert.deepEqual(state.pendingRecoveries, []);
 
     assert.ok(
       logged().every((l) => !l.startsWith("kill")),
@@ -1041,6 +1186,7 @@ describe("loop writes the stage marker", () => {
   it("writes a stage before self-update, the health check and each mode", () => {
     const at = (s) => loop.indexOf(s);
     const lockIdx = at('echo "$$" > "$LOCK_PID_FILE"');
+    assert.ok(lockIdx >= 0, "the loop writes its pid into the lock");
     const order = [
       ["_stage self-update", "fetch --quiet origin main"],
       ["_stage health-check", 'lib/toolchain-health.mjs" check'],
