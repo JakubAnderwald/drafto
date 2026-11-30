@@ -140,3 +140,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0107](./0107-mobile-attachment-cache-excluded-from-backups.md)                | Mobile Attachment Cache Excluded from Device Backups                            | Accepted           | 2026-11-25 |
 | [0108](./0108-factory-tick-watchdog.md)                                        | A Separate Watchdog Alerts on a Stuck Factory Tick, and Never Kills It          | Accepted           | 2026-11-28 |
 | [0109](./0109-production-release-train.md)                                     | Production Release Train                                                        | Accepted           | 2026-11-28 |
+| [0111](./0111-factory-noop-red-ci-updates-stale-base.md)                       | No-op Red on a Stale PR Gets Main Merged In; a New Failing Step a New Fix Pass  | Accepted           | 2026-11-30 |
