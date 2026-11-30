@@ -9,14 +9,16 @@
 //   - `claude -p --no-chrome --strict-mcp-config --setting-sources ""
 //     --permission-mode dontAsk`, tools Bash, Read, Grep, Glob and Write,
 //     under verify-guard.mjs's device-scenario mode (Write only to
-//     flows/NN-<slug>.yaml, Bash only `device-run` and read-only commands,
+//     flows/NN-<slug>.yaml and .seq.yaml, Bash only `device-run` and read-only commands,
 //     everything only inside its own directory);
 //   - the lane's allowlisted environment (verify-lane.mjs laneEnv): no GitHub
 //     token, no password, no FACTORY_DEVICE_ACCOUNT_FILE;
 //   - its directory, <runDir>/scenario-<platform>/, holds flows/ (its own
 //     YAML), examples/ (a few repo flows, read-only references), helpers/
-//     (the vetted sign-in helper and the supervisor's wrapper around it, the
-//     only external files runFlow may name), requests/, iter-shots/ and bin/.
+//     (the vetted sign-in helper and the supervisor's wrapper around it, and
+//     the supervisor-written keep-state sign-in, sign-in-keep.yaml with its
+//     steps: the only external files runFlow may name), requests/,
+//     iter-shots/ and bin/.
 //
 // `device-run flows/NN-<slug>.yaml` is bin/device-run, a wrapper that runs
 // nothing: it drops requests/<n>.json and waits for <n>.result.json. The

@@ -842,11 +842,17 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
       const logLines = await appLogLines(ctx, run);
       if (logLines.error) return error(logLines.error);
       // Only the matching lines are shown. The whole app log is scanned, so
-      // whether the output is withheld never depends on <text>.
-      const hits = logLines.lines.filter((l) => l.includes(step.text));
+      // whether the output is withheld never depends on <text>. <text> is
+      // matched against each line as the session would see it (emails
+      // redacted, control characters blanked), never the raw line: a count
+      // or `expect` on the raw line would let a session guess, a character
+      // at a time, an address it is only ever shown as [email].
+      const hits = logLines.lines
+        .map((l) => normaliseLaneText(l))
+        .filter((l) => l.includes(step.text));
       const text = [
         `${hits.length} matching line${hits.length === 1 ? "" : "s"}`,
-        ...hits.slice(0, MAX_LOG_LINES).map((l) => l.trim()),
+        ...hits.slice(0, MAX_LOG_LINES),
       ].join("\n");
       return done({
         text,

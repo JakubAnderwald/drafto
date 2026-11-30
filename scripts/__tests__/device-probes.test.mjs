@@ -786,6 +786,34 @@ describe("runProbe on Android", () => {
     }
   });
 
+  it("log matches `text` against the redacted line, so a count can't reveal an e-mail", async () => {
+    const { exec } = fakeExec((cmd, args) =>
+      args.includes("pidof")
+        ? ok("")
+        : ok("W/ReactNativeJS( 1): signed in as lane.user@example.com\n"),
+    );
+    // A guessed prefix of the address finds nothing: the session never sees
+    // the raw line, so neither the count nor the verdict may read it.
+    for (const text of ["lane.user@ex", "lane.user", "example.com", "other@ex"]) {
+      const r = await runProbe({ probe: "log", text, expect: { countAtLeast: 1 } }, ctx(), {
+        exec,
+      });
+      assert.equal(r.status, "FAIL", text);
+      assert.equal(r.count, 0, text);
+      assert.match(r.output, /^0 matching lines$/, text);
+    }
+    // What the session is shown still matches, with the address redacted.
+    const shown = await runProbe(
+      { probe: "log", text: "signed in as [email]", expect: { countAtLeast: 1 } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(shown.status, "PASS");
+    assert.equal(shown.count, 1);
+    assert.match(shown.output, /signed in as \[email\]/);
+    assert.doesNotMatch(shown.output, /lane\.user/);
+  });
+
   it("absent and contains read the whole output, not the capped one", async () => {
     // find's output isn't sorted: the entry the check is about can come after
     // the 4 KB the session is shown.

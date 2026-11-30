@@ -25,8 +25,12 @@
 //     after signing back in, in the same app run"), and a restart would start
 //     the app's JavaScript afresh and hide what the check is about.
 //
-// The vetted sign-in helper is reviewed in the repo, not validated here: it
-// is the one YAML that reads the credential variables.
+// The sign-in helpers aren't validated here, and they are the only YAML that
+// reads the credential variables: the vetted clean sign-in helper (reviewed
+// in the repo, reached through the supervisor's helpers/sign-in.yaml
+// wrapper) and the keep-state sign-in the supervisor writes
+// (helpers/sign-in-keep.yaml running sign-in-keep-steps.yaml, generated and
+// tested in device-scenario.mjs, with its own password-erasure steps).
 
 import path from "node:path";
 import { isAlias, isMap, isScalar, isSeq, parseAllDocuments, visit } from "yaml";
