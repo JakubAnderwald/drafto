@@ -292,10 +292,6 @@ function readPidFile(file, fs) {
   }
 }
 
-// Seconds of slack between the lock's pid-file mtime and the pid's start time
-// (both whole seconds) before the pid is taken for a different process.
-const OWNER_SLACK_SEC = 5;
-
 function runPs(args, spawn) {
   const res = spawn("ps", args, {
     encoding: "utf8",
@@ -313,11 +309,14 @@ function runPs(args, spawn) {
  * What the lock says right now. Reads only: the lock's pid and stage files,
  * the pid file's mtime (the lock start), and `ps` for the pid's elapsed time.
  * A pid ps doesn't list is dead; nothing is ever signalled to find out.
+ *
+ * A live pid counts as the holder even if it started after the lock was taken
+ * (the tick died without its EXIT trap and the pid was reused). The loop's own
+ * stale-lock check is `kill -0` on that pid, so every later tick exits while
+ * the reused pid lives: the factory is stopped, and the alert must keep saying
+ * so rather than report a recovery.
  */
-export function observeLock(
-  lockDir,
-  { spawn = spawnSync, fs = { readFileSync, statSync }, nowMs = Date.now() } = {},
-) {
+export function observeLock(lockDir, { spawn = spawnSync, fs = { readFileSync, statSync } } = {}) {
   const { text: pidText, missing } = readPidFile(path.join(lockDir, "pid"), fs);
   if (pidText === null && !missing)
     return { present: true, pid: null, alive: false, unknown: true };
@@ -345,13 +344,7 @@ export function observeLock(
   // ps that couldn't run (timed out, missing) says nothing about the pid. Read
   // as "dead", it would send a false "recovered" email for a tick still stuck.
   const unknown = ps.failed;
-  // The tick wrote its own pid into the lock after it started, so the lock's
-  // owner has run at least as long as the pid file exists. A pid that started
-  // later is a reused one in a lock its tick left behind: that tick is gone.
-  const owner =
-    elapsedSec !== null &&
-    (lockStart === null || elapsedSec + OWNER_SLACK_SEC >= Math.floor(nowMs / 1000) - lockStart);
-  return { present: true, pid, alive: owner, unknown, elapsedSec, lockStart, stage };
+  return { present: true, pid, alive: elapsedSec !== null, unknown, elapsedSec, lockStart, stage };
 }
 
 /** The last <n> timestamped lines of a log, read from its tail only. */
@@ -768,8 +761,8 @@ function positiveNumber(value, name) {
 }
 
 /** Read the lock, and the ps snapshot and log tail only when the tick is stuck. */
-export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync, nowMs = Date.now() }) {
-  const lock = observeLock(lockDir, { spawn, nowMs });
+export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync }) {
+  const lock = observeLock(lockDir, { spawn });
   const obs = { lock, tree: [], blocker: null, dialogs: [], olderDialogs: [], logTail: [] };
   if (!isStuck(lock, stuckMin)) return obs;
   const ps = runPs(["-ax", "-ww", "-o", "pid,ppid,pgid,etime,stat,command"], spawn);
@@ -817,7 +810,7 @@ export async function check(
   const zohoCli = flags["zoho-cli"] ?? DEFAULT_ZOHO_CLI;
   const dryRun = Boolean(flags["dry-run"]);
 
-  const obs = observe({ lockDir, stuckMin, stdoutLog, spawn, nowMs: Date.parse(now) });
+  const obs = observe({ lockDir, stuckMin, stdoutLog, spawn });
   const state = loadState(stateFile, fallbackFile);
   const actions = decide(state, obs, { now, stuckMin });
 

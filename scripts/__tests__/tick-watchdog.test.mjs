@@ -40,6 +40,7 @@ import {
   recordSuccess,
   redactCommand,
   saveState,
+  signatureOf,
   splitDialogs,
   tailTimestamped,
 } from "../lib/tick-watchdog.mjs";
@@ -657,20 +658,25 @@ describe("side effects", () => {
     assert.equal(s.incident.signature, "1000@1795000000");
   });
 
-  it("a pid younger than its lock is a reused pid, not the tick that took the lock", () => {
+  it("a reused pid in a stale lock still counts: the loop's kill -0 treats it as the holder", () => {
     const fs = {
       readFileSync: (f) => (f.endsWith("pid") ? "1000\n" : ""),
       statSync: () => ({ isDirectory: () => true, mtimeMs: 1_795_000_000_000 }),
     };
-    const at = (sec) => 1_795_000_000_000 + sec * 1000;
-    const ps = (etime) => () => ({ status: 0, stdout: `${etime}\n` });
-    // The lock is 3 h old and its pid has run 3 h: the tick that took it.
-    const owner = observeLock("/x/lock", { fs, spawn: ps("03:00:00"), nowMs: at(3 * 3600) });
-    assert.equal(owner.alive, true);
-    // The tick died without removing its lock and a new process got its pid an hour ago.
-    const reused = observeLock("/x/lock", { fs, spawn: ps("01:00:00"), nowMs: at(3 * 3600) });
-    assert.equal(reused.alive, false);
+    // The tick died without removing its lock and a new process got its pid an
+    // hour ago. Every later loop tick exits on `kill -0 1000`, so the factory is
+    // stopped: no "recovered" email while the lock stays.
+    const reused = observeLock("/x/lock", {
+      fs,
+      spawn: () => ({ status: 0, stdout: "01:00:00\n" }),
+    });
+    assert.equal(reused.alive, true);
     assert.equal(reused.unknown, false);
+    assert.equal(signatureOf(reused), "1000@1795000000");
+    const s = emptyWatchdogState();
+    tick(s, stuckObs(), T0);
+    assert.deepEqual(decide(s, quiet(reused), { now: T1 }), [], "no false recovered email");
+    assert.equal(s.incident.signature, "1000@1795000000");
   });
 });
 
