@@ -3289,7 +3289,9 @@ describe("scenario sessions", () => {
           }
         }
         if (path.basename(cmd) === "adb" && args.includes("run-as")) {
-          return out("SQLite\n");
+          // find prints its start path first; ls only what's in it.
+          const at = args.indexOf("find");
+          return out(at === -1 ? "SQLite\n" : `${args[at + 1]}\n${args[at + 1]}/SQLite\n`);
         }
         return session(cmd, args, opts);
       };

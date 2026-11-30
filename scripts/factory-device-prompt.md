@@ -166,7 +166,9 @@ saw in a run's output).
   characters, such as bidi or zero-width ones).
   - `files` (`path`): lists what is under the path, three levels deep, with
     file sizes on iOS. Its count is the number of entries under the path. A
-    path that doesn't exist gives `No such file or directory`.
+    path that doesn't exist gives `No such file or directory`. A listing
+    that couldn't be made (the device dropped, a command failed) is `ERROR`,
+    never an empty listing.
   - `xattr` (`path`, iOS only): the names (never the values) of the path's
     extended attributes, such as the backup-exclusion flag
     `com.apple.metadata:com_apple_backup_excludeItem`. Its count is the number

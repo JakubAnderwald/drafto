@@ -21,6 +21,13 @@
 //   - what comes back is filtered like the lane's other text (emails
 //     redacted, the secret scan, capped at PROBE_OUTPUT_MAX) before the
 //     session or a report sees it;
+//   - a harness failure is never an answer: on Android a listing counts
+//     only when `find`/`ls` exited 0, or exited non-zero printing only its
+//     own "No such file or directory" for the probed path. An adb drop (exit
+//     1, nothing on stdout), a run-as or find error, or a `su` readlink that
+//     fails for any reason `ls -d` doesn't confirm as a missing path is ERROR
+//     or "unavailable: …", so `absent` and `countAtMost` never pass on an
+//     output that listed nothing (inspectionProblem, suTarget);
 //   - `xattr` lists attribute names only, never their values;
 //   - a probe's verdict is taken on its whole output (emails redacted), not
 //     on the capped excerpt, and an output the secret scan matches gives no
@@ -435,31 +442,107 @@ export function suRealpathCommand(ctx, abs) {
   return adb(ctx, ["shell", "su", "0", "readlink", "-f", abs], QUICK_MS, "readlink -f (su)");
 }
 
+/**
+ * `adb shell su 0 ls -d <abs> 2>&1`: asked only after `readlink -f <abs>`
+ * failed, for ls's own "No such file or directory" (readlink -f fails
+ * silently, exactly like adb does when the device drops).
+ */
+export function suMissingCommand(ctx, abs) {
+  return adb(ctx, ["shell", "su", "0", "ls", "-d", abs, "2>&1"], QUICK_MS, "ls -d (su)");
+}
+
+/**
+ * {real} (an absolute path on one line, exit 0); {failed: code} when it
+ * exited non-zero with nothing on stdout, which is readlink -f on a path
+ * whose parent is missing, or adb failing (device offline, no device): the
+ * caller tells them apart; {error} for anything else (a timeout, a 127, an
+ * odd output).
+ */
 async function suRealpath(ctx, exec, abs) {
   const c = suRealpathCommand(ctx, abs);
   const r = await exec(c.cmd, c.args, { timeoutMs: c.timeoutMs });
   const out = String(r?.stdout ?? "").trim();
-  if (!ran(r) || r.code !== 0 || !out.startsWith("/") || /[\r\n]/.test(out)) return null;
-  return out;
+  if (!ran(r)) return { error: `${c.label} ${exitText(r)}` };
+  if (r.code === 0 && out.startsWith("/") && !/[\r\n]/.test(out)) return { real: out };
+  if (r.code !== 0 && out === "") return { failed: r.code };
+  return { error: `${c.label} ${exitText(r)} with an unexpected output` };
 }
 
 /**
  * Where root may look for <rel> (a validated probe path): {dataDir, real}
- * when <rel>'s real path is exactly <dataDir>/<rel>; {missing} when a parent
- * of it doesn't exist (readlink -f fails, the data dir resolving fine);
+ * when <rel>'s real path is exactly <dataDir>/<rel>; {missing} when it
+ * doesn't exist: readlink -f failed and `ls -d` then said so itself;
  * {refused} when it leads through a symlink or out of the data dir;
- * {unavailable} when su can't resolve the data dir at all.
+ * {unavailable} when su can't resolve the data dir, or a failure (a timeout,
+ * an adb error) leaves it unknown whether <rel> exists. A harness failure is
+ * never evidence that a path is missing.
  */
 export async function suTarget(ctx, exec, rel) {
-  const dataDir = await suRealpath(ctx, exec, ANDROID_DATA_DIR);
-  if (!dataDir) return { unavailable: "su couldn't resolve the app's data dir" };
-  const expected = `${dataDir}/${rel}`;
-  const real = await suRealpath(ctx, exec, `${ANDROID_DATA_DIR}/${rel}`);
-  if (real === null) return { missing: true };
-  if (real !== expected) {
+  const d = await suRealpath(ctx, exec, ANDROID_DATA_DIR);
+  if (!d.real) {
+    const why = d.error ?? `readlink -f (su) exited ${d.failed}`;
+    return { unavailable: `su couldn't resolve the app's data dir (${why})` };
+  }
+  const dataDir = d.real;
+  const abs = `${ANDROID_DATA_DIR}/${rel}`;
+  const p = await suRealpath(ctx, exec, abs);
+  if (p.error) return { unavailable: `su couldn't resolve ${rel} (${p.error})` };
+  if (p.failed != null) {
+    const c = suMissingCommand(ctx, abs);
+    const r = await exec(c.cmd, c.args, { timeoutMs: c.timeoutMs });
+    const lines = outputLines(r?.stdout);
+    if (ran(r) && r.code !== 0 && lines.length === 1 && isMissingLine(lines[0], "ls", abs)) {
+      return { missing: true };
+    }
+    const shown = lines.length ? "" : " with no output";
+    return {
+      unavailable: `su couldn't resolve ${rel} (readlink -f exited ${p.failed}; ${c.label} ${exitText(r)}${shown})`,
+    };
+  }
+  if (p.real !== `${dataDir}/${rel}`) {
     return { refused: `${rel} leads through a symlink or out of the app's data dir; not listed` };
   }
-  return { dataDir, real };
+  return { dataDir, real: p.real };
+}
+
+function outputLines(text) {
+  return String(text ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
+
+/** <line> is <tool>'s own "No such file or directory" for <p> (toybox, or GNU's quoted form). */
+export function isMissingLine(line, tool, p) {
+  const re = new RegExp(`^${escapeRe(tool)}: ['‘"]?${escapeRe(p)}['’"]?: ${NO_SUCH_FILE}$`);
+  return re.test(String(line).trim());
+}
+
+/**
+ * Why an inspection's result (`find`/`ls` on <rel>, after stripDataDir) is
+ * neither a listing nor a missing path, or null when it is one of them:
+ *   - exit 0 is a listing; `find` always prints its start path, so a find
+ *     that doesn't wasn't the one that ran;
+ *   - a non-zero exit is a missing path only when every line it printed is
+ *     the tool's own "No such file or directory" for <rel>. adb's own
+ *     failures (device offline, no device) exit 1 with stdout empty, and
+ *     run-as's or find's other errors (unknown package, Permission denied)
+ *     aren't a listing: neither may read as an empty one, or an `absent`
+ *     or `countAtMost` check would pass on nothing.
+ */
+export function inspectionProblem(r, text, tool, rel) {
+  if (!ran(r)) return `${tool} ${rel} ${exitText(r)}`;
+  const lines = outputLines(text);
+  if (r.code === 0) {
+    if (tool === "find" && !lines.includes(rel)) return `find ${rel} printed no listing of it`;
+    return null;
+  }
+  if (lines.length && lines.every((l) => isMissingLine(l, tool, rel))) return null;
+  return `${tool} ${rel} ${exitText(r)}${lines.length ? "" : " with no output"}`;
 }
 
 function stripDataDir(text, dataDir = ANDROID_DATA_DIR) {
@@ -706,21 +789,25 @@ async function iosProcessName(ctx, { exec }) {
 /**
  * One inspection command, with the `su` fallback for a non-debuggable app:
  * {r, text}, plus {refused} or {unavailable} when root may not, or can't,
- * look (suTarget). A path whose parent is missing reads as `find`'s
- * "No such file or directory".
+ * look (suTarget), or {problem} when what came back is neither a listing
+ * nor the tool's own "No such file or directory" (inspectionProblem). A
+ * path whose parent is missing reads as that "No such file or directory".
  */
 async function inspect(command, ctx, exec) {
-  let r = await exec(command.cmd, command.args, { timeoutMs: command.timeoutMs });
-  let text = String(r?.stdout ?? "");
-  if (!ran(r) || !isNotDebuggable(text)) return { r, text };
   const sw = suWords(command);
-  if (!sw) return { r, text };
-  const rel = sw.words[sw.pathAt];
+  const [tool, rel] = sw ? [sw.words[0], sw.words[sw.pathAt]] : [command.label, ""];
+  const checked = (r, text) => {
+    const problem = sw ? inspectionProblem(r, text, tool, rel) : null;
+    return problem ? { r, text, problem } : { r, text };
+  };
+  const r = await exec(command.cmd, command.args, { timeoutMs: command.timeoutMs });
+  const text = String(r?.stdout ?? "");
+  if (!ran(r) || !sw || !isNotDebuggable(text)) return checked(r, text);
   const at = await suTarget(ctx, exec, rel);
   if (at.unavailable) return { r, text, unavailable: at.unavailable };
   if (at.refused) return { r, text, refused: at.refused };
   if (at.missing) {
-    return { r: { code: 1, stdout: "" }, text: `${sw.words[0]}: ${rel}: ${NO_SUCH_FILE}` };
+    return { r: { code: 1, stdout: "" }, text: `${tool}: ${rel}: ${NO_SUCH_FILE}` };
   }
   const words = [...sw.words];
   words[sw.pathAt] = at.real;
@@ -730,9 +817,8 @@ async function inspect(command, ctx, exec) {
     command.timeoutMs,
     `${command.label} (su)`,
   );
-  r = await exec(su.cmd, su.args, { timeoutMs: su.timeoutMs });
-  text = stripDataDir(r?.stdout ?? "", at.dataDir);
-  return { r, text };
+  const sr = await exec(su.cmd, su.args, { timeoutMs: su.timeoutMs });
+  return checked(sr, stripDataDir(sr?.stdout ?? "", at.dataDir));
 }
 
 // Lines of `find` output that are entries under <p> (not <p> itself, not an error).
@@ -832,10 +918,10 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
         return done({ text: names.join("\n") || "(no attributes)", count: names.length });
       }
       const [c] = probeCommands(step, ctx);
-      const { r, text, refused, unavailable } = await inspect(c, ctx, run);
+      const { text, refused, unavailable, problem } = await inspect(c, ctx, run);
       if (refused) return error(refused);
       if (unavailable) return error(`unavailable: ${unavailable}`, text);
-      if (!ran(r)) return error(`find ${exitText(r)}`, text);
+      if (problem) return error(problem, text);
       return done({ text: text.trim() || "(empty)", count: findCount(text, step.path) });
     }
     if (step.probe === "log") {
@@ -944,7 +1030,7 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
       // The uninstall and the install run to their own timeouts, never the
       // session's cap: cut short, they'd leave the device with no app.
       const runner = reinstalling ? exec : run;
-      const { r, text, refused, unavailable } = inspection
+      const { r, text, refused, unavailable, problem } = inspection
         ? await inspect(c, ctx, run)
         : { r: await runner(c.cmd, c.args, { timeoutMs: c.timeoutMs }), text: null };
       const out = String(
@@ -953,6 +1039,9 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
       lines.push(`${c.label}: ${exitText(r)}`, ...(out ? [out] : []));
       let why = null;
       if (!inspection && (!ran(r) || r.code !== 0)) why = `${c.label} ${exitText(r)}`;
+      // A listing that never came back isn't an empty one.
+      else if (unavailable) why = `unavailable: ${unavailable}`;
+      else if (problem) why = problem;
       else if (c.label.startsWith("bmgr ")) why = bmgrProblem(c.label, r?.stdout);
       if (c.label === "install -r" && !why) installed = true;
       if (why) {

@@ -625,10 +625,17 @@ describe("runProbe on Android", () => {
   // A release build: run-as refuses, and root resolves the path first.
   const DATA = "/data/data/eu.drafto.mobile";
   const notDebuggable = ok("run-as: package not debuggable: eu.drafto.mobile\n");
-  /** An exec for the su fallback: <real> maps a readlink -f argument to its real path. */
+  /**
+   * An exec for the su fallback: <real> maps a readlink -f argument to its
+   * real path (null: readlink fails, and `ls -d` says it's missing).
+   */
   const suExec = (real, listing = "") =>
     fakeExec((cmd, args) => {
       if (args.includes("run-as")) return notDebuggable;
+      if (args.includes("-d")) {
+        const p = args.at(-2);
+        return { code: 1, stdout: `ls: ${p}: No such file or directory\n`, timedOut: false };
+      }
       if (args.includes("readlink")) {
         const p = args.at(-1);
         return Object.hasOwn(real, p)
@@ -703,6 +710,135 @@ describe("runProbe on Android", () => {
     );
     assert.equal(r2.status, "ERROR");
     assert.match(r2.detail, /^unavailable: su couldn't resolve the app's data dir/);
+  });
+
+  // A failure of adb, run-as or find is never an empty listing: `absent` and
+  // `countAtMost` would pass on nothing (#867's "the cache wasn't restored").
+  it("files: a failed adb, run-as or find is an ERROR, not an empty listing", async () => {
+    const step = {
+      probe: "files",
+      path: "files",
+      expect: { absent: "attachment-cache", countAtMost: 0 },
+    };
+    for (const answer of [
+      { code: 1, stdout: "", timedOut: false }, // adb: device offline (stderr)
+      { code: 1, stdout: "run-as: unknown package: eu.drafto.mobile\n", timedOut: false },
+      { code: 1, stdout: "find: files/x: Permission denied\nfiles\n", timedOut: false },
+      // "No such file" for another path isn't this path missing.
+      { code: 1, stdout: "find: files/other: No such file or directory\n", timedOut: false },
+      { code: 255, stdout: "", timedOut: false },
+      { code: null, stdout: "", timedOut: true },
+      // exit 0 with no listing: find always prints its start path.
+      ok(""),
+    ]) {
+      const r = await runProbe(step, ctx(), { exec: fakeExec(() => answer).exec });
+      assert.equal(r.status, "ERROR", JSON.stringify(answer));
+      assert.equal(r.count, null);
+    }
+    const r = await runProbe(
+      { probe: "files", path: "files/attachment-cache", expect: { countAtMost: 0 } },
+      ctx(),
+      { exec: fakeExec(() => ({ code: 1, stdout: "", timedOut: false })).exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^find files\/attachment-cache exited 1 with no output/);
+    // find's own "No such file" for the probed path, toybox or GNU, is an answer.
+    for (const line of [
+      "find: files/attachment-cache: No such file or directory",
+      "find: ‘files/attachment-cache’: No such file or directory",
+    ]) {
+      const missing = await runProbe(
+        { probe: "files", path: "files/attachment-cache", expect: { countAtMost: 0 } },
+        ctx(),
+        { exec: fakeExec(() => ({ code: 1, stdout: `${line}\n`, timedOut: false })).exec },
+      );
+      assert.equal(missing.status, "PASS", line);
+    }
+  });
+
+  it("su: a failed find as root is an ERROR, not an empty listing", async () => {
+    const { exec } = fakeExec((cmd, args) => {
+      if (args.includes("run-as")) return notDebuggable;
+      if (args.includes("readlink")) return ok(`${args.at(-1)}\n`);
+      if (args.includes("find")) return { code: 1, stdout: "", timedOut: false };
+      return null;
+    });
+    const r = await runProbe(
+      { probe: "files", path: "files", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^find files exited 1/);
+  });
+
+  it("su: a readlink that fails for any reason but the path missing is unavailable, never No such file", async () => {
+    const step = {
+      probe: "files",
+      path: "files/attachment-cache",
+      expect: { contains: NO_SUCH_FILE, countAtMost: 0 },
+    };
+    const target = `${DATA}/files/attachment-cache`;
+    const cases = [
+      // readlink of the path times out, or adb drops on it.
+      { readlink: { code: null, stdout: "", timedOut: true }, lsd: null },
+      { readlink: { code: 127, stdout: "", timedOut: false }, lsd: null },
+      // readlink fails silently, and the ls -d that would say why fails too.
+      {
+        readlink: { code: 1, stdout: "", timedOut: false },
+        lsd: { code: 1, stdout: "", timedOut: false },
+      },
+      {
+        readlink: { code: 1, stdout: "", timedOut: false },
+        lsd: { code: null, stdout: "", timedOut: true },
+      },
+      {
+        readlink: { code: 1, stdout: "", timedOut: false },
+        lsd: { code: 1, stdout: `ls: ${target}: Permission denied\n`, timedOut: false },
+      },
+      // ls -d finds it after all: not missing either.
+      { readlink: { code: 1, stdout: "", timedOut: false }, lsd: ok(`${target}\n`) },
+    ];
+    for (const { readlink, lsd } of cases) {
+      const { exec, calls } = fakeExec((cmd, args) => {
+        if (args.includes("run-as")) return notDebuggable;
+        if (args.includes("-d")) return lsd;
+        if (args.includes("readlink")) return args.at(-1) === DATA ? ok(`${DATA}\n`) : readlink;
+        return ok("should not run\n");
+      });
+      const r = await runProbe(step, ctx(), { exec });
+      assert.equal(r.status, "ERROR", JSON.stringify({ readlink, lsd }));
+      assert.match(r.detail, /^unavailable: su couldn't resolve files\/attachment-cache/);
+      assert.ok(!calls.some((c) => c.args.includes("find") && c.args.includes("su")));
+    }
+    // Only ls -d's own "No such file" for the path says it's missing.
+    const { exec, calls } = suExec({ [target]: null });
+    const r = await runProbe(step, ctx(), { exec });
+    assert.equal(r.status, "PASS", r.detail);
+    assert.deepEqual(calls.at(-1).args.slice(2), ["shell", "su", "0", "ls", "-d", target, "2>&1"]);
+  });
+
+  it("backup-restore: a listing that fails (not a missing dir) fails the round trip", async () => {
+    const { exec } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
+      if (args.includes("run-as") && args.includes("shared_prefs")) {
+        return {
+          code: 1,
+          stdout: "ls: shared_prefs: No such file or directory\n",
+          timedOut: false,
+        };
+      }
+      if (args.includes("run-as")) return { code: 1, stdout: "", timedOut: false };
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^ls files exited 1 with no output/);
+    assert.match(
+      r.output,
+      /ls shared_prefs: exited 1\nls: shared_prefs: No such file or directory/,
+    );
+    assert.match(r.output, /bmgr transport \(restore\): exited 0/);
   });
 
   it("backup-restore's listings go through the same su containment", async () => {
