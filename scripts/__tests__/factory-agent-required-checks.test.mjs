@@ -1312,7 +1312,7 @@ EOF`,
       });
       // job 7 stopped in the scan, job 8 in the gate, job 10 never got a
       // runner, job 9 can't be read. Every lookup is logged.
-      const STEPS = `job_stopped_step() { echo "LOOKUP $1" >>"$LOG_FILE"; case "$1" in 7) echo "${SCAN}" ;; 8) echo "${GATE}" ;; 10) echo never ;; 3) echo "Run pnpm test" ;; 4) echo "Run pnpm e2e" ;; *) return 1 ;; esac; }`;
+      const STEPS = `job_stopped_step() { echo "LOOKUP $1" >>"$LOG_FILE"; case "$1" in 7) echo "${SCAN}" ;; 8) echo "${GATE}" ;; 13) echo "? Check quality gate" ;; 10) echo never ;; 3) echo "Run pnpm test" ;; 4) echo "Run pnpm e2e" ;; *) return 1 ;; esac; }`;
       const key = (view, required) =>
         runBash(
           ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key"],
@@ -1368,7 +1368,7 @@ EOF`,
       });
 
       it("pr_ci_noop_key marks a job it can't read with its id, and record_ci_noop keeps it", () => {
-        assert.equal(key(SONAR(9)), `${SHA_915}:SonarCloud\t?9`);
+        assert.equal(key(SONAR(9)), `${SHA_915}:SonarCloud\t\t9`);
         const out = runBash(
           ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "record_ci_noop"],
           `record_ci_noop 899 ${q(SONAR(9))}`,
@@ -1376,7 +1376,7 @@ EOF`,
         ).stdout;
         assert.match(
           out,
-          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud\t\\?9 --state-file`),
+          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud\t\t9 --state-file`),
         );
       });
 
@@ -1391,6 +1391,14 @@ EOF`,
           ),
           /RC=0/,
         );
+      });
+
+      // CodeRabbit on #956: a step may be named with a leading "?", and must
+      // not be taken for a job that couldn't be read.
+      it("a step whose name starts with '?' is a step, not an unread job", () => {
+        assert.equal(key(SONAR(13)), `${SHA_915}:SonarCloud\t? Check quality gate`);
+        assert.match(repeat(SONAR(13), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=1/);
+        assert.match(repeat(SONAR(13), `${SHA_915}:SonarCloud\t? Check quality gate`), /RC=0/);
       });
 
       it("#899: the same check stopping in a different step is new to the fix agent", () => {
@@ -1415,13 +1423,13 @@ EOF`,
       describe("a record whose job couldn't be read when it was written", () => {
         it("is read again now, and compared by step", () => {
           // Job 7 reads now: it stopped in the scan.
-          assert.match(repeat(SONAR(7), `${SHA_915}:SonarCloud\t?7`), /RC=0/);
-          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t?7`), /RC=1/);
+          assert.match(repeat(SONAR(7), `${SHA_915}:SonarCloud\t\t7`), /RC=0/);
+          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t\t7`), /RC=1/);
         });
 
         it("still unreadable: no match for a step seen now, a match for the same unread job", () => {
-          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t?9`), /RC=1/);
-          assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t?9`), /RC=0/);
+          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t\t9`), /RC=1/);
+          assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t\t9`), /RC=0/);
         });
 
         it("another unreadable job is unknown (exit 2)", () => {
@@ -1431,12 +1439,34 @@ EOF`,
               { name: "SonarCloud", conclusion: "FAILURE", detailsUrl: `${RUN}/11` },
             ],
           };
-          assert.match(repeat(other, `${SHA_915}:SonarCloud\t?9`), /RC=2/);
+          assert.match(repeat(other, `${SHA_915}:SonarCloud\t\t9`), /RC=2/);
         });
       });
 
       // CodeRabbit on #956: a deleted run answers 404 on every tick, so taking
       // it for a hiccup would skip the card forever.
+      // CodeRabbit on #956: "gone" is for the no-op record only. The classifier
+      // keeps "unknown", so --release leaves an Approved card where it is.
+      it("classify_failing_required keeps 'unknown' for a deleted job", () => {
+        const view = {
+          headRefOid: SHA_915,
+          statusCheckRollup: [
+            { name: "SonarCloud", conclusion: "CANCELLED", detailsUrl: `${RUN}/12` },
+          ],
+        };
+        const out = runBash(
+          [
+            "pr_failing_required_checks",
+            "is_ci_infra_step",
+            "job_stopped_step",
+            "classify_failing_required",
+          ],
+          `classify_failing_required ${q(view)}`,
+          { pre: 'gh() { echo "gh: Not Found (HTTP 404)" >&2; return 1; }' },
+        ).stdout;
+        assert.match(out, /^unknown$/m);
+      });
+
       it("job_stopped_step: a 404 is a deleted job ('gone'), matched on the name", () => {
         const gone = runBash(["job_stopped_step"], `job_stopped_step 12; echo "RC=$?"`, {
           pre: 'gh() { echo "gh: Not Found (HTTP 404)" >&2; return 1; }',
@@ -1598,6 +1628,23 @@ esac; }`,
           out,
           /GH api --method PUT repos\/JakubAnderwald\/drafto\/pulls\/915\/update-branch/,
         );
+      });
+
+      // CodeRabbit on #956: a live head that can't be read is no proof the head
+      // moved, so it doesn't hold the card; the budget still bounds the tries.
+      it("an unreadable live head goes on like an unchanged one", () => {
+        const out = recover({ from: SHA_915, head: "" }).stdout;
+        assert.match(out, /its live head can't be read; trying again/);
+        assert.match(
+          out,
+          /GH api --method PUT repos\/JakubAnderwald\/drafto\/pulls\/915\/update-branch/,
+        );
+      });
+
+      it("a spent budget goes on as before, whatever branchUpdatedFrom says", () => {
+        const out = recover({ from: SHA_915, updates: "3", head: "" }).stdout;
+        assert.doesNotMatch(out, /waiting for GitHub|update-branch/);
+        assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
       });
 
       // CodeRabbit on #956: a red merge head updated again carries the review
