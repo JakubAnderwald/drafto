@@ -46,6 +46,7 @@
       "react": "19.2.8",
       "react-dom": "19.2.8",
       "react-test-renderer": "19.2.8",
+      "prosemirror-view": "^1.44.0",
       "@asamuzakjp/css-color>lru-cache": "11.2.7",
       "@asamuzakjp/dom-selector>lru-cache": "11.2.7"
     },
@@ -60,7 +61,7 @@
   "devDependencies": {
     "@commitlint/cli": "^20.5.0",
     "@commitlint/config-conventional": "^21.2.4",
-    "@electric-sql/pglite": "^0.5.17",
+    "@electric-sql/pglite": "^0.6.1",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
     "prettier": "^3.10.1",

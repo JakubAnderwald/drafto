@@ -3544,6 +3544,128 @@ update_pr_branch() {
   gh api "${args[@]}" >>"$LOG_FILE" 2>&1
 }
 
+# update_behind_pr <issue> <pr> <head-sha> <behind-by> <purpose> — bring a PR
+# that is <behind-by> commits behind main up to date with update_pr_branch,
+# under the FACTORY_MAX_BRANCH_UPDATES budget (ADR-0070). Two callers: the
+# --watch behind-main gate before a promotion, and recover_noop_red_ci before it
+# re-runs or parks red CI a no-op fix pass left, whose cause may be the stale
+# base itself (ADR-0111). <purpose> only words the dry-run log. <reserve>
+# (default 0) is how many updates to leave unspent: the no-op path keeps one for
+# the update before In Test, so a busy main can't use the whole budget on red CI
+# and send the card to In Test behind it. Always returns 0 (callers run under
+# `set -e`) and sets BRANCH_UPDATE_RESULT:
+#   updated — main is merged in; CI re-runs on the merged head
+#   retry   — a dry run, an update from this head already made (GitHub hasn't
+#             shown its merge yet), or update-branch didn't apply because the
+#             head moved or a conflict is pending: look again next tick
+#   skipped — the budget is spent or unreadable, the worktree holds commits the
+#             PR lacks, the budget couldn't be recorded, or update-branch failed
+#             for another reason: go on as the PR stands
+update_behind_pr() {
+  local issue_num="$1" pr_num="$2" head_sha="$3" behind_by="$4" purpose="${5:-before In Test}"
+  local reserve="${6:-0}" record updates live_head recheck_head recheck_mergeable
+  BRANCH_UPDATE_RESULT="skipped"
+  # The budget fails closed: if it can't be read, it counts as spent, so a
+  # broken state file can't turn into an update (and a CI run) every tick.
+  record=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+    --state-file "$STATE_FILE" 2>>"$LOG_FILE" || echo "")
+  updates=$(echo "$record" | jq -r '.branchUpdates // "0"' 2>/dev/null || echo "")
+  if ! [[ "$updates" =~ ^[0-9]+$ ]]; then
+    log "WARNING: couldn't read #$issue_num's branch-update budget; counting it as spent"
+    updates="$FACTORY_MAX_BRANCH_UPDATES"
+  fi
+  # An update from this very head was already accepted. If the live head has
+  # moved, the snapshot (PR view or compare) is only lagging behind the merge:
+  # wait for it, whatever the budget says, so neither a re-run nor a promotion
+  # acts on the head the merge replaced, and no budget is spent on an
+  # update-branch GitHub would refuse (expected_head_sha). If the live head is
+  # still this one, the merge never landed (GitHub runs it after accepting the
+  # request, and can drop it): the budget check below bounds the tries, and a
+  # card whose budget is spent goes on as it stands. A live head that can't be
+  # read proves neither: with budget left the update is tried again, and
+  # expected_head_sha makes GitHub refuse it if the head did move (the
+  # refusal waits, below); with the budget spent nothing would check, so the
+  # card waits until the head can be read rather than act on a head the merge
+  # may have replaced.
+  local same_from=0
+  if [[ -n "$head_sha" && "$(echo "$record" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")" == "$head_sha" ]]; then
+    same_from=1
+    live_head=$(pr_head_oid "$pr_num")
+    if [[ -n "$live_head" && "$live_head" != "$head_sha" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was already updated from ${head_sha:0:12}; waiting for GitHub to show the merged head"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
+  fi
+  if [[ "$((updates + reserve))" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
+    if [[ "$same_from" -eq 1 && -z "$live_head" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} and its live head can't be read; waiting until it can, rather than act on a head the update may have replaced"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
+    if [[ "$reserve" -gt 0 && "$updates" -lt "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
+      log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but it has used $updates of $FACTORY_MAX_BRANCH_UPDATES branch update(s) and the rest are kept for the update before In Test; not updating it $purpose"
+    else
+      log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but its $updates branch update(s) are spent; going on as it stands (--release updates it at merge)"
+    fi
+    return 0
+  fi
+  if [[ "$same_from" -eq 1 ]]; then
+    if [[ -z "$live_head" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} before, and its live head can't be read; trying again"
+    else
+      log "Issue #$issue_num: the update of PR #$pr_num from ${head_sha:0:12} never landed (its head is unchanged); trying again"
+    fi
+  fi
+  if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
+    log "DRY-RUN: PR #$pr_num is $behind_by commit(s) behind main; would update the branch $purpose"
+    BRANCH_UPDATE_RESULT="retry"
+    return 0
+  fi
+  if ! worktree_within_head "$issue_num" "$head_sha"; then
+    # The worktree or the local branch holds commits the PR lacks (a fix
+    # whose push never landed?). Updating would diverge origin from them,
+    # and every later worktree resume would refuse it. Leave it to the
+    # operator.
+    log "WARNING: PR #$pr_num is $behind_by commit(s) behind main, but issue #$issue_num's worktree has commits the PR lacks; not updating the branch (going on as it stands)"
+    return 0
+  fi
+  if ! node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" branchUpdates \
+      "$((updates + 1))" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1; then
+    log "WARNING: couldn't record a branch update for #$issue_num; not updating PR #$pr_num (going on as it stands)"
+    return 0
+  fi
+  # <head-sha> may itself be an earlier update's merge that never converged (a
+  # red no-op head is updated again). Carry the coverage onto it first, while
+  # branchUpdatedFrom still names the commit it updated; the carry checks that
+  # it is GitHub's own merge, so an ordinary fix commit inherits nothing.
+  carry_across_branch_update "$issue_num" "$head_sha" || true
+  if update_pr_branch "$pr_num" "$head_sha"; then
+    # carry_across_branch_update moves the code review and CodeRabbit coverage
+    # of <head-sha> onto GitHub's merge commit.
+    node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" branchUpdatedFrom \
+      "$head_sha" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+    log "Issue #$issue_num: PR #$pr_num was $behind_by commit(s) behind main; updated the branch (CI re-runs on the merged head)"
+    BRANCH_UPDATE_RESULT="updated"
+    return 0
+  fi
+  # update-branch refuses when the head moved since <head-sha> was read (a push
+  # landed: expected_head_sha), and 422s on a conflict GitHub hasn't flagged
+  # yet. Both resolve on a later tick: a fresh read, or the conflict going to
+  # the fix loop. Anything else is let through, so a failing API can't hold the
+  # card in In Review.
+  recheck_head=$(pr_head_oid "$pr_num")
+  recheck_mergeable=$(gh pr view "$pr_num" --repo JakubAnderwald/drafto \
+    --json mergeable --jq '.mergeable' 2>>"$LOG_FILE" || echo "")
+  if [[ "$recheck_head" != "$head_sha" || "$recheck_mergeable" != "MERGEABLE" ]]; then
+    log "Issue #$issue_num: update-branch for PR #$pr_num didn't apply (head moved, or mergeable=${recheck_mergeable:-unknown}); rechecking next tick"
+    BRANCH_UPDATE_RESULT="retry"
+    return 0
+  fi
+  log "WARNING: update-branch failed for PR #$pr_num ($behind_by commit(s) behind main); going on as it stands (--release updates it at merge)"
+  return 0
+}
+
 # is_update_branch_merge <sha> <first-parent> — 0 when <sha> is the merge
 # commit GitHub's update-branch writes onto <first-parent>: two parents, the
 # first one <first-parent>, committed by GitHub itself (web-flow) as "Merge
@@ -4864,6 +4986,32 @@ pr_failing_required_summary() {
     | join("\n")' 2>/dev/null || echo ""
 }
 
+# job_stopped_step <job-id> — where a GitHub Actions job stopped: "never" when no
+# runner picked it up, "gone" when GitHub answers 404 (its run was deleted, so
+# no later tick could read it either), otherwise the first step that neither
+# succeeded nor was skipped ("" when none). Non-zero when the job can't be read
+# for any other reason, which a later tick may get past.
+job_stopped_step() {
+  local out err rc=0
+  err=$(mktemp "${TMPDIR:-/tmp}/job-step.XXXXXX") || return 1
+  out=$(gh api "repos/JakubAnderwald/drafto/actions/jobs/$1" \
+    --jq 'if ((.steps // []) | length) == 0 and ((.runner_name // "") == "") then "never"
+          else ([(.steps // [])[] | select((.conclusion // "") != "success" and (.conclusion // "") != "skipped")
+                 | .name][0] // "") end' 2>"$err") || rc=$?
+  cat "$err" >>"$LOG_FILE" 2>/dev/null || true
+  if [[ "$rc" -ne 0 ]]; then
+    if grep -q "HTTP 404" "$err" 2>/dev/null; then
+      rm -f "$err"
+      echo "gone"
+      return 0
+    fi
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
 # Did CI judge the code? Prints one word for the failing required checks:
 #   infra   — every one is a GitHub Actions job that never judged the code:
 #             either no runner ever picked it up ("The job was not acquired by
@@ -4889,14 +5037,13 @@ classify_failing_required() {
   jobs=$(echo "$checks" | jq -r '.[] | ((.url | capture("/actions/runs/[0-9]+/job/(?<j>[0-9]+)") | .j) // "none")' 2>/dev/null)
   while IFS= read -r job; do
     [[ "$job" =~ ^[0-9]+$ ]] || { echo "red"; return 0; }
-    # "never" when no runner picked the job up, otherwise the step it stopped
-    # in: the first that neither succeeded nor was skipped ("" when none).
-    if ! cut=$(gh api "repos/JakubAnderwald/drafto/actions/jobs/$job" \
-        --jq 'if ((.steps // []) | length) == 0 and ((.runner_name // "") == "") then "never"
-              else ([(.steps // [])[] | select((.conclusion // "") != "success" and (.conclusion // "") != "skipped")
-                     | .name][0] // "") end' 2>>"$LOG_FILE"); then
+    if ! cut=$(job_stopped_step "$job"); then
       echo "unknown"; return 0
     fi
+    # A deleted job (404) can't be classified either: as before ADR-0111,
+    # "unknown" leaves the card where it is for a later tick, so an Approved
+    # card isn't sent back to In Review on it.
+    [[ "$cut" == "gone" ]] && { echo "unknown"; return 0; }
     [[ "$cut" == "never" ]] && continue
     is_ci_infra_step "$cut" || { echo "red"; return 0; }
     # Only a timeout: a job someone cancelled by hand stays cancelled. The job
@@ -5060,24 +5207,66 @@ recover_cancelled_ci() {
 # the checks itself under the ciRerun budget (FACTORY_CI_RERUN_MAX). Once that
 # is spent the card goes to Blocked with one comment. A new push changes the
 # head SHA and re-arms the card; so does clearing ciNoop by hand.
+#
+# Two refinements (ADR-0111, after #899 was parked with a green diff): a PR
+# that is behind main gets main merged in before any re-run, because a re-run
+# of a pull_request workflow tests the same stale merge ref again; and the
+# record holds the step each Actions check stopped in, so a re-run that fails
+# somewhere else (#899: SonarCloud's scan crashed, then its quality gate failed
+# on a real verdict) is a new red for the fix loop, not a repeat.
 
-# pr_ci_noop_key <pr-view-json> — "<head sha>:<failing required check names,
-# sorted, newline-joined>", or nothing when the head or the failing set is
-# unknown. Newline, not comma: a matrix job's name ("test (web, mobile)") can
-# hold a comma, and splitting on it would match the halves of a name.
+# pr_ci_noop_key <pr-view-json> — "<head sha>:<entries, sorted, newline-joined>",
+# one entry per failing required check: "<name><TAB><step it stopped in>" for a
+# GitHub Actions job (job_stopped_step), "<name><TAB><TAB><job id>" (an empty
+# step, then the id in a field of its own, so no step name can be taken for
+# it) for one whose job couldn't be read this time (ci_noop_repeat reads it
+# again or compares it by id later), or the bare name for a check with no Actions job, a job no runner
+# picked up ("never": a re-run that gets a runner stops in a real step, and
+# that is no new red), a deleted one ("gone"), or one with no unfinished step.
+# With "record" as the second argument (record_ci_noop), a job no runner took
+# or a deleted one is written like an unread job instead: the no-op pass never
+# saw that check fail in a step, so a later failure in a known step must not
+# match it on the name alone.
+# Nothing when the head or the failing set is unknown. Newline, not comma: a
+# matrix job's name ("test (web, mobile)") can hold a comma, and splitting on
+# it would match the halves of a name.
 pr_ci_noop_key() {
-  local pr_view="$1" sha names
+  local pr_view="$1" mode="${2:-}" sha checks name job step entries=""
   sha=$(echo "$pr_view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
   [[ -n "$sha" ]] || return 0
-  names=$(pr_failing_required_checks "$pr_view" | jq -r '[ .[].name ] | unique | join("\n")' 2>/dev/null || echo "")
-  [[ -n "$names" ]] || return 0
-  echo "$sha:$names"
+  checks=$(pr_failing_required_checks "$pr_view" | jq -r '
+    .[] | [ .name, ((.url | capture("/actions/runs/[0-9]+/job/(?<j>[0-9]+)") | .j) // "") ] | @tsv' \
+    2>/dev/null || echo "")
+  [[ -n "$checks" ]] || return 0
+  while IFS=$'\t' read -r name job; do
+    [[ -n "$name" ]] || continue
+    step=""
+    if [[ "$job" =~ ^[0-9]+$ ]]; then
+      if ! step=$(job_stopped_step "$job" 2>/dev/null) \
+          || { [[ "$mode" == "record" ]] && [[ "$step" == "never" || "$step" == "gone" ]]; }; then
+        entries+="$name"$'\t\t'"$job"$'\n'
+        continue
+      fi
+      [[ "$step" == "never" || "$step" == "gone" ]] && step=""
+    fi
+    if [[ -n "$step" ]]; then
+      entries+="$name"$'\t'"$step"$'\n'
+    else
+      entries+="$name"$'\n'
+    fi
+  done <<< "$checks"
+  entries=$(printf '%s' "$entries" | LC_ALL=C sort -u)
+  [[ -n "$entries" ]] || return 0
+  echo "$sha:$entries"
 }
 
 # record_ci_noop <issue> <pr-view-json> — called by the noop arm on red CI.
 record_ci_noop() {
   local issue_num="$1" key
-  key=$(pr_ci_noop_key "$2")
+  # A job that couldn't be read, never got a runner or was deleted keeps its id
+  # ("<name><TAB><TAB><job id>"): ci_noop_repeat reads its step later, and
+  # never takes it for a step-less check.
+  key=$(pr_ci_noop_key "$2" record)
   [[ -n "$key" ]] || return 0
   if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
     log "DRY-RUN: would record ciNoop for #$issue_num ($key)"
@@ -5092,21 +5281,86 @@ record_ci_noop() {
 # that pass saw red. A subset counts: while a re-run is in flight its faster
 # jobs turn red again before the slower ones finish, and a re-run that greens
 # some of the checks leaves red the agent already judged. Both go to
-# rerun_infra_failures, which waits while the run is in progress. A red check
-# the pass didn't see, or an unreadable record, is no match: the fix loop runs
-# as before.
+# rerun_infra_failures, which waits while the run is in progress.
+# Per failing check, against the record's entries of the same name:
+#   - no step on either side (a check with no Actions job, a record written
+#     before ADR-0111; now, also a job no runner took or one deleted): the
+#     same red
+#   - a step on both sides: the same red only in the same step (ADR-0111)
+#   - a job the record couldn't read (its id in a third field) is read again now; still
+#     unreadable, it matches only the same job unread now too, and a step seen
+#     now against it is no match (what the pass saw can't be known)
+#   - a job unreadable now, against a known step or another unread job: unknown
+# Any check with no match, or an unreadable record, is exit 1: the fix loop runs
+# as before. Otherwise any unknown is exit 2: a name match could park a new red
+# in Blocked unseen, and a fix pass would be spent on a GitHub hiccup, so the
+# caller skips the card until the next tick. The record is read first, so a
+# card with none, or one for another head, costs no job lookups.
 ci_noop_repeat() {
-  local issue_num="$1" key record
-  key=$(pr_ci_noop_key "$2")
-  [[ -n "$key" ]] || return 1
+  local issue_num="$1" pr_view="$2" sha key record verdict seen="" line name rest step uid
   record=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
     --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.ciNoop // ""' 2>/dev/null || echo "")
-  [[ -n "$record" && "${record%%:*}" == "${key%%:*}" ]] || return 1
+  [[ -n "$record" ]] || return 1
+  sha=$(echo "$pr_view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
+  [[ -n "$sha" && "${record%%:*}" == "$sha" ]] || return 1
+  key=$(pr_ci_noop_key "$pr_view")
+  [[ -n "$key" ]] || return 1
   [[ "$record" == "$key" ]] && return 0
-  jq -en --arg now "${key#*:}" --arg seen "${record#*:}" '
-    ($seen | split("\n")) as $s
-    | ($now | split("\n")) | length > 0 and all(. as $n | ($s | index($n)) != null)' \
-    >/dev/null 2>&1
+  # Read again a job the no-op pass's record couldn't. Fields are split by
+  # hand: tab is IFS whitespace, so `read` would merge the empty step field.
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    name="${line%%$'\t'*}"
+    step="" uid=""
+    if [[ "$line" == *$'\t'* ]]; then
+      rest="${line#*$'\t'}"
+      step="$rest"
+      if [[ "$rest" == *$'\t'* ]]; then
+        step="${rest%%$'\t'*}"
+        uid="${rest#*$'\t'}"
+      fi
+    fi
+    if [[ -z "$step" && "$uid" =~ ^[0-9]+$ ]]; then
+      # Still no step for it (unreadable, no runner, deleted): it stays an
+      # unread job, which a step seen now never matches.
+      if ! step=$(job_stopped_step "$uid" 2>/dev/null) || [[ "$step" == "never" || "$step" == "gone" || -z "$step" ]]; then
+        seen+="$name"$'\t\t'"$uid"$'\n'
+        continue
+      fi
+    fi
+    if [[ -n "$step" ]]; then
+      seen+="$name"$'\t'"$step"$'\n'
+    else
+      seen+="$name"$'\n'
+    fi
+  done <<< "${record#*:}"
+  verdict=$(jq -rn --arg now "${key#*:}" --arg seen "$seen" '
+    def entry: split("\t")
+      | { name: .[0],
+          step: (if length >= 2 and .[1] != "" then .[1] else null end),
+          unread: (length >= 3), id: (.[2] // null) };
+    def rel($s; $n):
+      if $n.unread and $s.unread then (if $n.id == $s.id then "match" else "unknown" end)
+      elif $n.unread then (if $s.step == null then "match" else "unknown" end)
+      elif $s.unread then (if $n.step == null then "match" else "no" end)
+      elif $s.step == null or $n.step == null then "match"
+      elif $n.step == $s.step then "match"
+      else "no" end;
+    ($seen | split("\n") | map(select(. != "")) | map(entry)) as $s
+    | ($now | split("\n") | map(select(. != "")) | map(entry)) as $n
+    | [ $n[] | . as $e
+        | [ $s[] | select(.name == $e.name) | rel(.; $e) ] as $r
+        | if ($r | index("match")) != null then "match"
+          elif ($r | index("unknown")) != null then "unknown"
+          else "no" end ] as $v
+    | if ($v | length) == 0 or ($v | index("no")) != null then "no"
+      elif ($v | index("unknown")) != null then "unknown"
+      else "yes" end' 2>/dev/null || echo "no")
+  case "$verdict" in
+    yes) return 0 ;;
+    unknown) return 2 ;;
+  esac
+  return 1
 }
 
 # comment_ci_noop_hold <issue> <item-id> <pr> <head-sha> <pr-view-json>
@@ -5201,10 +5455,32 @@ clear_ci_noop() {
 }
 
 # recover_noop_red_ci <issue> <item-id> <pr> <head-sha> <pr-view-json> — --watch,
-# once ci_noop_repeat matched: re-run the red checks (no Claude run, no fix
-# attempt), or, the budget spent, comment once and park the card in Blocked.
+# once ci_noop_repeat matched. A PR behind main gets main merged in first
+# (ADR-0111): code the PR never touched can be red only because main has since
+# changed it, and a re-run would test the same stale merge again. Otherwise,
+# or once the branch-update budget is spent, re-run the red checks (no Claude
+# run, no fix attempt), or, the re-run budget spent too, comment once and park
+# the card in Blocked.
 recover_noop_red_ci() {
-  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5"
+  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5" behind from
+  behind=$(pr_behind_main "$head_sha")
+  # The compare failed on a head an update was already accepted from: the
+  # snapshot may be lagging behind the merge, and a re-run or a park would act
+  # on the head it replaced. Wait for a tick that can tell; with no update from
+  # this head, a failed compare goes on to the re-runs as before.
+  if [[ -z "$behind" ]]; then
+    from=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")
+    if [[ -n "$from" && "$from" == "$head_sha" ]]; then
+      log "Issue #$issue_num: couldn't compare PR #$pr_num with main, and an update from ${head_sha:0:12} was accepted; waiting for a tick that can tell before any re-run"
+      return 0
+    fi
+  fi
+  if [[ -n "$behind" && "$behind" -gt 0 ]]; then
+    log "Issue #$issue_num: PR #$pr_num is red on ${head_sha:0:12} with the checks a no-op fix pass already looked at, and $behind commit(s) behind main; updating the branch before any re-run (ADR-0111)"
+    update_behind_pr "$issue_num" "$pr_num" "$head_sha" "$behind" "instead of re-running a no-op red" 1
+    [[ "$BRANCH_UPDATE_RESULT" == "skipped" ]] || return 0
+  fi
   log "Issue #$issue_num: PR #$pr_num is red on ${head_sha:0:12} with the checks a no-op fix pass already looked at; re-running them in bash, no Claude run (ADR-0102)"
   rerun_infra_failures "$issue_num" "$pr_num" "$head_sha" "$pr_view" noop && return 0
   log "Issue #$issue_num: PR #$pr_num required check(s) still red after $(ci_rerun_count "$issue_num" "$head_sha") re-run(s); moving to Blocked"
@@ -12336,8 +12612,16 @@ if [[ "$MODE_WATCH" -eq 1 ]]; then
       # `set -e`, and one card's hiccup must not end the tick for the rest.
       # The migration renumber gate (ADR-0077) runs first, as it does before a
       # fix pass: main may have merged a newer migration since the noop pass,
-      # and a re-run can't fix that.
-      if ci_noop_repeat "$ISSUE_NUM" "$PR_VIEW"; then
+      # and a re-run can't fix that. A failing job that can't be read this tick
+      # (ci_noop_repeat exit 2) skips the card: neither a park nor a fix pass
+      # should rest on a GitHub hiccup (ADR-0111).
+      NOOP_REPEAT=0
+      ci_noop_repeat "$ISSUE_NUM" "$PR_VIEW" || NOOP_REPEAT=$?
+      if [[ "$NOOP_REPEAT" -eq 2 ]]; then
+        log "WARNING: couldn't read PR #$PR_NUM's failing jobs to compare with its no-op record (transient?); skipping this tick"
+        continue
+      fi
+      if [[ "$NOOP_REPEAT" -eq 0 ]]; then
         migration_renumber_gate "$ISSUE_NUM" "$PR_NUM" "$WATCH_HEAD_SHA" "In Review" || true
         [[ "$MIGRATION_RENUMBER_RESULT" == "renumbered" ]] && continue
         recover_noop_red_ci "$ISSUE_NUM" "$ITEM_ID" "$PR_NUM" "$WATCH_HEAD_SHA" "$PR_VIEW" || true
@@ -12769,52 +13053,11 @@ A human should take a look. Reset with \
       # red CI.
       migration_renumber_gate "$ISSUE_NUM" "$PR_NUM" "$HEAD_SHA" "In Review" "$INTEST_DIFF_FILES" || true
       [[ "$MIGRATION_RENUMBER_RESULT" == "renumbered" ]] && continue
-      # The budget fails closed: if it can't be read, it counts as spent, so a
-      # broken state file can't turn into an update (and a CI run) every tick.
-      BRANCH_UPDATES=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$ISSUE_NUM" \
-        --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.branchUpdates // "0"' 2>/dev/null || echo "")
-      if ! [[ "$BRANCH_UPDATES" =~ ^[0-9]+$ ]]; then
-        log "WARNING: couldn't read #$ISSUE_NUM's branch-update budget; counting it as spent"
-        BRANCH_UPDATES="$FACTORY_MAX_BRANCH_UPDATES"
-      fi
-      if [[ "$BRANCH_UPDATES" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
-        log "Issue #$ISSUE_NUM: PR #$PR_NUM is $BEHIND_BY commit(s) behind main, but its $BRANCH_UPDATES branch update(s) are spent; going on as it stands (--release updates it at merge)"
-      elif [[ "$DRY_RUN" -eq 1 ]]; then
-        log "DRY-RUN: PR #$PR_NUM is $BEHIND_BY commit(s) behind main; would update the branch before In Test"
-        continue
-      elif ! worktree_within_head "$ISSUE_NUM" "$HEAD_SHA"; then
-        # The worktree or the local branch holds commits the PR lacks (a fix
-        # whose push never landed?). Updating would diverge origin from them,
-        # and every later worktree resume would refuse it. Leave it to the
-        # operator.
-        log "WARNING: PR #$PR_NUM is $BEHIND_BY commit(s) behind main, but issue #$ISSUE_NUM's worktree has commits the PR lacks; not updating the branch (going on as it stands)"
-      elif ! node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" branchUpdates \
-          "$((BRANCH_UPDATES + 1))" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1; then
-        log "WARNING: couldn't record a branch update for #$ISSUE_NUM; not updating PR #$PR_NUM (going on as it stands)"
-      else
-        if update_pr_branch "$PR_NUM" "$HEAD_SHA"; then
-          node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" branchUpdatedFrom \
-            "$HEAD_SHA" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-          # The card keeps its slot and worktree: CI may still send it to the
-          # fix loop, and a resume fast-forwards the worktree to the merge,
-          # setting any uncommitted leftovers aside (worktree-cli).
-          log "Issue #$ISSUE_NUM: PR #$PR_NUM was $BEHIND_BY commit(s) behind main; updated the branch (CI re-runs on the merged head)"
-          continue
-        fi
-        # update-branch refuses when the head moved since PR_VIEW (a push
-        # landed: expected_head_sha), and 422s on a conflict GitHub hasn't
-        # flagged yet. Both resolve on a later tick: a fresh read, or the
-        # conflict going to the fix loop. Anything else is let through, so a
-        # failing API can't hold the card in In Review.
-        RECHECK_HEAD=$(pr_head_oid "$PR_NUM")
-        RECHECK_MERGEABLE=$(gh pr view "$PR_NUM" --repo JakubAnderwald/drafto \
-          --json mergeable --jq '.mergeable' 2>>"$LOG_FILE" || echo "")
-        if [[ "$RECHECK_HEAD" != "$HEAD_SHA" || "$RECHECK_MERGEABLE" != "MERGEABLE" ]]; then
-          log "Issue #$ISSUE_NUM: update-branch for PR #$PR_NUM didn't apply (head moved, or mergeable=${RECHECK_MERGEABLE:-unknown}); rechecking next tick"
-          continue
-        fi
-        log "WARNING: update-branch failed for PR #$PR_NUM ($BEHIND_BY commit(s) behind main); going on as it stands (--release updates it at merge)"
-      fi
+      # The card keeps its slot and worktree after an update: CI may still send
+      # it to the fix loop, and a resume fast-forwards the worktree to the
+      # merge, setting any uncommitted leftovers aside (worktree-cli).
+      update_behind_pr "$ISSUE_NUM" "$PR_NUM" "$HEAD_SHA" "$BEHIND_BY" "before In Test"
+      [[ "$BRANCH_UPDATE_RESULT" == "skipped" ]] || continue
     fi
 
     # Pre-In-Test verification (ADR-0053). With FACTORY_VERIFY=1 (and the canary
