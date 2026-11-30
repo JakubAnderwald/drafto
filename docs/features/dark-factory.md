@@ -147,7 +147,14 @@ Release issue:                         On Beta: collecting → bumping → build
 
 - fix the cause, then run `node scripts/lib/release-train.mjs retry` in the factory checkout;
 - before approval, you can drag the issue back to **On Beta** instead: it starts collecting again and cuts fresh candidates;
-- an approved train can't be re-cut. A rejected build needs a fix card and the next train.
+- an approved train can't be re-cut, and closing its issue doesn't end it. If App Review rejected something you can fix in App Store Connect (metadata, a reply to the reviewer), fix it there and run `retry`. If the fix needs a new build, abandon the train. In the factory checkout:
+  1. Pause the factory (`node scripts/lib/state-cli.mjs factory:pause "release train reset"`). Otherwise a tick between the next two steps opens a new train from the old baseline.
+  2. Run `node scripts/lib/release-train.mjs reset-train`.
+  3. Run `node scripts/lib/release-train.mjs bootstrap …` with what actually went live on the App Store, Google Play production, the Mac App Store and drafto.eu ([factory-runbook.md](../operations/factory-runbook.md#release-train), setup step 4).
+  4. Close the Release issue.
+  5. Resume the factory (`node scripts/lib/state-cli.mjs factory:resume`).
+
+  A reset train's releases are never recorded. Without the bootstrap, the next train would rebuild the platforms that already shipped, at the version already on sale, and TestFlight refuses those builds. The fix card goes out in the next train, which needs its own Approved drag.
 
 **Holding it.** `factory-pause` on the Release issue holds the whole train where it is, its Google Play rollout steps included. The emergency stops below still run. Closing the Release issue by hand before approval abandons that train: the next tick opens a new one if anything is still unreleased.
 
@@ -351,7 +358,7 @@ The card is in In Test either way. Follow **Steps for you to do manually**.
 
 ### "My merged card went to On Beta, not Released"
 
-That's the release train: with `FACTORY_TRAIN=1`, Released means live in production, and the card gets there when its train ships. The Release issue lists it. If a card went to **Released** with the train on, the board has no On Beta column (the `--release` log warns `the board has no On Beta column`): add it as the runbook's [Release train](../operations/factory-runbook.md#release-train) setup says.
+That's the release train: with `FACTORY_TRAIN=1`, Released means live in production, and the card gets there when its train ships. The Release issue lists it. If the board has no On Beta column with the train on, `--release` merges nothing and leaves cards in Approved (the log warns `the board has no On Beta column; merging nothing until it exists`). Add the column as the runbook's [Release train](../operations/factory-runbook.md#release-train) setup says, or set `FACTORY_TRAIN=0`.
 
 ### "The Release issue isn't cutting"
 

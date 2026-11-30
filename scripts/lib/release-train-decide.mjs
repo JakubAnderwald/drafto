@@ -961,7 +961,9 @@ export function blockedComment(train) {
     train.approval
       ? "- The train is approved, so it can't be re-cut; a rejected build needs a fix card, a new train and a new approval."
       : "- Or drag this issue back to **On Beta**: the train restarts collecting and cuts fresh candidates.",
-    `- To abandon it: \`${CLI} reset-train\`, then close this issue.`,
+    train.approval
+      ? `- To abandon it: pause the factory (\`node scripts/lib/state-cli.mjs factory:pause\`), run \`${CLI} reset-train\`, then \`${CLI} bootstrap\` with what went live (runbook: Release train, setup step 4), close this issue and run \`node scripts/lib/state-cli.mjs factory:resume\`.`
+      : `- To abandon it: \`${CLI} reset-train\`, then close this issue.`,
   ].join("\n");
 }
 

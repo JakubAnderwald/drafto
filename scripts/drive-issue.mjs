@@ -431,17 +431,21 @@ export const TRAIN_COLUMNS = new Set(["On Beta", "Released"]);
 
 // Why a card can't go to `to` while the release train is as `train` says
 // (readTrainState()'s result; absent: unknown), or "": On Beta needs the PR
-// merged and the train known and on, and with the train on Released is only
+// merged into main and the train known and on, and with the train on Released is only
 // for a card already in Released or Done. Every other column gets "". Both
 // `release` (through handbackBlocker) and `move` apply it, so a card can't
 // reach On Beta or Released by a `move` that a handback would refuse, and then
 // be released from there: On Beta is the column the train collects from, so an
-// unmerged card there could be listed on a Release issue, and a card moved to
+// unmerged card there, or one merged into another branch, could be listed on a
+// Release issue (and get "Now live") for a change no build has, and a card moved to
 // Released would skip the train. --force waives it in both.
 export function trainBlocker(to, { pr, issue, train = null, from = null }) {
   if (to === "On Beta") {
     if (!pr || pr.state !== "MERGED") {
       return `On Beta needs the PR on ${branchFor(issue)} merged (\`drive-issue merge ${issue}\` first)`;
+    }
+    if (pr.baseRefName !== "main") {
+      return `PR #${pr.number} was merged into ${pr.baseRefName || "an unknown base"}, not main: the change isn't on main, so the release train can't ship it; the card waits until a PR merges the change into main`;
     }
     if (!train?.known) return trainUnknownReason(train);
     if (!train.enabled) {

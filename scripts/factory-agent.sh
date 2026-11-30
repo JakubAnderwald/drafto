@@ -502,9 +502,9 @@ if ! [[ "$FACTORY_INTEST_BETA_REUSE_MAX_DAYS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # ── Production release train ───────────────────────────────────────────────
-# Off by default. With FACTORY_TRAIN=1 (and an On Beta column on the board) a
-# card --release merges goes to On Beta instead of Released and gets no Phase D
-# betas: scripts/release-train.sh, run by the loop after --release, collects
+# Off by default. With FACTORY_TRAIN=1 a card --release merges goes to On Beta
+# instead of Released and gets no Phase D betas (with no On Beta column on the
+# board, --release merges nothing): scripts/release-train.sh, run by the loop after --release, collects
 # the merged cards on one Release issue, builds the candidates from main and
 # ships them once the operator drags that issue to Approved. Anything but "1"
 # is off, and off is exactly the behaviour before the train existed.
@@ -13230,11 +13230,11 @@ fi
 # main. Every other value leaves --release exactly as it was.
 
 # release_train_column_check — sets RELEASE_TRAIN_COLUMN for this tick: "off"
-# (FACTORY_TRAIN isn't 1, or the board has no On Beta option: today's path,
-# Released and the Phase D betas), "on" (merged cards go to On Beta) or
-# "unknown" (the train is on but the board lookup failed; the caller merges
-# nothing this tick rather than send a card past the train). With the train off
-# it makes no call at all. Never call it from a command substitution: the
+# (FACTORY_TRAIN isn't 1: today's path, Released and the Phase D betas), "on"
+# (merged cards go to On Beta), "missing" (the train is on but the board has no
+# On Beta option) or "unknown" (the train is on but the board lookup failed).
+# On "missing" and "unknown" the caller merges nothing this tick rather than
+# send a card past the train. With the train off it makes no call at all. Never call it from a command substitution: the
 # result is a global.
 RELEASE_TRAIN_COLUMN="off"
 release_train_column_check() {
@@ -13250,7 +13250,8 @@ release_train_column_check() {
   case "$present" in
     true) RELEASE_TRAIN_COLUMN="on" ;;
     false)
-      log "WARNING: FACTORY_TRAIN=1 but the board has no On Beta column; merged cards go to Released this tick (run scripts/setup-factory-board.sh, runbook: Release train)" ;;
+      RELEASE_TRAIN_COLUMN="missing"
+      log "WARNING: FACTORY_TRAIN=1 but the board has no On Beta column; merging nothing until it exists (run scripts/setup-factory-board.sh, runbook: Release train), or set FACTORY_TRAIN=0" ;;
     *)
       RELEASE_TRAIN_COLUMN="unknown"
       log "WARNING: FACTORY_TRAIN=1 but the board's On Beta column couldn't be looked up (transient?)" ;;
@@ -13316,8 +13317,9 @@ and resolved before merge. It ships to production $train_note: you'll get a \"No
 # in worktrees — CLAUDE.md), advance the card to Released, and release the slot +
 # worktree. Vercel auto-deploys main → prod for web. Beta-channel dispatch
 # (iOS/Android/macOS) is a Phase D concern and is NOT done here. With the
-# release train on (FACTORY_TRAIN=1 and an On Beta column) a merged card goes
-# to On Beta instead, with no Phase D betas: scripts/release-train.sh ships it.
+# release train on (FACTORY_TRAIN=1) a merged card goes to On Beta instead,
+# with no Phase D betas: scripts/release-train.sh ships it. With the train on
+# and no On Beta column on the board, nothing merges.
 # A release-train-labelled issue (a Release issue) is never merged here:
 # card_opted_out skips it, because on it Approved means production approval.
 #
@@ -13360,12 +13362,13 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
   # --implement has collected the run; unreadable, none merges this tick.
   if [[ "$APPROVED_COUNT" -gt 0 ]]; then implement_lane_held_issues || true; fi
   # Release train (FACTORY_TRAIN=1): does a merged card go to On Beta? Off, this
-  # is a no-op and every card takes the path below unchanged. A lookup that
-  # failed merges nothing: a card sent to Released would miss the train.
+  # is a no-op and every card takes the path below unchanged. A missing On Beta
+  # column or a lookup that failed merges nothing: a card sent to Released would
+  # miss the train.
   if [[ "$APPROVED_COUNT" -gt 0 ]]; then
     release_train_column_check
-    if [[ "$RELEASE_TRAIN_COLUMN" == "unknown" ]]; then
-      log "WARNING: release train on, On Beta column unknown; skipping --release this tick"
+    if [[ "$RELEASE_TRAIN_COLUMN" == "unknown" || "$RELEASE_TRAIN_COLUMN" == "missing" ]]; then
+      log "WARNING: release train on, On Beta column $RELEASE_TRAIN_COLUMN; skipping --release this tick"
       log "=== factory-agent --release completed in $(( $(date +%s) - START_TIME ))s ==="
       exit 0
     fi
@@ -13401,11 +13404,10 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
 
     # Idempotency: a prior tick may have merged the PR but failed to advance the
     # card (e.g. a transient board-write error). Never re-merge — just finish the
-    # Released transition + teardown.
-    if [[ "$PR_STATE" == "MERGED" ]]; then
-      if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
-        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
-      fi
+    # Released transition + teardown. With the train on, a merged card falls
+    # through to the fresh PR_VIEW below, which checks the PR merged into main
+    # before the card goes to On Beta.
+    if [[ "$PR_STATE" == "MERGED" && "$RELEASE_TRAIN_COLUMN" != "on" ]]; then
       log "Issue #$ISSUE_NUM: PR #$PR_NUM already merged; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
         transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
@@ -13434,6 +13436,12 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
     PR_VIEW_STATE=$(echo "$PR_VIEW" | jq -r '.state // ""')
     if [[ "$PR_VIEW_STATE" == "MERGED" ]]; then
       if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+        # On Beta is what the train ships from main: a PR merged into another
+        # branch would be listed on a Release issue for a change no build has.
+        MERGED_BASE=$(echo "$PR_VIEW" | jq -r '.baseRefName // ""')
+        if [[ "$MERGED_BASE" != "main" ]]; then
+          log "Issue #$ISSUE_NUM: PR #$PR_NUM was merged into '$MERGED_BASE', not main; leaving it in Approved until the change is on main"; continue
+        fi
         release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
       fi
       log "Issue #$ISSUE_NUM: PR #$PR_NUM merged out-of-band; finishing Released transition"

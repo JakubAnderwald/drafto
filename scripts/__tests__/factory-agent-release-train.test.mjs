@@ -189,6 +189,9 @@ describe("release_train_column_check", () => {
       const r = columnCheck({ train, out: '{"name":"On Beta","present":true}' });
       assert.equal(r.out, "COLUMN=off", `FACTORY_TRAIN=${JSON.stringify(train)}`);
       assert.equal(r.calls, "", `FACTORY_TRAIN=${JSON.stringify(train)} made a call`);
+      const absent = columnCheck({ train, out: '{"name":"On Beta","present":false}', rc: 1 });
+      assert.equal(absent.out, "COLUMN=off", `FACTORY_TRAIN=${JSON.stringify(train)}, no column`);
+      assert.equal(absent.calls, "", `FACTORY_TRAIN=${JSON.stringify(train)} made a call`);
     }
   });
 
@@ -202,10 +205,10 @@ describe("release_train_column_check", () => {
     assert.equal(r.calls, "/stub/lib/factory-project.mjs has-status-option --name On Beta");
   });
 
-  it("falls back to the old path, with a warning, when the board lacks the column", () => {
+  it("holds merges, with a warning, when the board lacks the column", () => {
     const r = columnCheck({ train: "1", out: '{"name":"On Beta","present":false}', rc: 1 });
-    assert.match(r.out, /board has no On Beta column; merged cards go to Released/);
-    assert.match(r.out, /COLUMN=off$/);
+    assert.match(r.out, /board has no On Beta column; merging nothing until it exists/);
+    assert.match(r.out, /COLUMN=missing$/);
   });
 
   it("is unknown when the lookup itself fails", () => {
@@ -531,7 +534,7 @@ describe("--release with the release train on", () => {
 
   it("finishes an already-merged or out-of-band-merged PR in On Beta", () => {
     for (const opts of [
-      { prior: { number: 7, state: "MERGED" } },
+      { prior: { number: 7, state: "MERGED" }, prView: openView({ state: "MERGED" }) },
       { prView: openView({ state: "MERGED" }) },
     ]) {
       const lines = runRelease({ train: "1", ...opts });
@@ -542,8 +545,25 @@ describe("--release with the release train on", () => {
     }
   });
 
+  it("leaves a PR merged into a branch other than main in Approved", () => {
+    const prView = openView({ state: "MERGED", baseRefName: "release/x" });
+    for (const opts of [{ prior: { number: 7, state: "MERGED" }, prView }, { prView }]) {
+      const lines = runRelease({ train: "1", ...opts });
+      assert.ok(
+        has(lines, /PR #7 was merged into 'release\/x', not main; leaving it in Approved/),
+        JSON.stringify(opts.prior ?? null),
+      );
+      assert.ok(!has(lines, /^MOVE 42|^TEARDOWN|pulls\/7\/merge|^COMMENT/));
+    }
+  });
+
   it("moves and comments nothing in a dry run", () => {
-    const lines = runRelease({ train: "1", dryRun: 1, prior: { number: 7, state: "MERGED" } });
+    const lines = runRelease({
+      train: "1",
+      dryRun: 1,
+      prior: { number: 7, state: "MERGED" },
+      prView: openView({ state: "MERGED" }),
+    });
     assert.ok(has(lines, /finishing the On Beta transition/));
     assert.ok(!has(lines, /^(MOVE|TEARDOWN|COMMENT)|state-cli/));
     const fresh = runRelease({ train: "1", dryRun: 1 });
@@ -551,14 +571,14 @@ describe("--release with the release train on", () => {
     assert.ok(!has(fresh, /pulls\/7\/merge|^MOVE|^COMMENT/));
   });
 
-  it("keeps the old path when the board has no On Beta column", () => {
+  it("merges nothing when the board has no On Beta column", () => {
     const lines = runRelease({
       train: "1",
       hasOption: { out: '{"name":"On Beta","present":false}', rc: 1 },
     });
-    assert.ok(has(lines, /board has no On Beta column/));
-    assert.ok(has(lines, /^MOVE 42 Released$/));
-    assert.ok(has(lines, /Merged \+ released/));
+    assert.ok(has(lines, /board has no On Beta column; merging nothing until it exists/));
+    assert.ok(has(lines, /release train on, On Beta column missing; skipping --release this tick/));
+    assert.ok(!has(lines, /^FIND_PR|merge|^MOVE|^COMMENT/));
   });
 
   it("merges nothing when the column lookup fails", () => {

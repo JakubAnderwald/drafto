@@ -715,6 +715,11 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     const args = (pr, train) => ({ hasPlan: true, pr, issue: 1, train, from: "Approved" });
     assert.match(handbackBlocker("On Beta", args(null, on)).soft, /merged/);
     assert.match(handbackBlocker("On Beta", args(openPr(), on)).soft, /merge 1` first/);
+    assert.match(
+      handbackBlocker("On Beta", args(openPr({ state: "MERGED", baseRefName: "release/x" }), on))
+        .soft,
+      /PR #7 was merged into release\/x, not main/,
+    );
     assert.match(handbackBlocker("On Beta", args(merged(), off)).soft, /train is off .*Released/);
     assert.match(handbackBlocker("On Beta", args(merged(), unknown)).soft, /looked in \/a, \/b/);
     assert.match(handbackBlocker("On Beta", args(merged(), null)).soft, /can't be read/);
@@ -912,6 +917,34 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     // The operator says the factory runs with FACTORY_TRAIN=1: --force.
     const r = await unknown.driver.release(42, { to: "On Beta", note: "x", force: true });
     assert.equal(r.column, "On Beta");
+  });
+
+  it("refuses On Beta for a PR merged into a branch other than main, unless --force", async () => {
+    const base = {
+      labels: [DRIVER_LABEL],
+      status: "Approved",
+      pr: openPr({ state: "MERGED", baseRefName: "release/x" }),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    };
+    const viaRelease = world(base);
+    await assert.rejects(
+      viaRelease.driver.release(42, { to: "On Beta", note: "x" }),
+      /merged into release\/x, not main/,
+    );
+    assert.equal(viaRelease.card.status, "Approved", "nothing moved");
+    const viaMove = world(base);
+    await assert.rejects(
+      viaMove.driver.move(42, "On Beta", { note: "x" }),
+      /can't move to On Beta: PR #7 was merged into release\/x, not main/,
+    );
+    noWrite(viaMove, "Approved");
+    const forcedRelease = world(base);
+    const r = await forcedRelease.driver.release(42, { to: "On Beta", note: "x", force: true });
+    assert.equal(r.column, "On Beta");
+    const forcedMove = world(base);
+    const m = await forcedMove.driver.move(42, "On Beta", { note: "x", force: true });
+    assert.equal(m.to, "On Beta");
   });
 
   it("refuses Releasing outright, --force or not", async () => {

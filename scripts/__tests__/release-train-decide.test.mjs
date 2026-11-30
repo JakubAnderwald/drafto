@@ -686,10 +686,19 @@ describe("renderIssueBody", () => {
     assert.match(blocked, /blocked\*\* \(in `building`\): boom/);
     assert.match(blocked, /release-train\.mjs retry/);
     assert.match(blocked, /drag this issue back to \*\*On Beta\*\*/);
+    assert.match(blocked, /reset-train`, then close this issue/);
+    const approvedBlocked = blockedComment({
+      ...t,
+      blockedFrom: "releasing",
+      blockedReason: "x",
+      approval: { at: "a" },
+    });
+    assert.match(approvedBlocked, /can't be re-cut/);
     assert.match(
-      blockedComment({ ...t, blockedFrom: "releasing", blockedReason: "x", approval: { at: "a" } }),
-      /can't be re-cut/,
+      approvedBlocked,
+      /factory:pause`\), run `[^`]*reset-train`, then `[^`]*bootstrap`/,
     );
+    assert.match(approvedBlocked, /factory:resume/);
   });
 });
 
