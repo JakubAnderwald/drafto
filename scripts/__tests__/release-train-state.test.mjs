@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   rmSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -168,17 +169,18 @@ describe("release-train-state: normalise", () => {
 });
 
 describe("release-train-state: load / save", () => {
-  it("loads a missing or empty file as the empty state", async () => {
+  it("loads a missing file as the empty state", async () => {
     const dir = tmp();
     assert.deepEqual(await loadTrainState(join(dir, "nope.json")), emptyTrainState());
-    writeFileSync(join(dir, "empty.json"), "  \n");
-    assert.deepEqual(await loadTrainState(join(dir, "empty.json")), emptyTrainState());
   });
 
   it("refuses a corrupt file instead of starting over", async () => {
     const dir = tmp();
-    writeFileSync(join(dir, "bad.json"), "{not json");
-    await assert.rejects(() => loadTrainState(join(dir, "bad.json")));
+    for (const [i, body] of ["{not json", "  \n", "", "null", "[]", "42", '"x"'].entries()) {
+      const f = join(dir, `bad-${i}.json`);
+      writeFileSync(f, body);
+      await assert.rejects(() => loadTrainState(f), `refuses ${JSON.stringify(body)}`);
+    }
   });
 
   it("saves atomically with mode 600 and round-trips", async () => {
@@ -256,6 +258,59 @@ describe("release-train-state: withTrainLock", () => {
       now: () => born + 60_000,
     });
     assert.equal(r, "ran");
+  });
+
+  it("fails with the real error when the lock path can't be stat'ed", async () => {
+    const dir = tmp();
+    const file = join(dir, "release-train.json");
+    // A self-loop: mkdir reports EEXIST, stat reports ELOOP.
+    symlinkSync("release-train.json.lock", trainLockPath(file));
+    await assert.rejects(
+      () => withTrainLock(async () => "never", { file, waitMs: 30, pollMs: 5 }),
+      {
+        code: "ELOOP",
+      },
+    );
+    assert.equal(existsSync(`${trainLockPath(file)}.reap`), false);
+  });
+
+  it("never reaps an old lock whose pid can't be read", async () => {
+    const dir = tmp();
+    const file = join(dir, "release-train.json");
+    const lock = trainLockPath(file);
+    mkdirSync(lock);
+    mkdirSync(join(lock, "pid")); // reading it fails with EISDIR, not ENOENT
+    const born = statSync(lock).mtimeMs;
+    let t = born + 60_000;
+    await assert.rejects(
+      () =>
+        withTrainLock(async () => "x", {
+          file,
+          staleMs: 5000,
+          waitMs: 30,
+          pollMs: 5,
+          now: () => (t += 5),
+        }),
+      /busy/,
+    );
+    assert.ok(existsSync(join(lock, "pid")));
+  });
+
+  it("removes its own lock dir when the pid write fails", async () => {
+    const dir = tmp();
+    const file = join(dir, "release-train.json");
+    await assert.rejects(
+      () =>
+        withTrainLock(async () => "never", {
+          file,
+          writePid: () => {
+            throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+          },
+        }),
+      { code: "ENOSPC" },
+    );
+    assert.equal(existsSync(trainLockPath(file)), false);
+    assert.equal(await withTrainLock(async () => "ran", { file, waitMs: 30, pollMs: 5 }), "ran");
   });
 
   it("never deletes a lock taken after its own stale verdict", async () => {

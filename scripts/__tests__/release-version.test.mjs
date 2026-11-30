@@ -475,9 +475,14 @@ describe("openBumpPr", () => {
   let savedEnv;
 
   // A decoy repository that the planted GIT_DIR / GIT_INDEX_FILE point at, as
-  // a hook would. Every test in this block runs with them set; if the scrub
-  // below missed a git call, the decoy would get the fixture's config, commits
-  // or branches, and `after` would fail.
+  // a hook would. They stay planted in process.env for the whole block, but
+  // beforeEach removes every PLUMBING variable before each test and afterEach
+  // puts them back. So the fixture's git, sh() and the library's real git
+  // (through fakeExec) all run scrubbed. If that scrub missed a variable, those
+  // calls would act on the decoy, and `after` would fail. This guards the real
+  // repository when this file runs under a hook. It does not test openBumpPr
+  // scrubbing its own environment: production runs it from the launchd factory
+  // loop, never under a hook.
   let decoy;
   let decoyHead;
   const planted = {};
@@ -717,7 +722,7 @@ describe("openBumpPr", () => {
     assert.ok(!calls.some((c) => c.startsWith("gh pr create")));
   });
 
-  it("writes nothing in a dry run", async () => {
+  it("creates no worktree, commit, branch or PR in a dry run", async () => {
     const calls = [];
     _setExecFileForTests(fakeExec([], calls, { realGit: true }));
     const r = await openBumpPr({
@@ -765,6 +770,63 @@ describe("openBumpPr", () => {
     const r = await openBumpPr({ repoRoot: repo, bumps: { mobile: "1.8.0" }, reason: "pre-cut" });
     assert.deepEqual(r.versions.mobile, { from: "1.7.5", to: "1.8.0" });
     assert.equal(sh(origin, "rev-parse", `${r.headSha}^`), sh(origin, "rev-parse", "main"));
+  });
+
+  it("edits the same origin/main commit it read the versions from", async () => {
+    sh(repo, "fetch", "--quiet", "origin", "main");
+    const base0 = sh(repo, "rev-parse", "origin/main");
+    // Between the version read and the worktree, origin/main moves on and a
+    // fetch in the same repository picks it up.
+    const other = path.join(dir, "other");
+    const calls = [];
+    _setExecFileForTests(
+      fakeExec(
+        [
+          [
+            "gh pr list",
+            () => {
+              execFileSync("git", ["clone", "--quiet", origin, other]);
+              sh(other, "config", "user.name", "Other");
+              sh(other, "config", "user.email", "o@example.com");
+              sh(other, "config", "commit.gpgsign", "false");
+              writeFileSync(path.join(other, MOBILE), setPackageVersion(PKG, "1.7.5"));
+              sh(other, "commit", "--quiet", "-am", "chore: bump");
+              sh(other, "push", "--quiet", "origin", "main");
+              sh(repo, "fetch", "--quiet", "origin", "main");
+              return "[]";
+            },
+          ],
+          ["gh pr create", () => "https://github.com/JakubAnderwald/drafto/pull/951\n"],
+        ],
+        calls,
+        { realGit: true },
+      ),
+    );
+    const r = await openBumpPr({ repoRoot: repo, bumps: { mobile: "1.8.0" }, reason: "pre-cut" });
+    assert.deepEqual(r.versions.mobile, { from: "1.7.0", to: "1.8.0" });
+    assert.equal(sh(origin, "rev-parse", `${r.headSha}^`), base0);
+    const patch = sh(
+      origin,
+      "diff",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      `${r.headSha}^`,
+      r.headSha,
+    );
+    assert.deepEqual(checkBumpDiff(`${patch}\n`).versions.mobile, { from: "1.7.0", to: "1.8.0" });
+    const create = calls.find((c) => c.startsWith("gh pr create"));
+    assert.ok(create.includes("1.7.0 → 1.8.0"), create);
+  });
+
+  it("commits even when the checkout turns on signing with a failing signer", async () => {
+    // The global config planted in beforeEach already sets gpg.program=false.
+    sh(repo, "config", "commit.gpgsign", "true");
+    const calls = [];
+    _setExecFileForTests(fakeExec(ghRoutes(), calls, { realGit: true }));
+    const r = await openBumpPr({ repoRoot: repo, bumps: { mobile: "1.8.0" }, reason: "pre-cut" });
+    assert.equal(r.number, 951);
+    assert.doesNotMatch(sh(origin, "cat-file", "commit", r.headSha), /^gpgsig /m);
+    assert.ok(calls.some((c) => c.includes(" commit ") && c.includes("--no-gpg-sign")));
   });
 
   it("validates its arguments before touching anything", async () => {

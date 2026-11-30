@@ -38,9 +38,9 @@
 // the production target is unfinished, `currentProductionSha()` reports what
 // drafto.eu still serves (the deployment it is moving from), not the target.
 //
-// Hobby-plan caveat: `vercel promote` after a rollback (and a rollback itself)
-// turns auto-assignment back on, so the train re-asserts it after every promote
-// and checks it on every tick (`ensureStaged`).
+// Hobby-plan caveat: a rollback turns auto-assignment off, and the promote
+// that undoes it (`vercel promote`) turns it back on, so the train re-asserts
+// it after every promote and checks it on every tick (`ensureStaged`).
 //
 // Token: VERCEL_RELEASE_TOKEN from the environment, else from
 // ~/drafto-secrets/vercel-release.env (mode 600, `VERCEL_RELEASE_TOKEN=…`,
@@ -172,7 +172,7 @@ function apiErrorDetail(bodyText) {
   return String(bodyText ?? "").trim();
 }
 
-async function request(method, path, { query = {}, body, token }) {
+async function request(method, path, { query = {}, body, token, bodyOptional = false }) {
   const url = new URL(path, API);
   url.searchParams.set("teamId", VERCEL_TEAM_ID);
   for (const [k, v] of Object.entries(query)) {
@@ -197,7 +197,22 @@ async function request(method, path, { query = {}, body, token }) {
       null,
     );
   }
-  const text = await res.text().catch(() => "");
+  // A 2xx whose body can't be read is not an empty success: a caller that
+  // reads the body (the project) would take a lost body for "nothing on
+  // record". Only a write whose body is optional (`bodyOptional`) reads it as
+  // empty. A non-2xx keeps its HTTP-status error.
+  let text;
+  try {
+    text = await res.text();
+  } catch (err) {
+    if (res.ok && !bodyOptional) {
+      throw new VercelApiError(
+        `Vercel ${label} → HTTP ${res.status}, but its body could not be read: ${redact(err?.message ?? err, token).slice(0, 300)}`,
+        null,
+      );
+    }
+    text = "";
+  }
   if (!res.ok) {
     const detail = redact(apiErrorDetail(text), token).slice(0, 300);
     throw new VercelApiError(
@@ -474,8 +489,8 @@ async function awaitPromotion(deploymentId, token, { prior, timeoutMs, intervalM
 
 /**
  * Point drafto.eu at `deploymentId`, and confirm it. Refuses (ok:false,
- * nothing sent) unless the deployment is this project's, production-target and
- * READY. After Vercel accepts the request (201 / 202), reads promoteStatus
+ * nothing sent) unless Vercel names this project as the deployment's project
+ * (a missing projectId is refused too) and it is production-target and READY. After Vercel accepts the request (201 / 202), reads promoteStatus
  * until it is live, failed, or `confirmTimeoutMs` (60 s) has passed:
  *   `{ok:true, status, confirmed:true}`                     drafto.eu serves it
  *   `{ok:false, accepted:true, pending:true, status, error}`  still moving: look
@@ -489,7 +504,8 @@ async function awaitPromotion(deploymentId, token, { prior, timeoutMs, intervalM
  * earlier promote of the same deployment left on record (a retry's failed
  * first attempt) is never taken for this request's (promoteStatus `prior`).
  * When that read fails, no job for the deployment can be told apart from an
- * earlier one, so none is read as failed: the result is live or pending.
+ * earlier one, so none is read as failed: the result is live or pending. An
+ * unreadable project body counts as an unreadable project.
  * `dryRun` runs the checks only. `now` / `sleep` / `confirmIntervalMs` are for tests.
  */
 export async function promote(deploymentId, opts = {}) {
@@ -503,8 +519,10 @@ export async function promote(deploymentId, opts = {}) {
     return { ok: false, status: err.status ?? null, error: err.message, dryRun };
   }
   const refusal =
-    dep.projectId && dep.projectId !== VERCEL_PROJECT_ID
-      ? `deployment ${deploymentId} belongs to another project`
+    dep.projectId !== VERCEL_PROJECT_ID
+      ? dep.projectId
+        ? `deployment ${deploymentId} belongs to another project`
+        : `Vercel did not say which project deployment ${deploymentId} belongs to (no projectId; the token's team may not own it)`
       : dep.target !== "production"
         ? `deployment ${deploymentId} is not a production-target deployment (target ${dep.target ?? "preview"})`
         : dep.state !== "READY"
@@ -528,7 +546,7 @@ export async function promote(deploymentId, opts = {}) {
     ({ status } = await request(
       "POST",
       `/v10/projects/${VERCEL_PROJECT_ID}/promote/${deploymentId}`,
-      { token },
+      { token, bodyOptional: true },
     ));
   } catch (err) {
     return { ok: false, status: err.status ?? null, error: err.message, dryRun: false };
@@ -591,6 +609,7 @@ export async function setAutoAssign(value, opts = {}) {
   const { data } = await request("PATCH", `/v9/projects/${VERCEL_PROJECT_ID}`, {
     token,
     body: { autoAssignCustomDomains: value },
+    bodyOptional: true,
   });
   return {
     autoAssignCustomDomains:

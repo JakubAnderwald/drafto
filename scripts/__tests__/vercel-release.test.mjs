@@ -42,6 +42,18 @@ function response(status, body) {
   return { ok: status >= 200 && status < 300, status, text: async () => text };
 }
 
+// Headers arrived with `status`, but the body read fails (the connection
+// dropped mid-body). The error carries the token, to check it is redacted.
+function unreadable(status) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => {
+      throw new Error(`socket hang up ${TOKEN}`);
+    },
+  };
+}
+
 // Routes are matched in order on "METHOD /path"; each handler gets the parsed
 // URL and init and returns a response (or throws to simulate a transport error).
 function installFetch(routes) {
@@ -480,6 +492,27 @@ describe("getProject", () => {
     await assert.rejects(getProject(OPTS), /not JSON/);
   });
 
+  it("refuses a 2xx whose body could not be read, token redacted", async () => {
+    installFetch([["GET " + PROJECT_PATH, () => unreadable(200)]]);
+    await assert.rejects(getProject(OPTS), (err) => {
+      assert.ok(err instanceof VercelApiError);
+      assert.equal(err.status, null);
+      assert.match(err.message, /body could not be read/);
+      assert.ok(!err.message.includes(TOKEN));
+      return true;
+    });
+  });
+
+  it("keeps the HTTP status of a non-2xx whose body could not be read", async () => {
+    installFetch([["GET " + PROJECT_PATH, () => unreadable(503)]]);
+    await assert.rejects(getProject(OPTS), (err) => {
+      assert.ok(err instanceof VercelApiError);
+      assert.equal(err.status, 503);
+      assert.match(err.message, /HTTP 503/);
+      return true;
+    });
+  });
+
   it("bounds a long error body", async () => {
     installFetch([["GET " + PROJECT_PATH, () => response(500, "x".repeat(5000))]]);
     await assert.rejects(getProject(OPTS), (err) => err.message.length < 400);
@@ -847,7 +880,13 @@ describe("promote", () => {
   // The candidate lookup, the project read before the POST (`before`; default:
   // no alias request on record), the POST, and project reads after it that walk
   // `reads` (the last one repeats). A function entry is called for a response.
-  function promoteRoutes({ status = 202, before = project(), reads, aliases } = {}) {
+  function promoteRoutes({
+    status = 202,
+    before = project(),
+    reads,
+    aliases,
+    post = () => response(status),
+  } = {}) {
     let posted = false;
     let n = 0;
     return installFetch([
@@ -856,7 +895,7 @@ describe("promote", () => {
         "POST " + PROMOTE_PATH,
         () => {
           posted = true;
-          return response(status);
+          return post();
         },
       ],
       [
@@ -1075,11 +1114,39 @@ describe("promote", () => {
       assert.ok(!got.error.includes(TOKEN));
     });
 
+    it("reads an unreadable project body before the POST as an unknown baseline", async () => {
+      const clock = fakeClock();
+      const calls = promoteRoutes({
+        before: () => unreadable(200),
+        reads: [project({ prodId: "dpl_prod1", aliasRequest: aliasJob("failed", { at: 1000 }) })],
+      });
+      const got = await promote("dpl_cand1", { ...OPTS, ...clock, confirmTimeoutMs: 3_000 });
+      assert.equal(calls.filter((c) => c.method === "POST").length, 1);
+      assert.equal(got.ok, false);
+      assert.equal(got.accepted, true);
+      assert.equal(got.pending, true);
+      assert.equal(got.jobStatus, null);
+      assert.match(got.error, /which may be an earlier request's/);
+      assert.match(got.error, /could not be read before this one/);
+      assert.ok(!got.error.includes(TOKEN));
+    });
+
     it("still confirms after a failed read before the POST", async () => {
       const clock = fakeClock();
       promoteRoutes({ before: () => response(503, {}), reads: [live] });
       const got = await promote("dpl_cand1", { ...OPTS, ...clock });
       assert.deepEqual(got, { ok: true, status: 202, dryRun: false, confirmed: true });
+    });
+  });
+
+  it("confirms a promote whose 202 body could not be read", async () => {
+    const clock = fakeClock();
+    promoteRoutes({ post: () => unreadable(202), reads: [live] });
+    assert.deepEqual(await promote("dpl_cand1", { ...OPTS, ...clock }), {
+      ok: true,
+      status: 202,
+      dryRun: false,
+      confirmed: true,
     });
   });
 
@@ -1104,6 +1171,11 @@ describe("promote", () => {
     ["a preview deployment", deployment({ target: null }), /not a production-target/],
     ["a staging-target deployment", deployment({ target: "staging" }), /target staging/],
     ["another project's deployment", deployment({ projectId: "prj_other" }), /another project/],
+    [
+      "a deployment Vercel names no project for",
+      deployment({ projectId: null }),
+      /did not say which project/,
+    ],
   ]) {
     it(`refuses ${name} without POSTing`, async () => {
       const calls = installFetch([
@@ -1125,6 +1197,16 @@ describe("promote", () => {
     const got = await promote("dpl_cand1", { ...OPTS, dryRun: true });
     assert.equal(got.ok, false);
     assert.equal(got.dryRun, true);
+  });
+
+  it("refuses in dry run a deployment Vercel names no project for", async () => {
+    installFetch([
+      ["GET /v13/deployments/dpl_cand1", () => response(200, deployment({ projectId: null }))],
+    ]);
+    const got = await promote("dpl_cand1", { ...OPTS, dryRun: true });
+    assert.equal(got.ok, false);
+    assert.equal(got.dryRun, true);
+    assert.match(got.error, /did not say which project/);
   });
 
   it("returns ok:false with the status on a non-2xx promote, token redacted", async () => {
@@ -1195,6 +1277,11 @@ describe("setAutoAssign", () => {
     assert.equal((await setAutoAssign(false, OPTS)).autoAssignCustomDomains, true);
     installFetch([["PATCH " + PROJECT_PATH, () => response(200, {})]]);
     assert.equal((await setAutoAssign(true, OPTS)).autoAssignCustomDomains, true);
+  });
+
+  it("reads an unreadable 2xx PATCH body as the requested value", async () => {
+    installFetch([["PATCH " + PROJECT_PATH, () => unreadable(200)]]);
+    assert.deepEqual(await setAutoAssign(true, OPTS), { autoAssignCustomDomains: true });
   });
 
   it("refuses a non-boolean", async () => {

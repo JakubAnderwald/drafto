@@ -493,10 +493,9 @@ describe("--release with the release train on", () => {
     });
     const merged = lines.findIndex((l) => /pulls\/7\/merge/.test(l));
     assert.ok(merged !== -1, "it merged");
-    assert.ok(
-      lines.findIndex((l) => l === "NODE has-status-option On Beta") < merged,
-      "the column is checked before anything merges",
-    );
+    const columnCheck = lines.findIndex((l) => l === "NODE has-status-option On Beta");
+    assert.ok(columnCheck !== -1, "it looked up the On Beta column");
+    assert.ok(columnCheck < merged, "the column is checked before anything merges");
     assert.deepEqual(lines.slice(merged + 2), [
       "MOVE 42 On Beta",
       "NODE state-cli factory:set-issue-field 42 lastReleaseAt",

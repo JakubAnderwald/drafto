@@ -2,7 +2,7 @@
 // state by state against a fake world: git history, GitHub issues and
 // comments, the factory board, Vercel, the version-bump PRs and the candidate
 // lanes' processes. Nothing here touches the network, a store or Vercel.
-import { describe, it } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
@@ -27,6 +27,7 @@ import {
   WEB_FALLBACK_AFTER_MS,
   createGitRepo,
   createGithub,
+  unreleasedCommits,
   _setExecFileForTests,
 } from "../lib/release-train.mjs";
 import { emptyTrainState, loadTrainState, saveTrainState } from "../lib/release-train-state.mjs";
@@ -35,6 +36,7 @@ import {
   markerFor,
   releasedMarker,
   BODY_MARKER,
+  trainFilesFromCommits,
 } from "../lib/release-train-decide.mjs";
 import { hermeticEnv } from "./helpers/hermetic-env.mjs";
 
@@ -1367,7 +1369,15 @@ describe("next: releasing", () => {
     // lastProd moved to the cut.
     assert.deepEqual(
       { ...state.lastProd.mobile, at: null },
-      { version: "1.7.1", sha, iosBuild: 92, androidVersionCode: 95, at: null },
+      {
+        version: "1.7.1",
+        iosVersion: "1.7.1",
+        androidVersion: "1.7.1",
+        sha,
+        iosBuild: 92,
+        androidVersionCode: 95,
+        at: null,
+      },
     );
     assert.equal(state.lastProd.web.sha, sha);
     assert.equal(state.lastProd.web.deploymentId, "dpl_new");
@@ -2005,6 +2015,33 @@ describe("next: the post-release version bump", () => {
     assert.ok(state.pendingBump, "left for the operator");
   });
 
+  it("keeps retrying a refused merge, comments once at the cap, and still merges once GitHub accepts", async () => {
+    const { w, state } = pending({ pr: 77, targets: { mobile: "1.7.2" } });
+    w.bumpChecks.set(77, { state: "OPEN", ready: true, headSha: hex(0xb001) });
+    w.bumpMergeThrows = "GitHub refused the merge";
+    for (let i = 0; i < 4; i++) await step(w, state);
+    assert.equal(w.bumpMerges.length, 4, "still tries every tick");
+    const c = w.posted.filter(
+      (p) => p.issue === 900 && p.body.includes("Merging the post-release"),
+    );
+    assert.equal(c.length, 1);
+    assert.match(c[0].body, /PR #77 failed 3 times\*\* \(GitHub refused the merge\)/);
+    assert.ok(state.pendingBump, "the next train still waits");
+    w.bumpMergeThrows = null;
+    assert.equal((await step(w, state)).action.did, "merged the post-release bump PR");
+    assert.equal(state.pendingBump, null);
+  });
+
+  it("clears a refused bump once it is closed by hand", async () => {
+    const { w, state } = pending({ pr: 77, targets: { mobile: "1.7.2" } });
+    w.bumpChecks.set(77, { state: "OPEN", ready: true, headSha: hex(0xb001) });
+    w.bumpMergeThrows = "GitHub refused the merge";
+    for (let i = 0; i < 3; i++) await step(w, state);
+    w.bumpChecks.set(77, { state: "CLOSED" });
+    await step(w, state);
+    assert.equal(state.pendingBump, null);
+  });
+
   it("gives up on a bump PR it can't open, with one comment", async () => {
     const { w, state } = pending();
     w.bumpOpenThrows = "push rejected";
@@ -2164,6 +2201,57 @@ describe("unstage-web: handing drafto.eu back to auto-assignment", () => {
     w.promoteResult = { ok: false, accepted: true, pending: true, error: "not confirmed" };
     await assert.rejects(unstageWeb(state, ctxFor(w)), /was not confirmed: not confirmed/);
     assert.equal(state.webStaged, true, "still staged");
+  });
+
+  // Vercel skips a head that leaves apps/web alone, like the version bump.
+  function skippedHeadWorld() {
+    const { w, state } = stagedWorld();
+    const parent = w.head();
+    w.deployments.set(parent, {
+      id: "dpl_parent",
+      url: "p.vercel.app",
+      state: "READY",
+      sha: parent,
+    });
+    const head = w.commit({ files: ["apps/mobile/package.json"] });
+    return { w, state, parent, head };
+  }
+
+  it("promotes a web-equivalent ancestor's deployment when Vercel skipped main's head", async () => {
+    const { w, state, parent } = skippedHeadWorld();
+    const out = await unstageWeb(state, ctxFor(w));
+    assert.deepEqual(
+      w.promotes.map((p) => p.id),
+      ["dpl_parent"],
+    );
+    assert.equal(out.viaSha, parent);
+    assert.equal(out.deploymentId, "dpl_parent");
+    assert.equal(out.promoted, true);
+    assert.equal(state.webStaged, false);
+  });
+
+  it("skips the promote when drafto.eu already serves that ancestor", async () => {
+    const { w, state, parent } = skippedHeadWorld();
+    w.prodSha = parent;
+    const dry = await unstageWeb(state, ctxFor(w, { FACTORY_TRAIN_DRY_RUN: "1" }));
+    assert.match(dry.would, /from ancestor [0-9a-f]{12}, same web files/);
+    const out = await unstageWeb(state, ctxFor(w));
+    assert.deepEqual(w.promotes, []);
+    assert.equal(out.promoted, false);
+    assert.equal(out.viaSha, parent);
+    assert.equal(state.webStaged, false);
+  });
+
+  it("falls back to a web-equivalent ancestor when main's head deployment was CANCELED", async () => {
+    const { w, state, parent, head } = skippedHeadWorld();
+    w.deployments.set(head, { id: "dpl_head", url: "h.vercel.app", state: "CANCELED", sha: head });
+    const out = await unstageWeb(state, ctxFor(w));
+    assert.equal(out.viaSha, parent);
+    assert.deepEqual(
+      w.promotes.map((p) => p.id),
+      ["dpl_parent"],
+    );
+    assert.equal(state.webStaged, false);
   });
 
   it("skips the promote when drafto.eu already serves main, and warns while the train is on", async () => {
@@ -2371,6 +2459,8 @@ describe("bootstrap", () => {
       { ...state.lastProd.mobile, at: null },
       {
         version: "1.7.0",
+        iosVersion: "1.7.0",
+        androidVersion: "1.7.0",
         sha: older,
         iosBuild: 80,
         androidVersionCode: 88,
@@ -2380,6 +2470,83 @@ describe("bootstrap", () => {
     );
     assert.equal(state.lastProd.desktop.sha, older);
     assert.equal(out.tags.ios, "mobile@1.7.0+ios.80");
+  });
+
+  it("takes each mobile store's own version after a partial release, recording the higher one", async () => {
+    const w = makeWorld();
+    const older = w.base;
+    const newer = w.commit({ files: ["apps/mobile/x.ts"] });
+    w.tag("mobile@1.7.1+ios.92", newer);
+    w.tag("mobile@1.7.0+android.88", older);
+    w.tag("desktop@0.5.0+100", older);
+    const state = emptyTrainState();
+    const out = await bootstrap(state, ctxFor(w), {
+      ...opts,
+      webSha: older,
+      mobileVersion: undefined,
+      iosVersion: "1.7.1",
+      iosBuild: "92",
+      androidVersion: "1.7.0",
+      androidVersionCode: "88",
+    });
+    const m = state.lastProd.mobile;
+    assert.equal(m.version, "1.7.1", "the next train's version goes past both stores");
+    assert.equal(m.iosVersion, "1.7.1");
+    assert.equal(m.androidVersion, "1.7.0");
+    assert.equal(m.sha, older, "the older build's commit stays the mobile baseline");
+    assert.equal(m.iosBuild, 92);
+    assert.equal(m.androidVersionCode, 88);
+    assert.equal(out.tags.ios, "mobile@1.7.1+ios.92");
+    assert.equal(out.tags.android, "mobile@1.7.0+android.88");
+  });
+
+  it("takes --mobile-version alone for both stores, and refuses no mobile version at all", async () => {
+    const { w, older } = tagged();
+    const state = emptyTrainState();
+    const out = await bootstrap(state, ctxFor(w), { ...opts, webSha: older });
+    assert.equal(state.lastProd.mobile.iosVersion, "1.7.0");
+    assert.equal(state.lastProd.mobile.androidVersion, "1.7.0");
+    assert.equal(out.tags.android, "mobile@1.7.0+android.88");
+    await assert.rejects(
+      () =>
+        bootstrap(emptyTrainState(), ctxFor(w), {
+          ...opts,
+          webSha: older,
+          mobileVersion: undefined,
+        }),
+      /bootstrap requires --mobile-version \(or --ios-version and --android-version\)/,
+    );
+    await assert.rejects(
+      () =>
+        bootstrap(emptyTrainState(), ctxFor(w), {
+          ...opts,
+          webSha: older,
+          mobileVersion: undefined,
+          iosVersion: "1.7.0",
+        }),
+      /bootstrap requires --mobile-version/,
+    );
+  });
+
+  it("pause-apple --platform ios defaults to the iOS store's own version", async () => {
+    const w = makeWorld();
+    const older = w.base;
+    const newer = w.commit({ files: ["apps/mobile/x.ts"] });
+    w.tag("mobile@1.7.0+ios.80", older);
+    w.tag("mobile@1.7.1+android.89", newer);
+    w.tag("desktop@0.5.0+100", older);
+    const state = emptyTrainState();
+    await bootstrap(state, ctxFor(w), {
+      ...opts,
+      webSha: older,
+      mobileVersion: undefined,
+      iosVersion: "1.7.0",
+      androidVersion: "1.7.1",
+      androidVersionCode: "89",
+    });
+    assert.equal(state.lastProd.mobile.version, "1.7.1");
+    const q = queueApplePhased(state, ctxFor(w), { platform: "ios", action: "pause" });
+    assert.equal(q.queued.version, "1.7.0");
   });
 
   it("takes Android's commit when Android is the older build, so iOS-only fixes stay unreleased", async () => {
@@ -3558,9 +3725,135 @@ describe("CLI", () => {
   });
 });
 
+describe("unreleasedCommits", () => {
+  const mk = (sha, files) => ({ sha, body: `fix: ${sha}`, files });
+  it("scans each platform's range when the baselines diverged", async () => {
+    // X ─ W ─────────── H(merge) ─ C   main; W: web+desktop baseline
+    //  └─ M1 ─ M ──────┘                M: mobile baseline (a branch tag)
+    const sets = { W: new Set(["M1", "M", "H", "C"]), M: new Set(["W", "H", "C"]) };
+    const logs = {
+      W: [
+        mk("C", ["apps/web/x.ts"]),
+        mk("M", ["apps/mobile/b.ts"]),
+        mk("M1", ["apps/mobile/b.ts"]),
+      ],
+      M: [mk("C", ["apps/web/x.ts"]), mk("W", ["apps/mobile/a.ts"])],
+    };
+    const calls = [];
+    const repo = {
+      revListSet: async (b) => sets[b],
+      commits: async (b) => (calls.push(b), logs[b]),
+    };
+    const state = { lastProd: { web: { sha: "W" }, mobile: { sha: "M" }, desktop: { sha: "W" } } };
+    const r = await unreleasedCommits(state, { deps: { repo } }, "C");
+    assert.deepEqual(calls, ["W", "M"]);
+    assert.deepEqual(
+      r.commits.map((c) => c.sha),
+      ["C", "M", "M1", "W"],
+    );
+    // W's mobile change is scanned and counted for mobile; M1/M (outside
+    // mobile's range) are not. Scanning only W's range would give ["apps/web/x.ts"].
+    assert.deepEqual(trainFilesFromCommits(r.commits, r.inRange).mobile, [
+      "apps/web/x.ts",
+      "apps/mobile/a.ts",
+    ]);
+  });
+  it("reads one range on a linear history", async () => {
+    const sets = { A: new Set(["B", "C"]), B: new Set(["C"]) };
+    const calls = [];
+    const repo = {
+      revListSet: async (b) => sets[b],
+      commits: async (b) => (calls.push(b), [mk("C", []), mk("B", [])]),
+    };
+    const state = { lastProd: { web: { sha: "B" }, mobile: { sha: "A" }, desktop: { sha: "B" } } };
+    await unreleasedCommits(state, { deps: { repo } }, "C");
+    assert.deepEqual(calls, ["A"]);
+  });
+});
+
 // ── The default adapters ────────────────────────────────────────────────────
 
 describe("createGitRepo (real git, local repo only)", () => {
+  // Git plumbing variables a hook sets. The fixture's spawnSync and
+  // createGitRepo's execFile both inherit process.env; left in place, `init`,
+  // `commit`, `tag` and `checkout` would act on the invoking repository.
+  const PLUMBING = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+  ];
+  const scrubbed = () => {
+    const env = { ...process.env };
+    for (const k of PLUMBING) delete env[k];
+    return env;
+  };
+  // A decoy repository that a planted GIT_DIR / GIT_INDEX_FILE point at, as a
+  // hook would. If a git call escaped the scrub, the decoy would get the
+  // fixture's commits, tags or branches, and `after` fails.
+  let decoy;
+  let decoyHead;
+  const planted = {};
+  let saved;
+  before(() => {
+    decoy = mkdtempSync(join(tmpdir(), "release-train-decoy-"));
+    const g = (...a) => {
+      const r = spawnSync(
+        "git",
+        [
+          "-C",
+          decoy,
+          "-c",
+          "user.email=d@d",
+          "-c",
+          "user.name=d",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          ...a,
+        ],
+        { env: scrubbed(), encoding: "utf8" },
+      );
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.trim();
+    };
+    g("init", "-q", "-b", "main", "--object-format=sha1");
+    writeFileSync(join(decoy, "decoy.txt"), "decoy\n");
+    g("add", "decoy.txt");
+    g("commit", "-q", "-m", "decoy");
+    decoyHead = g("rev-parse", "HEAD");
+    for (const k of ["GIT_DIR", "GIT_INDEX_FILE"]) planted[k] = process.env[k];
+    process.env.GIT_DIR = join(decoy, ".git");
+    process.env.GIT_INDEX_FILE = join(decoy, ".git", "index");
+  });
+  after(() => {
+    for (const [k, v] of Object.entries(planted)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    const g = (...a) =>
+      spawnSync("git", ["-C", decoy, ...a], { env: scrubbed(), encoding: "utf8" }).stdout.trim();
+    try {
+      assert.equal(g("rev-parse", "HEAD"), decoyHead);
+      assert.equal(g("tag", "--list"), "");
+      assert.equal(g("branch", "--list", "side"), "");
+    } finally {
+      rmSync(decoy, { recursive: true, force: true });
+    }
+  });
+  beforeEach(() => {
+    saved = Object.fromEntries(PLUMBING.map((k) => [k, process.env[k]]));
+    for (const k of PLUMBING) delete process.env[k];
+  });
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
   function repo(t) {
     const dir = tempDir(t, "release-train-git-");
     const g = (...args) => {
@@ -3586,7 +3879,8 @@ describe("createGitRepo (real git, local repo only)", () => {
       assert.equal(r.status, 0, r.stderr);
       return r.stdout.trim();
     };
-    g("init", "-q", "-b", "main");
+    // SHA-1 like the real repository: createGitRepo accepts 40-hex IDs only, and GIT_DEFAULT_HASH / init.defaultObjectFormat could make this sha256.
+    g("init", "-q", "-b", "main", "--object-format=sha1");
     const commit = (file, msg) => {
       const f = join(dir, file);
       spawnSync("mkdir", ["-p", dirname(f)]);

@@ -558,11 +558,22 @@ export function nowLiveKeys(train) {
   return out;
 }
 
+// Did the train's Google Play promote go straight to 100% (a single-step
+// FACTORY_TRAIN_PLAY_STEPS, or a release Play reports completed)? The same
+// test as pushRollout's `full` (release-train.mjs).
+function playRolloutFull(train) {
+  const s = train?.stores?.android;
+  return Number(s?.rollout) >= 1 || s?.status === "completed";
+}
+
 export function trackLabel(train, platform) {
   const c = train?.candidates ?? {};
   const v = train?.versions ?? {};
   if (platform === "ios") return `App Store (version ${v.mobile}, build ${c.ios?.build})`;
   if (platform === "android") {
+    if (playRolloutFull(train)) {
+      return `Google Play (version ${v.mobile}, build ${c.android?.versionCode})`;
+    }
     return `Google Play (version ${v.mobile}, build ${c.android?.versionCode}; rolling out gradually over the next few days)`;
   }
   if (platform === "macos") return `Mac App Store (version ${v.desktop}, build ${c.macos?.build})`;
@@ -616,7 +627,7 @@ export function releasedComment(train) {
   const lines = [
     `✅ **Released.** \`${sha12(train.cutSha)}\` is live: ${plats.map((p) => trackLabel(train, p)).join("; ") || "no app changes"}.`,
   ];
-  if (train.platforms?.mobile) {
+  if (train.platforms?.mobile && !playRolloutFull(train)) {
     lines.push(
       "",
       "The Google Play staged rollout keeps rising on its timer after this issue closes.",
@@ -650,6 +661,7 @@ export function applyRelease(lastProd, train, at) {
   const v = train?.versions ?? {};
   const c = train?.candidates ?? {};
   const out = {
+    ...lastProd,
     web: { ...lastProd.web },
     mobile: { ...lastProd.mobile },
     desktop: { ...lastProd.desktop },
@@ -661,6 +673,8 @@ export function applyRelease(lastProd, train, at) {
     out.mobile = {
       ...out.mobile,
       version: v.mobile,
+      iosVersion: v.mobile,
+      androidVersion: v.mobile,
       sha: train.cutSha,
       iosBuild: c.ios?.build ?? null,
       androidVersionCode: c.android?.versionCode ?? null,
@@ -718,6 +732,11 @@ const sha12 = (s) => (s ? String(s).slice(0, 12) : "—");
 function lastProdText(lastProd, app) {
   const lp = lastProd?.[app] ?? {};
   if (app === "mobile") {
+    // A bootstrap after a partial release can leave the stores on different
+    // versions; the recorded version is then the higher of the two.
+    if (lp.iosVersion && lp.androidVersion && lp.iosVersion !== lp.androidVersion) {
+      return `iOS ${lp.iosVersion} (${lp.iosBuild}), Android ${lp.androidVersion} (${lp.androidVersionCode})`;
+    }
     return lp.version
       ? `${lp.version} (iOS ${lp.iosBuild}, Android ${lp.androidVersionCode})`
       : "—";

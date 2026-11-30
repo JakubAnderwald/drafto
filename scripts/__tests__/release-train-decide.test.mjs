@@ -41,6 +41,7 @@ import {
   nowLiveComment,
   releasedMarker,
   trackLabel,
+  releasedComment,
   prodTagNames,
   applyRelease,
   bumpBlockers,
@@ -113,7 +114,18 @@ describe("parseKnobs", () => {
   it("parses play steps: increasing fractions in (0,1] ending at 1", () => {
     assert.deepEqual(parsePlaySteps("0.1, 0.25,1"), [0.1, 0.25, 1]);
     assert.deepEqual(parsePlaySteps("1"), [1]);
-    for (const bad of ["", "0,1", "0.2,0.5", "0.2,1.5", "0.2,0.2,1", "0.12345,1", "x"]) {
+    assert.deepEqual(parsePlaySteps("0.125,1"), [0.125, 1]);
+    for (const bad of [
+      "",
+      "0,1",
+      "0.2,0.5",
+      "0.2,1.5",
+      "0.2,0.2,1",
+      "0.12345,1",
+      "0.1234,1",
+      ".5,1",
+      "x",
+    ]) {
       assert.equal(parsePlaySteps(bad), null, bad);
     }
     assert.deepEqual(KNOB_DEFAULTS.playSteps, [0.2, 0.5, 1]);
@@ -226,6 +238,19 @@ describe("supportFixesInRange", () => {
     ];
     const inRange = { web: new Set(["a", "b"]), mobile: new Set(), desktop: new Set(["a", "b"]) };
     assert.deepEqual(supportFixesInRange({ commits, inRange, support }), []);
+  });
+
+  it("ignores an issue URL from another repository that shares a support issue's number", () => {
+    const commits = [
+      {
+        sha: "w",
+        body: "fix: bump next\n\nFixes https://github.com/vercel/next.js/issues/42",
+        files: ["apps/web/src/app/page.tsx"],
+      },
+    ];
+    const inRange = { web: new Set(["w"]), mobile: new Set(), desktop: new Set() };
+    const withFortyTwo = new Map([[42, { title: "unrelated", state: "closed" }]]);
+    assert.deepEqual(supportFixesInRange({ commits, inRange, support: withFortyTwo }), []);
   });
 });
 
@@ -569,6 +594,27 @@ describe("Now live", () => {
     assert.ok(body.includes("<!-- now-live:macos-store:112 -->"));
   });
 
+  it("drops the gradual-rollout wording when Google Play went straight to 100%", () => {
+    const cardAndReleased = (android) => {
+      const t = fullTrain({ stores: { ios: null, macos: null, web: null, android } });
+      return {
+        card: nowLiveComment({ train: t, appPlatforms: ["mobile"] }).body,
+        released: releasedComment(t),
+      };
+    };
+    const full = cardAndReleased({ rollout: 1 });
+    assert.match(full.card, /Google Play \(version 1\.8\.0, build 95\)/);
+    assert.doesNotMatch(full.card, /gradually/);
+    assert.doesNotMatch(full.released, /keeps rising/);
+    const partial = cardAndReleased({ rollout: 0.2, status: "inProgress" });
+    assert.match(partial.card, /build 95; rolling out gradually/);
+    assert.match(partial.released, /keeps rising/);
+    const completed = cardAndReleased({ rollout: 0.2, status: "completed" });
+    assert.match(completed.card, /Google Play \(version 1\.8\.0, build 95\)/);
+    assert.doesNotMatch(completed.card, /gradually/);
+    assert.doesNotMatch(completed.released, /keeps rising/);
+  });
+
   it("closes out a card of an empty train", () => {
     const t = fullTrain({ platforms: { web: false, mobile: false, desktop: false } });
     const { body, fingerprints } = nowLiveComment({ train: t, appPlatforms: [] });
@@ -603,6 +649,8 @@ describe("finishing", () => {
     assert.equal(out.web.sha, "old");
     assert.deepEqual(out.mobile, {
       version: "1.8.0",
+      iosVersion: "1.8.0",
+      androidVersion: "1.8.0",
       sha: SHA,
       iosBuild: 92,
       androidVersionCode: 95,
@@ -612,6 +660,18 @@ describe("finishing", () => {
     const all = applyRelease(lp, fullTrain(), "T");
     assert.deepEqual(all.web, { sha: SHA, deploymentId: "dpl_abc", at: "T" });
     assert.equal(all.desktop.macosBuild, 112);
+  });
+
+  it("keeps lastProd entries it doesn't know about", () => {
+    const lp = emptyTrainState().lastProd;
+    lp.newApp = { sha: "x", at: "Y" };
+    const out = applyRelease(
+      lp,
+      fullTrain({ platforms: { web: false, mobile: true, desktop: false } }),
+      "T",
+    );
+    assert.deepEqual(out.newApp, { sha: "x", at: "Y" });
+    assert.equal(out.mobile.sha, SHA);
   });
 });
 
@@ -654,6 +714,24 @@ describe("renderIssueBody", () => {
     assert.equal(hashText(a), hashText(renderIssueBody(t, opts)));
     assert.match(a, /> \*\*DRY RUN\*\* — nothing is shipped/);
     assert.match(a, /Comment `\/cut` to close these cards out/);
+  });
+
+  it("shows each mobile store's version when a bootstrap left them apart", () => {
+    const t = fullTrain({ state: "collecting" });
+    const lastProd = emptyTrainState().lastProd;
+    lastProd.mobile = {
+      ...lastProd.mobile,
+      version: "1.7.1",
+      iosVersion: "1.7.1",
+      androidVersion: "1.7.0",
+      iosBuild: 92,
+      androidVersionCode: 88,
+    };
+    const split = renderIssueBody(t, { lastProd, knobs: parseKnobs({}) });
+    assert.match(split, /\| iOS 1\.7\.1 \(92\), Android 1\.7\.0 \(88\) \|/);
+    lastProd.mobile.androidVersion = "1.7.1";
+    const same = renderIssueBody(t, { lastProd, knobs: parseKnobs({}) });
+    assert.match(same, /\| 1\.7\.1 \(iOS 92, Android 88\) \|/);
   });
 
   it("lists the rollout while releasing", () => {

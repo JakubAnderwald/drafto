@@ -273,6 +273,10 @@ describe("/drive-issue Stage 4 and the release train", () => {
     assert.ok(stage4.includes(TRAIN_STATE_FILE));
     assert.ok(stage4.includes("FACTORY_TRAIN=1"));
     assert.ok(read("scripts/drive-issue.mjs").includes('case "train":'));
+    // This checkout's copy can be stale whichever way it reads.
+    assert.match(stage4, /this checkout's copy.*confirm/s);
+    // A forced handback waives the merged-into-main check, so it's checked first.
+    assert.match(stage4, /--force.*merged into `?main/is);
   });
 
   it("hands a merged card to the train in On Beta, with no betas and no bump", () => {
@@ -283,12 +287,19 @@ describe("/drive-issue Stage 4 and the release train", () => {
   });
 
   it("keeps the old flow for a train that is off", () => {
-    assert.match(stage4, /\*\*With the train off\*\*, the old flow/);
-    for (const lane of ["release:beta:android", "release:beta:ios", "release:beta"]) {
-      assert.ok(stage4.includes(`pnpm ${lane}`), lane);
+    const at = stage4.indexOf("**With the train off**");
+    assert.notEqual(at, -1);
+    const off = stage4.slice(at);
+    assert.match(off, /\*\*With the train off\*\*, the old flow/);
+    for (const cmd of [
+      "cd apps/mobile && pnpm release:beta:android`",
+      "cd apps/mobile && pnpm release:beta:ios`",
+      "cd apps/desktop && pnpm release:beta`",
+    ]) {
+      assert.ok(off.includes(cmd), cmd);
     }
-    assert.match(stage4, /release <n> --to Released/);
-    assert.match(stage4, /pnpm version:mobile\|desktop patch\|minor\|major/);
+    assert.match(off, /release <n> --to Released/);
+    assert.match(off, /pnpm version:mobile\|desktop patch\|minor\|major/);
   });
 
   it("lists the train's columns in the handback rules, and the CLI knows them all", () => {

@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, promises as fsp } from "node:fs";
+import { promises as fsp } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,9 @@ import { fileURLToPath } from "node:url";
 // With logs/release-train.json `enabled: true`, a merged web fix waits for the
 // train, so state-change-info reports `webShipsOnMerge: false` and the support
 // agent stops promising "live on drafto.eu now". Every test passes an explicit
-// file / env / exists, so none reads the machine's real release-train.json.
+// file / env / exists, so none reads the machine's real release-train.json:
+// the reader never falls back to this checkout's logs/release-train.json, so a
+// DRAFTO_FACTORY_CHECKOUT under tmpDir isolates a read completely.
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(HERE, "..", "lib", "github-sync.mjs");
@@ -77,17 +79,16 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
         return false;
       },
     });
-    assert.equal(out, lib.DEFAULT_RELEASE_TRAIN_STATE_PATH);
-    assert.deepEqual(seen, [
-      "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json",
-      "/Volumes/DraftoFactory/drafto-factory",
-    ]);
+    assert.equal(out, "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json");
+    // Only the checkout is probed, never the file: the read tells ENOENT from
+    // a broken path.
+    assert.deepEqual(seen, ["/Volumes/DraftoFactory/drafto-factory"]);
   });
 
-  it("prefers the factory checkout's file when it exists", () => {
+  it("picks the factory checkout's file", () => {
     const out = lib.resolveReleaseTrainStatePath({
       env: {},
-      exists: (p) => p === "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json",
+      exists: (p) => p === "/Volumes/DraftoFactory/drafto-factory",
     });
     assert.equal(out, "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json");
   });
@@ -95,7 +96,7 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
   it("follows DRAFTO_BUILDS_VOLUME_DIR, the beta-build-root.sh volume knob", () => {
     const out = lib.resolveReleaseTrainStatePath({
       env: { DRAFTO_BUILDS_VOLUME_DIR: "/Volumes/Other" },
-      exists: (p) => p === "/Volumes/Other/drafto-factory/logs/release-train.json",
+      exists: (p) => p === "/Volumes/Other/drafto-factory",
     });
     assert.equal(out, "/Volumes/Other/drafto-factory/logs/release-train.json");
   });
@@ -103,14 +104,23 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
   it("DRAFTO_FACTORY_CHECKOUT wins over the volume knob", () => {
     const out = lib.resolveReleaseTrainStatePath({
       env: { DRAFTO_FACTORY_CHECKOUT: "/srv/factory", DRAFTO_BUILDS_VOLUME_DIR: "/Volumes/Other" },
-      exists: (p) => p === "/srv/factory/logs/release-train.json",
+      exists: (p) => p === "/srv/factory",
     });
     assert.equal(out, "/srv/factory/logs/release-train.json");
   });
 
-  it("falls back to this repo root when the factory checkout has no file", () => {
+  it("keeps the factory checkout's path when the checkout is missing", () => {
     const out = lib.resolveReleaseTrainStatePath({ env: {}, exists: never });
-    assert.equal(out, lib.DEFAULT_RELEASE_TRAIN_STATE_PATH);
+    assert.equal(out, "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json");
+  });
+
+  it("never picks this checkout's own logs/release-train.json, even when it exists", () => {
+    for (const exists of [never, (p) => p === lib.DEFAULT_RELEASE_TRAIN_STATE_PATH]) {
+      assert.notEqual(
+        lib.resolveReleaseTrainStatePath({ env: {}, exists }),
+        lib.DEFAULT_RELEASE_TRAIN_STATE_PATH,
+      );
+    }
   });
 
   it("says whether a missing file proves the train is off", () => {
@@ -125,27 +135,26 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
         path: "/x/f.json",
         source: "explicit",
         missingMeansOff,
+        anchor: "/x",
       });
       assert.deepEqual(
         lib.resolveReleaseTrainStateSource({
           env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/x/e.json" },
           exists,
         }),
-        { path: "/x/e.json", source: "env", missingMeansOff },
+        { path: "/x/e.json", source: "env", missingMeansOff, anchor: "/x" },
       );
     }
+    const factoryFile = path.join(checkout, "logs", "release-train.json");
     assert.deepEqual(
       lib.resolveReleaseTrainStateSource({ env: {}, exists: (p) => p === checkout }),
-      {
-        path: lib.DEFAULT_RELEASE_TRAIN_STATE_PATH,
-        source: "local",
-        missingMeansOff: true,
-      },
+      { path: factoryFile, source: "factory", missingMeansOff: true, anchor: checkout },
     );
     assert.deepEqual(lib.resolveReleaseTrainStateSource({ env: {}, exists: never }), {
-      path: lib.DEFAULT_RELEASE_TRAIN_STATE_PATH,
-      source: "local",
+      path: factoryFile,
+      source: "factory",
       missingMeansOff: false,
+      anchor: checkout,
     });
   });
 
@@ -153,7 +162,7 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
     assert.equal(typeof lib.resolveReleaseTrainStatePath(), "string");
     assert.equal(
       lib.resolveReleaseTrainStatePath({ env: null, exists: never }),
-      lib.DEFAULT_RELEASE_TRAIN_STATE_PATH,
+      "/Volumes/DraftoFactory/drafto-factory/logs/release-train.json",
     );
   });
 });
@@ -231,6 +240,7 @@ describe("getReleaseTrainStatus", () => {
       enabled: true,
       webStaged: false,
       webShipsOnMerge: false,
+      liveNoticeFollows: true,
       path: file,
     });
   });
@@ -241,6 +251,7 @@ describe("getReleaseTrainStatus", () => {
       enabled: false,
       webStaged: false,
       webShipsOnMerge: true,
+      liveNoticeFollows: false,
       path: file,
     });
   });
@@ -251,6 +262,7 @@ describe("getReleaseTrainStatus", () => {
       enabled: false,
       webStaged: true,
       webShipsOnMerge: false,
+      liveNoticeFollows: false,
       path: file,
     });
   });
@@ -276,22 +288,37 @@ describe("getReleaseTrainStatus", () => {
     assert.deepEqual(await lib.readReleaseTrainFlags(dir), { enabled: true, webStaged: true });
   });
 
-  it("factory checkout missing (volume locked) and no local file: unverifiable, never ships", async (t) => {
-    if (existsSync(lib.DEFAULT_RELEASE_TRAIN_STATE_PATH)) {
-      t.skip("this checkout has its own logs/release-train.json");
-      return;
-    }
+  it("factory checkout missing (volume locked): unverifiable, never ships", async () => {
+    const checkout = path.join(tmpDir, "absent-checkout");
     const out = await lib.getReleaseTrainStatus({
-      env: { DRAFTO_FACTORY_CHECKOUT: path.join(tmpDir, "absent-checkout") },
+      env: { DRAFTO_FACTORY_CHECKOUT: checkout },
       exists: never,
     });
     assert.deepEqual(out, {
       enabled: true,
       webStaged: true,
       webShipsOnMerge: false,
-      path: lib.DEFAULT_RELEASE_TRAIN_STATE_PATH,
+      liveNoticeFollows: false,
+      path: path.join(checkout, "logs", "release-train.json"),
       unverifiable: true,
     });
+  });
+
+  it("a stale primary-checkout copy saying off never stands in for a missing factory checkout", async () => {
+    // The old reader fell back to this checkout's logs/release-train.json when
+    // the factory checkout was missing. A stale {enabled:false, webStaged:false}
+    // there must not read as off: stub `exists` to claim it exists, and the
+    // state is still unverifiable, from the factory path.
+    const stale = await writeTrain({ enabled: false, webStaged: false }, "local-copy.json");
+    const checkout = path.join(tmpDir, "absent-checkout");
+    const out = await lib.getReleaseTrainStatus({
+      env: { DRAFTO_FACTORY_CHECKOUT: checkout },
+      exists: (p) => p === lib.DEFAULT_RELEASE_TRAIN_STATE_PATH || p === stale,
+    });
+    assert.equal(out.path, path.join(checkout, "logs", "release-train.json"));
+    assert.equal(out.unverifiable, true);
+    assert.equal(out.webShipsOnMerge, false);
+    assert.equal(out.liveNoticeFollows, false);
   });
 
   it("factory checkout mounted without the file: the train never ran, web ships", async () => {
@@ -302,12 +329,54 @@ describe("getReleaseTrainStatus", () => {
       exists: (p) => p === checkout,
     });
     assert.equal(out.unverifiable, undefined);
-    assert.equal(out.path, lib.DEFAULT_RELEASE_TRAIN_STATE_PATH);
-    // The primary checkout's logs/release-train.json is normally absent; when
-    // a dev run left one, its flags count instead.
-    if (!existsSync(lib.DEFAULT_RELEASE_TRAIN_STATE_PATH)) {
-      assert.equal(out.webShipsOnMerge, true);
-    }
+    assert.equal(out.path, path.join(checkout, "logs", "release-train.json"));
+    assert.equal(out.webShipsOnMerge, true);
+    assert.equal(out.liveNoticeFollows, false);
+  });
+
+  it("factory checkout whose logs path is a regular file (ENOTDIR): on and staged, not unverifiable", async () => {
+    const checkout = path.join(tmpDir, "drafto-factory");
+    await fsp.mkdir(checkout, { recursive: true });
+    await fsp.writeFile(path.join(checkout, "logs"), "not a directory");
+    const out = await lib.getReleaseTrainStatus({ env: { DRAFTO_FACTORY_CHECKOUT: checkout } });
+    assert.equal(out.enabled, true);
+    assert.equal(out.webStaged, true);
+    assert.equal(out.webShipsOnMerge, false);
+    assert.equal(out.liveNoticeFollows, false);
+    assert.equal(Object.hasOwn(out, "unverifiable"), false);
+  });
+
+  it("checkout gone between the probe and the read: unverifiable, never off", async () => {
+    // The resolver sees the checkout (first probe), then the volume unmounts:
+    // the read's ENOENT re-probes the anchor and finds it gone.
+    let calls = 0;
+    const exists = () => calls++ === 0;
+    const out = await lib.getReleaseTrainStatus({
+      env: { DRAFTO_FACTORY_CHECKOUT: path.join(tmpDir, "unmounting", "drafto-factory") },
+      exists,
+    });
+    assert.equal(calls, 2, "resolver probe plus the re-probe after ENOENT");
+    assert.equal(out.enabled, true);
+    assert.equal(out.webStaged, true);
+    assert.equal(out.webShipsOnMerge, false);
+    assert.equal(out.liveNoticeFollows, false);
+    assert.equal(out.unverifiable, true);
+  });
+
+  it("unverifiable comes from the read, not a later probe that sees the volume again", async () => {
+    // The resolver finds the checkout missing; it mounts afterwards. The
+    // diagnostic still says unverifiable, because the read that produced the
+    // flags couldn't verify anything.
+    let calls = 0;
+    const exists = () => calls++ !== 0;
+    const out = await lib.getReleaseTrainStatus({
+      env: { DRAFTO_FACTORY_CHECKOUT: path.join(tmpDir, "mounting", "drafto-factory") },
+      exists,
+    });
+    assert.equal(out.enabled, true);
+    assert.equal(out.webStaged, true);
+    assert.equal(out.webShipsOnMerge, false);
+    assert.equal(out.unverifiable, true);
   });
 
   it("pinned path on an unreachable volume: unverifiable, never ships", async () => {
@@ -317,9 +386,58 @@ describe("getReleaseTrainStatus", () => {
       enabled: true,
       webStaged: true,
       webShipsOnMerge: false,
+      liveNoticeFollows: false,
       path: file,
       unverifiable: true,
     });
+  });
+
+  it("liveNoticeFollows is true only for a readable file that says enabled: true", async () => {
+    const cases = [
+      [{ enabled: true }, true],
+      [{ enabled: true, webStaged: true }, true],
+      [{ enabled: false, webStaged: true }, false],
+      [{ enabled: false }, false],
+      [{ enabled: "true" }, false],
+      ['{"enabled": tr', false],
+      ["[]", false],
+      ["null", false],
+    ];
+    for (const [i, [contents, want]] of cases.entries()) {
+      const file = await writeTrain(contents, `live-${i}.json`);
+      const out = await lib.getReleaseTrainStatus({ file });
+      assert.equal(out.liveNoticeFollows, want, JSON.stringify(contents));
+    }
+    // Read failures never set it.
+    assert.equal(
+      Object.hasOwn(
+        await lib.readReleaseTrainFlags(path.join(tmpDir, "absent.json")),
+        "liveNoticeFollows",
+      ),
+      false,
+    );
+    const dir = path.join(tmpDir, "dir.json");
+    await fsp.mkdir(dir);
+    assert.equal((await lib.getReleaseTrainStatus({ file: dir })).liveNoticeFollows, false);
+  });
+
+  it("a missing file without proof of absence reads as unverifiable", async () => {
+    const absent = path.join(tmpDir, "absent.json");
+    assert.deepEqual(await lib.readReleaseTrainFlags(absent, { missingMeansOff: false }), {
+      enabled: true,
+      webStaged: true,
+      unverifiable: true,
+    });
+    assert.deepEqual(
+      await lib.readReleaseTrainFlags(absent, { anchor: tmpDir, exists: never }),
+      { enabled: true, webStaged: true, unverifiable: true },
+      "anchor gone on the re-probe",
+    );
+    assert.deepEqual(
+      await lib.readReleaseTrainFlags(absent, { anchor: tmpDir, exists: () => true }),
+      { enabled: false, webStaged: false },
+      "anchor still there: genuinely absent, off",
+    );
   });
 
   it("resolves the factory checkout's file through env", async () => {
@@ -328,7 +446,13 @@ describe("getReleaseTrainStatus", () => {
     const file = path.join(checkout, "logs", "release-train.json");
     await fsp.writeFile(file, JSON.stringify({ enabled: true }));
     const out = await lib.getReleaseTrainStatus({ env: { DRAFTO_BUILDS_VOLUME_DIR: tmpDir } });
-    assert.deepEqual(out, { enabled: true, webStaged: false, webShipsOnMerge: false, path: file });
+    assert.deepEqual(out, {
+      enabled: true,
+      webStaged: false,
+      webShipsOnMerge: false,
+      liveNoticeFollows: true,
+      path: file,
+    });
   });
 });
 
@@ -357,6 +481,7 @@ describe("getStateChangeInfo — webShipsOnMerge", () => {
     });
     assert.deepEqual(info.platforms, ["web"]);
     assert.equal(info.webShipsOnMerge, false);
+    assert.equal(info.liveNoticeFollows, true);
     assert.equal(info.zoho_thread_id, "123");
   });
 
@@ -371,6 +496,7 @@ describe("getStateChangeInfo — webShipsOnMerge", () => {
       platforms: ["web"],
       lastComment: null,
       webShipsOnMerge: true,
+      liveNoticeFollows: false,
     });
   });
 
@@ -381,6 +507,8 @@ describe("getStateChangeInfo — webShipsOnMerge", () => {
       trainStateFile: await writeTrain({ enabled: false, webStaged: true }),
     });
     assert.equal(info.webShipsOnMerge, false);
+    // Nothing will send a "Now live" comment: the train is off.
+    assert.equal(info.liveNoticeFollows, false);
   });
 
   it("factory checkout unreachable: a web fix is never called live", async () => {
@@ -391,6 +519,7 @@ describe("getStateChangeInfo — webShipsOnMerge", () => {
       exists: never,
     });
     assert.equal(info.webShipsOnMerge, false);
+    assert.equal(info.liveNoticeFollows, false);
   });
 
   it("no train file at an explicit path: web ships on merge (today's behaviour)", async () => {
@@ -436,7 +565,7 @@ describe("github-sync CLI — release train", () => {
     });
   }
 
-  it("release-train-enabled prints {enabled, webStaged, webShipsOnMerge, path}", async () => {
+  it("release-train-enabled prints {enabled, webStaged, webShipsOnMerge, liveNoticeFollows, path}", async () => {
     const file = await writeTrain({ version: 1, enabled: true });
     const r = run(["release-train-enabled", "--train-state-file", file]);
     assert.equal(r.status, 0, r.stderr);
@@ -444,6 +573,7 @@ describe("github-sync CLI — release train", () => {
       enabled: true,
       webStaged: false,
       webShipsOnMerge: false,
+      liveNoticeFollows: true,
       path: file,
     });
   });
@@ -456,6 +586,7 @@ describe("github-sync CLI — release train", () => {
       enabled: false,
       webStaged: false,
       webShipsOnMerge: true,
+      liveNoticeFollows: false,
       path: file,
     });
   });
@@ -468,6 +599,7 @@ describe("github-sync CLI — release train", () => {
       enabled: false,
       webStaged: false,
       webShipsOnMerge: true,
+      liveNoticeFollows: false,
       path: file,
     });
   });
@@ -480,6 +612,7 @@ describe("github-sync CLI — release train", () => {
       enabled: true,
       webStaged: true,
       webShipsOnMerge: false,
+      liveNoticeFollows: false,
       path: file,
       unverifiable: true,
     });

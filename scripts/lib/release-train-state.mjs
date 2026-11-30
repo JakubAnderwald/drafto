@@ -224,10 +224,21 @@ export async function loadTrainState(filePath = DEFAULT_TRAIN_STATE_PATH) {
     if (err.code === "ENOENT") return emptyTrainState();
     throw err;
   }
-  if (!raw.trim()) return emptyTrainState();
-  // A corrupt file is an error, not an empty state: silently starting over
-  // would forget an approved train mid-release.
-  return normaliseTrainState(JSON.parse(raw));
+  // Only a missing file (ENOENT above) is a fresh start. The train writes the
+  // file atomically (saveTrainState), so a blank file, a non-object root or
+  // malformed JSON is never one it wrote: refuse it rather than start over,
+  // which would forget an approved train mid-release. normaliseTrainState
+  // stays lenient about the fields inside a valid object.
+  if (!raw.trim()) {
+    throw new Error(`${filePath} is empty; refusing to start the release train over`);
+  }
+  const parsed = JSON.parse(raw);
+  if (!isObj(parsed)) {
+    throw new Error(
+      `${filePath} does not hold a JSON object; refusing to start the release train over`,
+    );
+  }
+  return normaliseTrainState(parsed);
 }
 
 // Atomic: a temp file in the same directory, then rename. Mode 600.
@@ -255,19 +266,32 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const REAP_GUARD_STALE_MS = 60_000;
 
 // What the lock at <dir> looks like now: {exists, stale, pid, ino, mtimeMs}.
-// Stale: its holder's pid is dead, or there is no readable pid and the
-// directory is older than staleMs (a crash between mkdir and the pid write).
+// Stale: its holder's pid is dead, or there is no pid file (or an
+// empty/garbled one) and the directory is older than staleMs (a crash between
+// mkdir and the pid write).
 function inspectLock(dir, { staleMs, isPidAlive, now }) {
   let st;
   try {
     st = statSync(dir);
-  } catch {
-    return { exists: false, stale: true, pid: null, ino: null, mtimeMs: null };
+  } catch (err) {
+    // Only ENOENT proves the lock is gone. Anything else (ELOOP, EIO, EACCES)
+    // would spin EEXIST -> reap -> continue without ever reaching the deadline.
+    if (err.code === "ENOENT") {
+      return { exists: false, stale: true, pid: null, ino: null, mtimeMs: null };
+    }
+    throw err;
   }
   let pid = null;
   try {
     pid = Number.parseInt(readFileSync(path.join(dir, "pid"), "utf8").trim(), 10);
-  } catch {
+  } catch (err) {
+    // ENOENT / ENOTDIR: no pid was ever written there (a crash between mkdir
+    // and the write, or a stray file), so age decides. Any other read error
+    // (EACCES, EIO, EISDIR) says nothing about the holder: treat the lock as
+    // live, never reap it on that basis.
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") {
+      return { exists: true, stale: false, pid: null, ino: st.ino, mtimeMs: st.mtimeMs };
+    }
     pid = null;
   }
   if (!(Number.isInteger(pid) && pid > 0)) pid = null;
@@ -282,11 +306,22 @@ function sameLock(seen, again) {
   return again.pid === null && again.ino === seen.ino && again.mtimeMs === seen.mtimeMs;
 }
 
-// Remove the stale lock <seen> described, serialised by a mkdir guard and
-// checked again under it, so a contender acting on an earlier "stale" verdict
-// can never delete a lock another process took in between (only reapers
-// remove a lock they don't hold, and reapers are exclusive). True when the
-// lock is gone; false when another reaper is at it or the lock is live again.
+// Remove the stale lock <seen> described. A mkdir guard keeps reapers apart,
+// and each re-checks the lock under it, so a contender acting on an earlier
+// "stale" verdict doesn't delete a lock another process took in between.
+//
+// One gap is accepted. An expired guard, left by a reaper killed inside its
+// few synchronous steps, is removed on an earlier stat, so two contenders that
+// both find it can each remove it, and one can remove the other's fresh guard.
+// Two reapers could then delete a third process's new lock. That needs the
+// kill, the guard expiry and three lock users interleaving inside one
+// synchronous stat -> rm window. The train's lock users are the loop's
+// sequential calls (the runner also holds its own runner lock) and hand-run
+// operator commands. Closing the gap needs a kernel lock (flock), which node
+// doesn't expose, and rename() can't compare-and-delete.
+//
+// True when the lock is gone; false when another reaper is at it or the lock
+// is live again.
 function reapStaleLock(dir, seen, opts) {
   const guard = `${dir}.reap`;
   try {
@@ -326,6 +361,7 @@ export async function withTrainLock(
     isPidAlive = defaultIsPidAlive,
     now = () => Date.now(),
     pid = process.pid,
+    writePid = (p, text) => writeFileSync(p, text, { mode: 0o600 }),
   } = {},
 ) {
   const dir = trainLockPath(file);
@@ -334,8 +370,6 @@ export async function withTrainLock(
   for (;;) {
     try {
       mkdirSync(dir, { mode: 0o700 });
-      writeFileSync(path.join(dir, "pid"), `${pid}\n`, { mode: 0o600 });
-      break;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
       const opts = { staleMs, isPidAlive, now };
@@ -345,7 +379,18 @@ export async function withTrainLock(
         throw new Error(`the release train is busy (lock ${dir} held); try again shortly`);
       }
       await sleep(pollMs);
+      continue;
     }
+    // This is our own fresh dir, and no reaper touches a pid-less lock younger
+    // than staleMs, so removing it on a failed write (ENOSPC, EIO) is safe and
+    // keeps a retry from waiting out staleMs.
+    try {
+      writePid(path.join(dir, "pid"), `${pid}\n`);
+    } catch (err) {
+      rmSync(dir, { recursive: true, force: true });
+      throw err;
+    }
+    break;
   }
   try {
     return await fn();

@@ -101,7 +101,7 @@ if (argv[0] === "assert-train-lane") {
       const c = spawn("sh", ["-c", "umask 022; sleep 60; echo $? > '" + logPath + ".exit'"], { detached: true, stdio: "ignore" });
       c.unref();
       pid = c.pid;
-      appendFileSync(dir + "/lanes.pid", pid + "\\n");
+      appendFileSync(dir + "/lanes.pid", pid + " " + logPath + ".exit\\n");
     }
     process.stdout.write(JSON.stringify({ dispatched: [{ id: lane, pid, logPath, exitPath: logPath + ".exit" }], failed: [], skipped: [] }));
   }
@@ -160,23 +160,46 @@ exit \${STUB_PNPM_RC:-0}
 
 // Every layout's temporary directory, removed once the file's tests are done,
 // whether they passed or not; likewise every stand-in process a test starts.
+// A stand-in is { pid, child } when this process started it, or
+// { pid, exitPath } for a lane the stub dispatcher started. Teardown signals
+// only one that is still that process: a child that has not exited, or a pid
+// that is still the lane writing exitPath. Otherwise the pid may have been
+// reused by an unrelated process.
 const TEMP_DIRS = [];
 const PROCS = [];
 after(() => {
-  for (const pid of PROCS.splice(0)) killQuietly(pid);
+  for (const e of PROCS.splice(0)) {
+    if (e.child && (e.child.exitCode !== null || e.child.signalCode !== null)) continue;
+    if (e.exitPath && !isLaneProc(e.pid, e.exitPath)) continue;
+    killQuietly(e.pid);
+  }
   for (const d of TEMP_DIRS.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+// Every stand-in is detached, so it leads its own process group.
 function killQuietly(pid) {
   try {
     process.kill(-pid, "SIGKILL");
   } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
+    // Already gone.
   }
+}
+
+// Is pid the candidate lane that writes exitPath? The runner's own test
+// (is_lane_process in release-train.sh): it leads its process group and runs
+// `sh -c "umask 022; <cmd>; echo $? > '<exit path>'"`.
+function isLaneProc(pid, exitPath) {
+  const r = spawnSync("ps", ["-ww", "-o", "pgid=", "-o", "command=", "-p", String(pid)], {
+    encoding: "utf8",
+  });
+  const m = /^\s*(\d+)\s+(.*?)\s*$/s.exec(r.stdout ?? "");
+  if (!m) return false;
+  const [, pgid, command] = m;
+  return (
+    Number(pgid) === Number(pid) &&
+    command.includes("sh -c umask 022; ") &&
+    command.endsWith(`echo $? > '${exitPath}'`)
+  );
 }
 
 function alive(pid) {
@@ -193,7 +216,7 @@ function alive(pid) {
 function startProcess(command, args) {
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.unref();
-  PROCS.push(child.pid);
+  PROCS.push({ pid: child.pid, child });
   return child;
 }
 
@@ -214,13 +237,16 @@ async function stop(child) {
 
 // The stand-in lanes the stub dispatcher started (STUB_DISPATCH_SPAWN=1).
 function startedLane(t) {
-  const pids = readFileSync(join(t.dir, "lanes.pid"), "utf8")
+  const lanes = readFileSync(join(t.dir, "lanes.pid"), "utf8")
     .split("\n")
     .filter(Boolean)
-    .map(Number);
-  PROCS.push(...pids);
-  assert.equal(pids.length, 1);
-  return pids[0];
+    .map((line) => {
+      const i = line.indexOf(" ");
+      return { pid: Number(line.slice(0, i)), exitPath: line.slice(i + 1) };
+    });
+  PROCS.push(...lanes);
+  assert.equal(lanes.length, 1);
+  return lanes[0].pid;
 }
 
 function waitGone(pid) {
@@ -898,6 +924,18 @@ describe("release-train.sh: candidate dispatch", () => {
       new RegExp(`already running \\(pid ${lane}\\) but was never recorded; adopting it`),
     );
     assert.equal(existsSync(pendingFile(t, "mobile")), false);
+  });
+
+  it("recognises a stand-in lane only while it is that lane", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-train-runner-lane-"));
+    TEMP_DIRS.push(dir);
+    const p = join(dir, "beta-lane-mobile-train-900-aaaaaaaaaaaa-mobile-a1.log.exit");
+    const child = startProcess("sh", ["-c", `umask 022; sleep 60; echo $? > '${p}'`]);
+    assert.equal(isLaneProc(child.pid, p), true);
+    assert.equal(isLaneProc(child.pid, `${p}.other`), false);
+    assert.equal(isLaneProc(process.pid, p), false);
+    await stop(child);
+    assert.equal(isLaneProc(child.pid, p), false);
   });
 
   it("does not mistake another process naming the lane's files for the lane", () => {

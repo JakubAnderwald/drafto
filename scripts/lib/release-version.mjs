@@ -413,8 +413,8 @@ function stamp(now) {
   return new Date(now).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
 }
 
-async function originPackageVersion(repoRoot, app) {
-  const r = await git(["show", `origin/main:${BUMP_FILES[app]}`], { cwd: repoRoot });
+async function originPackageVersion(repoRoot, base, app) {
+  const r = await git(["show", `${base}:${BUMP_FILES[app]}`], { cwd: repoRoot });
   return { text: r.stdout, version: JSON.parse(r.stdout).version };
 }
 
@@ -438,7 +438,11 @@ async function openPrForBranch(branch) {
 // Open the version-only PR. bumps: {mobile?: "x.y.z", desktop?: "x.y.z"};
 // reason: "pre-cut" | "post-release". Each target must be above origin/main's
 // version. Idempotent per branch: an open PR on the bump branch is returned
-// as-is. With dryRun nothing is written: no worktree, commit, push or PR.
+// as-is. The versions it reads and the worktree it edits both come from the
+// one origin/main commit fetched at the start, so the PR body's "from" is the
+// base of the commit it opens. With dryRun it still fetches origin main
+// (updating FETCH_HEAD and refs/remotes/origin/main in repoRoot) and reads the
+// manifests from it, but creates no worktree, commit, remote branch or PR.
 // → {number, url, headSha, branch, title, body, versions: {app: {from, to}},
 //    dryRun, existing}
 export async function openBumpPr({
@@ -460,9 +464,15 @@ export async function openBumpPr({
   const branch = bumpBranchName(b);
   const title = bumpCommitTitle(b);
   await git(["fetch", "--quiet", "origin", "main"], { cwd: repoRoot });
+  const base = (
+    await git(["rev-parse", "--verify", "--quiet", "origin/main^{commit}"], { cwd: repoRoot })
+  ).stdout.trim();
+  if (!SHA40.test(base)) {
+    throw new ReleaseVersionError(`couldn't resolve origin/main after the fetch: ${base}`);
+  }
   const versions = {};
   for (const app of APPS.filter((a) => b[a])) {
-    const { text, version } = await originPackageVersion(repoRoot, app);
+    const { text, version } = await originPackageVersion(repoRoot, base, app);
     if (compareSemver(b[app], version) <= 0) {
       throw new ReleaseVersionError(
         `${app}: main is already at ${version}; refusing to "bump" it to ${b[app]}`,
@@ -506,7 +516,7 @@ export async function openBumpPr({
   await fs.mkdir(parent, { recursive: true });
   let headSha;
   try {
-    await git(["worktree", "add", "--detach", wt, "origin/main"], { cwd: repoRoot });
+    await git(["worktree", "add", "--detach", wt, base], { cwd: repoRoot });
     for (const app of Object.keys(versions)) {
       const file = path.join(wt, BUMP_FILES[app]);
       const text = await fs.readFile(file, "utf8");
@@ -522,9 +532,13 @@ export async function openBumpPr({
     const check = checkBumpDiff(staged.stdout, { expect: b });
     if (!check.ok) throw new ReleaseVersionError(`bump diff refused: ${check.reason}`);
     // --no-verify: the temp worktree has no node_modules for the hooks.
-    await git(["commit", "--no-verify", "--quiet", "-m", title, "-m", COMMIT_TRAILER], {
-      cwd: wt,
-    });
+    // --no-gpg-sign: an unattended commit can't rely on a signer, so a checkout
+    // that turns on commit.gpgsign must not stop the bump (as the automated
+    // commit in migration-renumber.mjs does).
+    await git(
+      ["commit", "--no-verify", "--no-gpg-sign", "--quiet", "-m", title, "-m", COMMIT_TRAILER],
+      { cwd: wt },
+    );
     headSha = (await git(["rev-parse", "HEAD"], { cwd: wt })).stdout.trim();
     // Forced: the branch is factory-owned, and a leftover from an attempt that
     // pushed but never opened its PR must not wedge the bump.

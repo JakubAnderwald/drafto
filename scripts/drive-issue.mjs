@@ -395,8 +395,12 @@ export function labelSwap(currentLabels, status) {
   return { add, remove };
 }
 
-// Where the release train's state was looked for, when it wasn't found.
+// Where the release train's state was looked for, when it wasn't found, or
+// which factory file exists but can't be parsed.
 function trainUnknownReason(train) {
+  if (train?.unreadable) {
+    return `the factory's release-train state (${train.unreadable}) exists but can't be parsed, so the train may be on; check it on the Mac mini, then pass --force`;
+  }
   const where = (train?.paths ?? []).join(", ") || TRAIN_STATE_FILE;
   return `the release train's state can't be read (looked in ${where}); if the factory runs with FACTORY_TRAIN=1, pass --force`;
 }
@@ -438,7 +442,10 @@ export const TRAIN_COLUMNS = new Set(["On Beta", "Released"]);
 // be released from there: On Beta is the column the train collects from, so an
 // unmerged card there, or one merged into another branch, could be listed on a
 // Release issue (and get "Now live") for a change no build has, and a card moved to
-// Released would skip the train. --force waives it in both.
+// Released would skip the train. A factory state file that exists but can't
+// be parsed refuses Released too (from any column but Released and Done): the
+// train may be on, and this checkout's copy can't stand in for it. --force
+// waives it in both.
 export function trainBlocker(to, { pr, issue, train = null, from = null }) {
   if (to === "On Beta") {
     if (!pr || pr.state !== "MERGED") {
@@ -452,6 +459,9 @@ export function trainBlocker(to, { pr, issue, train = null, from = null }) {
       return `the release train is off (${train.path}: enabled is not true); hand back to Released`;
     }
     return "";
+  }
+  if (to === "Released" && train?.unreadable && from !== "Released" && from !== "Done") {
+    return `the factory's release-train state (${train.unreadable}) can't be parsed, so the train may be on and own this card (a merged card would wait in On Beta); check it on the Mac mini, then pass --force if the train is off`;
   }
   if (to === "Released" && train?.enabled && from !== "Released" && from !== "Done") {
     return 'the release train is on: a merged card waits in On Beta and the train moves it to Released once it is live (hand back with --to "On Beta")';
@@ -479,7 +489,7 @@ export function factoryCheckoutRoot(env = {}) {
 // factory loop keeps it current, so a copy in any other checkout (left by a
 // release-train.mjs command run there) can only be stale and must never
 // outvote it. This checkout's copy is the fallback for when the factory's is
-// missing or unreadable (a checkout off the Mac mini). Inside the factory
+// missing (a checkout off the Mac mini). Inside the factory
 // checkout the two are one file.
 export function trainStatePaths({ repoRoot, env = {} } = {}) {
   const override = nonEmpty(env.DRAFTO_RELEASE_TRAIN_STATE_FILE);
@@ -493,12 +503,16 @@ export function trainStatePaths({ repoRoot, env = {} } = {}) {
 }
 
 // The release train's state as a session can see it: {known, enabled, path,
-// paths, releaseIssue, approvedTrainCards, authoritative}, from the first of
-// trainStatePaths() that parses as a JSON object. `known` is false when none
-// does; then `enabled` is false too, and the caller says so rather than guess.
-// `approvedTrainCards` lists the cards an approved (not simulated) train
-// ships; `authoritative` is false when only this checkout's fallback copy
-// was read.
+// paths, releaseIssue, approvedTrainCards, authoritative, unreadable}, from
+// the first of trainStatePaths() that exists. Only a missing first file
+// (ENOENT) falls back to the next: when the factory's file (or the override)
+// exists but can't be read, doesn't parse (an empty file included) or isn't a
+// JSON object, `unreadable` names it and `known` is false, because a stale
+// copy here must not stand in for a factory train that may be on. `known` is
+// false when no file was found either; then `enabled` is false too, and the
+// caller says so rather than guess. `approvedTrainCards` lists the cards an
+// approved (not simulated) train ships; `authoritative` is false when only
+// this checkout's fallback copy was read.
 
 export function readTrainState({
   repoRoot,
@@ -506,14 +520,28 @@ export function readTrainState({
   readFile = (p) => readFileSync(p, "utf8"),
 } = {}) {
   const paths = trainStatePaths({ repoRoot, env });
-  for (const path of paths) {
+  const unknown = (unreadable) => ({
+    known: false,
+    enabled: false,
+    path: null,
+    paths,
+    releaseIssue: null,
+    approvedTrainCards: [],
+    authoritative: false,
+    unreadable,
+  });
+  for (const [i, path] of paths.entries()) {
     let data;
     try {
       data = JSON.parse(readFile(path));
-    } catch {
+    } catch (err) {
+      if (i === 0 && err?.code !== "ENOENT") return unknown(path);
       continue;
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      if (i === 0) return unknown(path);
+      continue;
+    }
     const issue = data.train?.issue;
     return {
       known: true,
@@ -526,17 +554,10 @@ export function readTrainState({
           ? data.train.cards.filter((n) => Number.isInteger(n))
           : [],
       authoritative: path === paths[0],
+      unreadable: null,
     };
   }
-  return {
-    known: false,
-    enabled: false,
-    path: null,
-    paths,
-    releaseIssue: null,
-    approvedTrainCards: [],
-    authoritative: false,
-  };
+  return unknown(null);
 }
 
 // Handing a card forward past a human gate needs that gate's approval in the
@@ -807,20 +828,25 @@ export function createDriver({
     }
     // Before approval a claim just drops an On Beta card from the train. Once
     // the train is approved its card list is fixed, and the train will close
-    // the card and move it to Released whatever its labels say, so a claim
-    // then is refused (paused train or not). Only this checkout's fallback
-    // copy, which can be stale, yields to --force.
-    if (c.status === "On Beta") {
-      const t = train();
-      if (t.known && t.approvedTrainCards.includes(issue) && (t.authoritative || !force)) {
-        throw new DriveError(
-          `#${issue} ships with approved release train #${t.releaseIssue} (${t.path}): the train will post its "Now live", close it and move it to Released. ` +
-            "Its change is already in the approved builds; open a new card for follow-up work, or wait until the train finishes." +
-            (t.authoritative
-              ? ""
-              : " This is this checkout's copy of the train state, not the factory's; --force overrides it if that copy is stale."),
-        );
-      }
+    // each card on it and move it to Released whatever its labels say and
+    // whichever column it sits in, so a claim on a listed card is refused in
+    // every column (paused train or not). Only this checkout's fallback copy,
+    // which can be stale, yields to --force. A factory state file that can't
+    // be parsed may hide such a train, so it refuses too, unless --force.
+    const t = train();
+    if (t.unreadable && !force) {
+      throw new DriveError(
+        `can't tell whether #${issue} ships with an approved release train: the factory's train state ${t.unreadable} exists but can't be parsed. Check it on the Mac mini; --force claims anyway.`,
+      );
+    }
+    if (t.known && t.approvedTrainCards.includes(issue) && (t.authoritative || !force)) {
+      throw new DriveError(
+        `#${issue} ships with approved release train #${t.releaseIssue} (${t.path}): the train will post its "Now live", close it and move it to Released. ` +
+          "Its change is already in the approved builds; open a new card for follow-up work, or wait until the train finishes." +
+          (t.authoritative
+            ? ""
+            : " This is this checkout's copy of the train state, not the factory's; --force overrides it if that copy is stale."),
+      );
     }
     // Label first, so the factory never sees the card on the board unclaimed.
     await gh(["issue", "edit", String(issue), "--repo", REPO, "--add-label", DRIVER_LABEL]);
@@ -1521,13 +1547,20 @@ function render(cmd, result) {
         : `✅ parity (${result.source}, ${result.files} files)`;
     case "hosted-config":
       return `${result.ok ? "✅" : "❌"} hosted config (PR #${result.pr} at ${result.head.slice(0, 12)}): ${result.detail}`;
-    case "train":
+    case "train": {
+      if (result.unreadable) {
+        return `❔ release train: the factory's state file ${result.unreadable} exists but can't be parsed; check it on the Mac mini before stage 4`;
+      }
       if (!result.known) {
         return `❔ release train: state not found (looked in ${result.paths.join(", ")}); ask the operator whether FACTORY_TRAIN=1`;
       }
+      const copy = result.authoritative
+        ? ""
+        : ` — this checkout's copy, not the factory's (${result.paths[0]} wasn't found); it may be stale: confirm with the operator whether the factory runs with FACTORY_TRAIN=1`;
       return result.enabled
-        ? `🚆 release train on (${result.path})${result.releaseIssue ? `; open Release issue #${result.releaseIssue}` : ""}: after merge, release --to "On Beta"; no post-merge betas`
-        : `release train off (${result.path}): the old flow (release --to Released, post-merge betas)`;
+        ? `🚆 release train on (${result.path})${result.releaseIssue ? `; open Release issue #${result.releaseIssue}` : ""}: after merge, release --to "On Beta"; no post-merge betas${copy}`
+        : `release train off (${result.path}): the old flow (release --to Released, post-merge betas)${copy}`;
+    }
     case "gates":
       return [
         `${result.ok ? "✅ all gates pass" : "❌ blocked"} — PR #${result.pr ?? "?"}`,

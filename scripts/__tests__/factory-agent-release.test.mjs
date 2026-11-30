@@ -571,9 +571,10 @@ done`;
     const phaseD = releaseBlock.indexOf('if [[ "$PHASE" == "D" ]]');
     assert.ok(hook !== -1 && released !== -1 && phaseD !== -1);
     assert.ok(hook < released && released < phaseD);
-    assert.ok(
-      releaseBlock.indexOf("release_train_column_check") < releaseBlock.indexOf("for ((IDX=0"),
-    );
+    const columnCheck = releaseBlock.indexOf("    release_train_column_check\n");
+    const approvedLoop = releaseBlock.indexOf("for ((IDX=0; IDX<APPROVED_COUNT; IDX++))");
+    assert.ok(columnCheck !== -1 && approvedLoop !== -1);
+    assert.ok(columnCheck < approvedLoop);
   });
 });
 

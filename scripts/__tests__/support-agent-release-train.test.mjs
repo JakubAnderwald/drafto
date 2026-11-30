@@ -11,7 +11,9 @@ import { fileURLToPath } from "node:url";
 // travels as `webShipsOnMerge` on the github_state_change bundle:
 // github-sync.mjs state-change-info computes it from logs/release-train.json,
 // support-agent.sh adds it to build-bundle's output, and the prompt's decision
-// table keys the closed/completed wording off it. No test runs the whole script
+// table keys the closed/completed wording off it. `liveNoticeFollows` travels
+// the same way and says whether the train's "Now live" comment will follow, so
+// the prompt promises a later email for a web fix only when it does. No test runs the whole script
 // (it needs Zoho OAuth, gh and claude); the jq step is run for real.
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -106,8 +108,9 @@ describe("support-agent.sh --state-sync: webShipsOnMerge", () => {
   it("keeps every field build-bundle produced", () => {
     const built = buildBundle(BUILD_INPUT);
     const out = runJq(built, { webShipsOnMerge: true });
-    const { webShipsOnMerge, ...rest } = out;
+    const { webShipsOnMerge, liveNoticeFollows, ...rest } = out;
     assert.equal(webShipsOnMerge, true);
+    assert.equal(liveNoticeFollows, false);
     assert.deepEqual(rest, built);
     assert.equal(out.kind, "github_state_change");
     assert.deepEqual(out.platforms, ["web"]);
@@ -123,6 +126,31 @@ describe("support-agent.sh --state-sync: webShipsOnMerge", () => {
       { webShipsOnMerge: 1 },
     ]) {
       assert.equal(runJq(built, info).webShipsOnMerge, false, JSON.stringify(info));
+    }
+  });
+
+  it("passes liveNoticeFollows through next to webShipsOnMerge", () => {
+    const built = buildBundle(BUILD_INPUT);
+    const out = runJq(built, { webShipsOnMerge: false, liveNoticeFollows: true });
+    assert.equal(out.liveNoticeFollows, true);
+    assert.equal(out.webShipsOnMerge, false);
+    const { webShipsOnMerge, liveNoticeFollows, ...rest } = out;
+    assert.deepEqual(rest, built);
+    assert.equal(
+      runJq(built, { webShipsOnMerge: false, liveNoticeFollows: false }).liveNoticeFollows,
+      false,
+    );
+  });
+
+  it("liveNoticeFollows: anything but a literal true counts as false (no promised email)", () => {
+    const built = buildBundle(BUILD_INPUT);
+    for (const info of [
+      {},
+      { liveNoticeFollows: null },
+      { liveNoticeFollows: "true" },
+      { liveNoticeFollows: 1 },
+    ]) {
+      assert.equal(runJq(built, info).liveNoticeFollows, false, JSON.stringify(info));
     }
   });
 
@@ -151,12 +179,23 @@ describe("support-agent-prompt.md: release-train wording (grounding)", () => {
     const shape = section(prompt, '// kind: "github_state_change"', "```\n");
     assert.match(shape, /"webShipsOnMerge": true \| false,/);
     assert.match(prompt, /Treat a missing `webShipsOnMerge` as `false`\./);
+    assert.match(shape, /"liveNoticeFollows": true \| false,/);
+    assert.match(prompt, /Treat a missing `liveNoticeFollows` as `false`\./);
   });
 
   it("says live on drafto.eu only when web ships on merge", () => {
     const live = rows.filter((l) => l.includes("live on drafto.eu now"));
     assert.equal(live.length, 1, "exactly one live-on-drafto.eu row");
     assert.match(live[0], /`webShipsOnMerge` is `true` and `platforms` includes `web`/);
+  });
+
+  it("a web fix with no live notice to follow gets no timing and no promised email", () => {
+    const plain = rows.filter((l) => /\|\s*`We've fixed this\.`/.test(l));
+    assert.equal(plain.length, 1, "exactly one plain 'We've fixed this.' row");
+    assert.match(plain[0], /`platforms` includes `web`/);
+    assert.match(plain[0], /`webShipsOnMerge` is not `true`/);
+    assert.match(plain[0], /`liveNoticeFollows` is not `true`/);
+    assert.doesNotMatch(plain[0], /next release|we'll email you/);
   });
 
   it("every other closed/completed issue, train on included, gets the next-release wording", () => {
@@ -167,7 +206,9 @@ describe("support-agent-prompt.md: release-train wording (grounding)", () => {
     );
     assert.equal(later.length, 1);
     assert.match(later[0], /`webShipsOnMerge: false`/);
-    assert.equal(rows.length, 2, "only the two closed/completed rows");
+    // The email promise covers a web fix only when the train's notice follows.
+    assert.match(later[0], /`liveNoticeFollows: true`/);
+    assert.equal(rows.length, 3, "only the three closed/completed rows");
   });
 
   it("points at the train's Now live comment as the follow-up the customer gets", () => {
@@ -176,6 +217,10 @@ describe("support-agent-prompt.md: release-train wording (grounding)", () => {
       /With `webShipsOnMerge: false`, never say the fix is live on drafto\.eu/,
     );
     assert.match(stateFlow, /"Now live" comment/);
+    assert.match(
+      stateFlow,
+      /A "Now live" comment follows only when\s+`liveNoticeFollows` is `true`/,
+    );
     assert.match(stateFlow, /`--comment-sync`\s+forwards it to the customer/);
   });
 

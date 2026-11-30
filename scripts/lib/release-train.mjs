@@ -36,6 +36,9 @@
 //   bootstrap (--web-sha <sha> | --web-from-vercel)
 //             --mobile-version x.y.z --ios-build N --android-version-code N
 //             --desktop-version x.y.z --macos-build N
+//             [--ios-version x.y.z --android-version x.y.z]  each mobile store's own
+//                                                    version, in place of --mobile-version
+//                                                    when only one store got a release
 //   record-dispatch --lane mobile|desktop --json '<dispatch output>' [--sha <cut sha>]
 //   record-store-lane --op <op> --platform ios|android|macos --rc <rc> --log <file> [--id <id>]
 //   retry                                           a blocked train → where it was; stalled rollouts
@@ -85,6 +88,7 @@ import {
   bumpSemver,
   hasFeatCommits,
   parseSemver,
+  compareSemver,
   BUMP_FILES,
 } from "./release-version.mjs";
 import { waitForMainCi } from "./support-release.mjs";
@@ -732,22 +736,32 @@ async function packageVersion(ctx, ref, app) {
 
 // ── Unreleased work ─────────────────────────────────────────────────────────
 
-// Every commit since the oldest last-production commit, with the set of
-// commits after each platform's own: {commits, inRange}.
-async function unreleasedCommits(state, ctx, head) {
+// Every unreleased commit, with the set of commits after each platform's own
+// last-production commit: {commits, inRange}. The baselines need not lie on one
+// line (bootstrap takes them from beta tags; a merge commit on main can join
+// diverged history), so the largest range isn't always a superset: a range the
+// ones already scanned don't cover is scanned too. On a linear main the largest
+// covers the rest, so this stays one `git log`.
+export async function unreleasedCommits(state, ctx, head) {
   const { repo } = ctx.deps;
   const lp = state.lastProd;
   const inRange = {};
-  let base = null;
-  let biggest = -1;
-  for (const p of PLATFORMS) {
-    inRange[p] = await repo.revListSet(lp[p].sha, head);
-    if (inRange[p].size > biggest) {
-      biggest = inRange[p].size;
-      base = lp[p].sha;
+  for (const p of PLATFORMS) inRange[p] = await repo.revListSet(lp[p].sha, head);
+  const order = PLATFORMS.filter((p) => inRange[p].size > 0).sort(
+    (a, b) => inRange[b].size - inRange[a].size,
+  );
+  const covered = new Set();
+  const seen = new Set();
+  const commits = [];
+  for (const p of order) {
+    if ([...inRange[p]].every((sha) => covered.has(sha))) continue;
+    for (const c of await repo.commits(lp[p].sha, head)) {
+      if (seen.has(c.sha)) continue;
+      seen.add(c.sha);
+      commits.push(c);
     }
+    for (const sha of inRange[p]) covered.add(sha);
   }
-  const commits = biggest > 0 ? await repo.commits(base, head) : [];
   return { commits, inRange };
 }
 
@@ -1098,7 +1112,21 @@ async function pendingBumpStep(state, ctx) {
     try {
       await version.mergeBumpPr(pb.pr, chk.headSha, { expect: pb.targets });
     } catch (err) {
-      ctx.log(`could not merge the post-release version bump PR #${pb.pr}: ${err.message}`);
+      pb.mergeAttempts = (pb.mergeAttempts ?? 0) + 1;
+      ctx.log(
+        `could not merge the post-release version bump PR #${pb.pr} (${pb.mergeAttempts}×): ${err.message}`,
+      );
+      // It keeps trying, so a fixed PR still merges on its own; at the cap the
+      // operator hears why the next train is waiting. Merged or closed by hand,
+      // checkBumpPr above clears it.
+      if (pb.mergeAttempts >= ctx.knobs.storeMaxAttempts && pb.trainIssue) {
+        await postOnce(ctx, {
+          issue: pb.trainIssue,
+          markers: pb.markers,
+          key: `bump-merge-failed:${pb.pr}`,
+          body: `⚠️ **Merging the post-release version bump PR #${pb.pr} failed ${pb.mergeAttempts} times** (${err.message}). Merge it by hand (or close it); the next train waits for it.`,
+        });
+      }
       return null;
     }
     ctx.log(`merged the post-release version bump PR #${pb.pr}`);
@@ -1615,24 +1643,29 @@ async function laneOutcome(rec, ctx) {
   return { status: "running" };
 }
 
-// The Vercel production deployment of the cut commit. When Vercel built none
-// for it (a commit that leaves apps/web alone, like a version bump, can be
-// skipped), the newest READY one of an ancestor whose web files are the same.
-async function findWebCandidate(train, ctx) {
+// The newest READY Vercel production deployment of an ancestor of `sha` whose
+// web files are the same (up to 10 back), with `viaSha` naming that ancestor;
+// null when there is none. Vercel can skip a commit that leaves apps/web
+// alone, like a version bump.
+async function webEquivalentAncestorDeployment(sha, ctx) {
   const { vercel, repo } = ctx.deps;
-  const own = await vercel.findProductionDeploymentForSha(train.cutSha);
+  for (const a of (await repo.revList(sha, 11)).slice(1)) {
+    if (trainPlatformTriggers(await repo.diffNames(a, sha), "web").length) break;
+    const d = await vercel.findProductionDeploymentForSha(a);
+    if (d?.state === "READY") return { ...d, viaSha: a };
+  }
+  return null;
+}
+
+// The Vercel production deployment of the cut commit. When Vercel built none
+// for it, the newest READY one of an ancestor whose web files are the same.
+async function findWebCandidate(train, ctx) {
+  const own = await ctx.deps.vercel.findProductionDeploymentForSha(train.cutSha);
   if (own) return own;
   // Give the cut commit's own deployment time to appear first.
   const since = ctx.nowMs() - (Date.parse(train.cutAt ?? "") || ctx.nowMs());
   if (since < WEB_FALLBACK_AFTER_MS) return null;
-  const ancestors = await repo.revList(train.cutSha, 11);
-  for (const sha of ancestors.slice(1)) {
-    const diff = await repo.diffNames(sha, train.cutSha);
-    if (trainPlatformTriggers(diff, "web").length) break;
-    const d = await vercel.findProductionDeploymentForSha(sha);
-    if (d?.state === "READY") return { ...d, viaSha: sha };
-  }
-  return null;
+  return webEquivalentAncestorDeployment(train.cutSha, ctx);
 }
 
 // "found" | "waiting" | "blocked"
@@ -2742,10 +2775,23 @@ export async function bootstrap(state, ctx, opts) {
       );
     return String(v);
   };
-  const mobileVersion = need("mobileVersion");
+  // After a partial release the two mobile stores can be on different
+  // versions: --ios-version / --android-version name each store's, and
+  // --mobile-version is the default for both.
+  const given = (v) => (v == null || v === "" ? null : String(v));
+  const iosVersion = given(opts.iosVersion) ?? given(opts.mobileVersion);
+  const androidVersion = given(opts.androidVersion) ?? given(opts.mobileVersion);
+  if (!iosVersion || !androidVersion) {
+    throw new Error("bootstrap requires --mobile-version (or --ios-version and --android-version)");
+  }
   const desktopVersion = need("desktopVersion");
-  parseSemver(mobileVersion);
+  parseSemver(iosVersion);
+  parseSemver(androidVersion);
   parseSemver(desktopVersion);
+  // The higher of the two counts as released, so the next train's version
+  // goes past both stores.
+  const mobileVersion =
+    compareSemver(iosVersion, androidVersion) >= 0 ? iosVersion : androidVersion;
   const iosBuild = need("iosBuild");
   const androidVersionCode = need("androidVersionCode");
   const macosBuild = need("macosBuild");
@@ -2767,8 +2813,8 @@ export async function bootstrap(state, ctx, opts) {
   const web = await repo.revParse(webSha);
   if (!web) throw new Error(`unknown commit ${webSha}; fetch it first`);
   const tags = {
-    ios: `mobile@${mobileVersion}+ios.${iosBuild}`,
-    android: `mobile@${mobileVersion}+android.${androidVersionCode}`,
+    ios: `mobile@${iosVersion}+ios.${iosBuild}`,
+    android: `mobile@${androidVersion}+android.${androidVersionCode}`,
     macos: `desktop@${desktopVersion}+${macosBuild}`,
   };
   const shas = {};
@@ -2804,6 +2850,8 @@ export async function bootstrap(state, ctx, opts) {
     web: { sha: web, deploymentId, at },
     mobile: {
       version: mobileVersion,
+      iosVersion,
+      androidVersion,
       sha: mobileSha,
       iosBuild: Number(iosBuild),
       androidVersionCode: Number(androidVersionCode),
@@ -2951,7 +2999,11 @@ export function queueApplePhased(state, ctx, { platform, action, version = null 
     throw new Error(`unknown phased-release action ${action}`);
   const app = platform === "ios" ? "mobile" : "desktop";
   const train = state.train;
-  const v = version ?? (train?.approval && train.versions[app]) ?? state.lastProd[app].version;
+  const lastVersion =
+    platform === "ios"
+      ? (state.lastProd.mobile.iosVersion ?? state.lastProd.mobile.version)
+      : state.lastProd[app].version;
+  const v = version ?? (train?.approval && train.versions[app]) ?? lastVersion;
   if (!v) throw new Error(`no ${platform} version known; pass --version x.y.z`);
   const sha = train?.approval && train.versions[app] === v ? train.cutSha : state.lastProd[app].sha;
   if (!SHA40.test(String(sha ?? "")))
@@ -3035,10 +3087,16 @@ export async function unstageWeb(state, ctx) {
   }
   await repo.fetchMain();
   const head = await requireHead(ctx);
-  const dep = await vercel.findProductionDeploymentForSha(head);
+  let dep = await vercel.findProductionDeploymentForSha(head);
+  // Vercel can skip a head that leaves apps/web alone (the post-release version
+  // bump): then the newest READY deployment of an ancestor with the same web
+  // files is what main serves, as for a train's cut.
+  if (!dep?.id || dep.state === "CANCELED") {
+    dep = (await webEquivalentAncestorDeployment(head, ctx)) ?? dep;
+  }
   if (!dep?.id) {
     throw new Error(
-      `main's head ${sha12(head)} has no Vercel production deployment yet; run unstage-web again once it is built`,
+      `main's head ${sha12(head)} has no Vercel production deployment yet, and no READY deployment of an ancestor with the same web files; run unstage-web again once it is built`,
     );
   }
   if (dep.state && dep.state !== "READY") {
@@ -3057,10 +3115,12 @@ export async function unstageWeb(state, ctx) {
       `release train #${state.train.issue} is approved and not finished: promoting main's head ships whatever merged since its cut`,
     );
   }
+  const servedSha = dep.viaSha ?? head;
+  const via = dep.viaSha ? `, from ancestor ${sha12(dep.viaSha)}, same web files` : "";
   if (ctx.dryRun) {
     return {
       dryRun: true,
-      would: `turn Vercel auto-assignment on, promote ${dep.id} (main ${sha12(head)}) and clear webStaged`,
+      would: `turn Vercel auto-assignment on, promote ${dep.id} (main ${sha12(head)}${via}) and clear webStaged`,
       ...(warnings.length ? { warnings } : {}),
     };
   }
@@ -3071,7 +3131,7 @@ export async function unstageWeb(state, ctx) {
   } catch (err) {
     ctx.log(`WARNING: could not read what drafto.eu serves: ${err.message}`);
   }
-  if (current !== head) {
+  if (current !== servedSha) {
     const r = await vercel.promote(dep.id);
     if (!r?.ok) {
       throw new Error(
@@ -3086,13 +3146,16 @@ export async function unstageWeb(state, ctx) {
     );
   }
   state.webStaged = false;
-  ctx.log(`drafto.eu serves main ${sha12(head)} again, with auto-assignment on; cleared webStaged`);
+  ctx.log(
+    `drafto.eu serves main ${sha12(head)}${via} again, with auto-assignment on; cleared webStaged`,
+  );
   return {
     webStaged: false,
     autoAssignCustomDomains: true,
     deploymentId: dep.id,
     sha: head,
-    promoted: current !== head,
+    ...(dep.viaSha ? { viaSha: dep.viaSha } : {}),
+    promoted: current !== servedSha,
     ...(warnings.length ? { warnings } : {}),
   };
 }
@@ -3164,6 +3227,8 @@ export async function main(argv, { env = process.env, deps } = {}) {
           webSha: flags["web-sha"],
           webFromVercel: bare.has("--web-from-vercel"),
           mobileVersion: flags["mobile-version"],
+          iosVersion: flags["ios-version"],
+          androidVersion: flags["android-version"],
           iosBuild: flags["ios-build"],
           androidVersionCode: flags["android-version-code"],
           desktopVersion: flags["desktop-version"],

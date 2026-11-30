@@ -34,8 +34,8 @@
 //
 //   state-change-info <issue-number> [--bot-user <login>] [--body-file <path|->]
 //                     [--train-state-file <path>]
-//        Returns `{zoho_thread_id, platforms, lastComment, webShipsOnMerge}`
-//        for the issue.
+//        Returns `{zoho_thread_id, platforms, lastComment, webShipsOnMerge,
+//        liveNoticeFollows}` for the issue.
 //        Used by Phase G --state-sync to enrich a transition into a
 //        github_state_change bundle. `platforms` is derived from the
 //        closing PR's changed paths; `lastComment` is the most recent
@@ -46,11 +46,17 @@
 //        train is on, or has left Vercel's auto-assignment off (`webStaged`;
 //        see "Release train" below): a merged web fix then waits for the
 //        train instead of reaching drafto.eu at merge.
+//        `liveNoticeFollows` is true only when the train's state file was
+//        read and says `enabled: true`: the train is on, so its ship-time
+//        "Now live" comment will follow. It is false when the state is off,
+//        staged with the train off, corrupt or unverifiable, so the support
+//        agent never promises a follow-up email nothing will send.
 //
 //   release-train-enabled [--train-state-file <path>]
-//        Returns `{enabled, webStaged, webShipsOnMerge, path}`: whether the
-//        release train is on and whether web is still staged, as the support
-//        pipeline reads them. Operator / debugging aid.
+//        Returns `{enabled, webStaged, webShipsOnMerge, liveNoticeFollows,
+//        path}` (plus `unverifiable: true` when the state can't be read):
+//        whether the release train is on and whether web is still staged, as
+//        the support pipeline reads them. Operator / debugging aid.
 //
 // All subcommands print JSON (or a plain string for find-linked-thread) to
 // stdout and exit 0. Errors print `{"error": "..."}` to stderr and exit
@@ -316,6 +322,8 @@ export function derivePlatforms(files) {
 const RELEASE_TRAIN_STATE_RELATIVE = path.join("logs", "release-train.json");
 
 // Repo-root relative, like DEFAULT_STATE_PATH / DEFAULT_FACTORY_STATE_PATH.
+// Only the default for a bare readReleaseTrainEnabled / readReleaseTrainFlags
+// call: resolveReleaseTrainStatePath never picks it (see there).
 export const DEFAULT_RELEASE_TRAIN_STATE_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -335,24 +343,32 @@ function nonEmptyString(value) {
 
 // Pure (bar the injectable `exists`): which release-train.json to read.
 // Precedence: an explicit `file` (the --train-state-file flag), then
-// DRAFTO_RELEASE_TRAIN_STATE_FILE, then the factory checkout's file when it
-// exists (DRAFTO_FACTORY_CHECKOUT, else <DRAFTO_BUILDS_VOLUME_DIR or
+// DRAFTO_RELEASE_TRAIN_STATE_FILE, then the factory checkout's file
+// (DRAFTO_FACTORY_CHECKOUT, else <DRAFTO_BUILDS_VOLUME_DIR or
 // /Volumes/DraftoFactory>/drafto-factory, the same volume knob as
-// beta-build-root.sh), then this repo root's logs/release-train.json. How a
-// missing file there reads depends on why: resolveReleaseTrainStateSource.
+// beta-build-root.sh). There is no fallback to this repo root's
+// logs/release-train.json (DEFAULT_RELEASE_TRAIN_STATE_PATH): only the factory
+// loop keeps the train's file current, so a copy in the primary checkout can
+// only be stale, and must never stand in for a factory file that can't be
+// reached. How a missing file reads depends on why:
+// resolveReleaseTrainStateSource.
 export function resolveReleaseTrainStatePath(options = {}) {
   return resolveReleaseTrainStateSource(options).path;
 }
 
 // Pure (bar `exists`): the file resolveReleaseTrainStatePath picks, plus
-// `missingMeansOff`: whether a missing file there proves the train never ran.
-// It does for an explicit or env path only when that path's directory
-// exists: a pin into the factory checkout on a locked or unmounted build
-// volume can't be read either. It does for a factory checkout that is there
-// (mounted) without the file. It doesn't when the factory checkout itself is
-// missing: the build volume is locked or unmounted (ADR-0060), so the file
-// the factory keeps can't be read, and the train may well have drafto.eu
-// staged. The local fallback is then read only if it exists.
+// `missingMeansOff`: whether a missing file there proves the train never ran,
+// and `anchor`: the directory whose presence that proof rests on, which
+// readReleaseTrainFlags probes again when the read finds no file. A missing
+// file proves "off" for an explicit or env path only when that path's
+// directory exists: a pin into the factory checkout on a locked or unmounted
+// build volume can't be read either. It does for a factory checkout that is
+// there (mounted) without the file. It doesn't when the factory checkout
+// itself is missing: the build volume is locked or unmounted (ADR-0060), so
+// the file the factory keeps can't be read, and the train may well have
+// drafto.eu staged. Only the checkout is probed here, never the file: the
+// read itself then tells a genuinely absent file (ENOENT) apart from a broken
+// path (ENOTDIR, EACCES), which counts as on.
 export function resolveReleaseTrainStateSource({
   file,
   env = process.env,
@@ -364,6 +380,7 @@ export function resolveReleaseTrainStateSource({
       path: explicit,
       source: "explicit",
       missingMeansOff: Boolean(exists(path.dirname(explicit))),
+      anchor: path.dirname(explicit),
     };
   }
   const fromEnv = nonEmptyString(env?.DRAFTO_RELEASE_TRAIN_STATE_FILE);
@@ -372,6 +389,7 @@ export function resolveReleaseTrainStateSource({
       path: fromEnv,
       source: "env",
       missingMeansOff: Boolean(exists(path.dirname(fromEnv))),
+      anchor: path.dirname(fromEnv),
     };
   }
   const volume = nonEmptyString(env?.DRAFTO_BUILDS_VOLUME_DIR);
@@ -379,11 +397,11 @@ export function resolveReleaseTrainStateSource({
     nonEmptyString(env?.DRAFTO_FACTORY_CHECKOUT) ??
     (volume ? path.join(volume, "drafto-factory") : DEFAULT_FACTORY_CHECKOUT);
   const factoryFile = path.join(checkout, RELEASE_TRAIN_STATE_RELATIVE);
-  if (exists(factoryFile)) return { path: factoryFile, source: "factory", missingMeansOff: true };
   return {
-    path: DEFAULT_RELEASE_TRAIN_STATE_PATH,
-    source: "local",
+    path: factoryFile,
+    source: "factory",
     missingMeansOff: Boolean(exists(checkout)),
+    anchor: checkout,
   };
 }
 
@@ -435,53 +453,79 @@ export function parseReleaseTrainWebStaged(text) {
   return data.webStaged === true;
 }
 
+// Pure: true only when the file's text is a JSON object with a literal
+// `enabled: true`. Unlike parseReleaseTrainEnabled, a corrupt file is false:
+// this is what the train's own "Now live" comment needs, and a file the train
+// can't have written proves nothing about it running.
+function parsedTrainSaysEnabled(text) {
+  let data;
+  try {
+    data = JSON.parse(String(text));
+  } catch {
+    return false;
+  }
+  return data != null && typeof data === "object" && !Array.isArray(data) && data.enabled === true;
+}
+
 // `{enabled, webStaged}` from the file; read failures as readReleaseTrainEnabled.
-// With `missingMeansOff: false` (the file the factory keeps can't be reached),
-// a missing file counts as on and staged too.
+// A missing file (ENOENT) reads as off only when `missingMeansOff` and the
+// `anchor` directory is still there when the read fails: a volume that
+// unmounts between resolveReleaseTrainStateSource's probe and the read must
+// not read as off. Every other ENOENT counts as on and staged, with
+// `unverifiable: true`, so the caller's diagnostic comes from the same read
+// as the flags. No anchor (a bare call with just a file) skips the re-probe.
+// `liveNoticeFollows: true` is added only when the file was read, parsed as
+// an object and says `enabled: true`; it is never set on a failure path.
 export async function readReleaseTrainFlags(
   file = DEFAULT_RELEASE_TRAIN_STATE_PATH,
-  { missingMeansOff = true } = {},
+  { missingMeansOff = true, anchor, exists = existsSync } = {},
 ) {
   let text;
   try {
     text = await fs.readFile(file, "utf8");
   } catch (err) {
-    if (err?.code === "ENOENT" && missingMeansOff) {
-      return { enabled: false, webStaged: false };
+    if (err?.code === "ENOENT") {
+      if (missingMeansOff && (anchor == null || exists(anchor))) {
+        return { enabled: false, webStaged: false };
+      }
+      return { enabled: true, webStaged: true, unverifiable: true };
     }
     return { enabled: true, webStaged: true };
   }
-  return { enabled: parseReleaseTrainEnabled(text), webStaged: parseReleaseTrainWebStaged(text) };
+  return {
+    enabled: parseReleaseTrainEnabled(text),
+    webStaged: parseReleaseTrainWebStaged(text),
+    ...(parsedTrainSaysEnabled(text) ? { liveNoticeFollows: true } : {}),
+  };
 }
 
-// `{enabled, webStaged, webShipsOnMerge, path}` for the resolved file. Web
-// ships on merge only when the train is off AND its hold on Vercel is undone:
-// an operator who sets FACTORY_TRAIN=0 still has auto-assignment off until
-// unstage-web runs. Options as resolveReleaseTrainStatePath. When the factory
-// checkout is missing (its volume locked or unmounted) and no local file
-// exists, the state is unverifiable: reported as on and staged, with
-// `unverifiable: true`, so the support agent never says "live on drafto.eu now"
-// for a fix it can't confirm is live.
+// `{enabled, webStaged, webShipsOnMerge, liveNoticeFollows, path}` for the
+// resolved file. Web ships on merge only when the train is off AND its hold on
+// Vercel is undone: an operator who sets FACTORY_TRAIN=0 still has
+// auto-assignment off until unstage-web runs. `liveNoticeFollows` is true only
+// when the file was read and says the train is on, so its "Now live" comment
+// will follow. Options as resolveReleaseTrainStatePath. When the factory
+// checkout is missing (its volume locked or unmounted), whatever the primary
+// checkout holds, or its directory vanishes before the read, the state is
+// unverifiable: reported as on and staged, with `unverifiable: true` taken
+// from the same read, so the support agent never says "live on drafto.eu now"
+// for a fix it can't confirm is live, nor promises a follow-up email.
 export async function getReleaseTrainStatus(options = {}) {
-  const { path: file, missingMeansOff } = resolveReleaseTrainStateSource(options);
-  const { enabled, webStaged } = await readReleaseTrainFlags(file, { missingMeansOff });
-  const unverifiable = !missingMeansOff && !(await fileExists(file));
+  const { path: file, missingMeansOff, anchor } = resolveReleaseTrainStateSource(options);
+  const flags = await readReleaseTrainFlags(file, {
+    missingMeansOff,
+    anchor,
+    exists: options.exists ?? existsSync,
+  });
+  const { enabled, webStaged } = flags;
   return {
     enabled,
     webStaged,
     webShipsOnMerge: !(enabled || webStaged),
+    liveNoticeFollows: flags.liveNoticeFollows === true,
     path: file,
-    ...(unverifiable ? { unverifiable: true } : {}),
+    ...(flags.unverifiable === true ? { unverifiable: true } : {}),
   };
-}
-
-async function fileExists(file) {
-  try {
-    await fs.access(file);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function normaliseStateReason(raw) {
@@ -530,9 +574,16 @@ export function extractIssueRefs(text) {
   let m;
   while ((m = re.exec(text)) !== null) refs.add(Number(m[1]));
   // Also match the long-form GitHub URL — Dependabot and a few external
-  // tools write that instead of the shorthand.
-  const urlRe =
-    /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/issues\/(\d+)\b/gi;
+  // tools write that instead of the shorthand. Only this repository's issue
+  // URLs count: `Fixes https://github.com/other/repo/issues/42` closes that
+  // repository's #42, never Drafto's (GitHub names are case-insensitive).
+  const repoRe = REPO.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const urlRe = new RegExp(
+    String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+https?:\/\/github\.com\/` +
+      repoRe +
+      String.raw`\/issues\/(\d+)\b`,
+    "gi",
+  );
   while ((m = urlRe.exec(text)) !== null) refs.add(Number(m[1]));
   return [...refs].sort((a, b) => a - b);
 }
@@ -681,6 +732,7 @@ export async function getStateChangeInfo(
     platforms: derivePlatforms(files),
     lastComment,
     webShipsOnMerge: train.webShipsOnMerge,
+    liveNoticeFollows: train.liveNoticeFollows === true,
   };
 }
 
