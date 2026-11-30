@@ -1,6 +1,6 @@
 # Interactive issue driving
 
-**Status:** shipped **Updated:** 2026-11-21
+**Status:** shipped **Updated:** 2026-11-28
 
 ## What it is
 
@@ -47,7 +47,7 @@ A card can switch drivers in almost any column, in either direction. A card in P
 - **Same standards.** At each stage, the skill has the session follow named sections of the factory prompts: `factory-plan-prompt.md`, `factory-prompt.md`, `factory-review-prompt.md`, `factory-watch-prompt.md`, `factory-intest-prompt.md` and `factory-verify-prompt.md`. One set of rules covers both drivers. `scripts/__tests__/drive-issue-skill-grounding.test.mjs` fails if a cited section disappears.
 - **The log.** Every comment the CLI posts reads `🧑‍💻 **Interactive session · <step>**` and ends with `<!-- drafto-factory-session:<step>[:<key>] -->`. That marker belongs to the `<!-- drafto-factory` family the factory's feedback sweeps ignore. After a handback, the factory never reads the log as you asking for a replan or a revision. Factory comments (🏭) and session comments (🧑‍💻) together form one timeline.
 - **Hand back.** `drive-issue.mjs release <n> --to <Column> --note …` does four things:
-  - checks that the column fits (the current column when `--to` is left out). `--force` skips only the plan and open-PR requirement, never an unknown column, Planning or a missing approval;
+  - checks that the column fits (the current column when `--to` is left out). `--force` skips only the plan and open-PR requirement and the release-train checks, never an unknown column, Planning, Releasing or a missing approval;
   - adds the PR marker if it's missing;
   - logs what the factory will do next;
   - removes the label. If the label can't come off, it withdraws the log entry and fails, so the log never shows a handback that didn't happen.
@@ -70,6 +70,20 @@ A card can switch drivers in almost any column, in either direction. A card in P
 
 Every `move` also posts a `move` entry. `note` is for anything else worth recording.
 
+### Stage 4 with the release train
+
+When the factory runs the production release train (`FACTORY_TRAIN=1`, [ADR-0109](../adr/0109-production-release-train.md)), a merge no longer ships, and stage 4 changes:
+
+1. **Check the switch first.** `node scripts/drive-issue.mjs train` reads `enabled` from `logs/release-train.json`, which the factory rewrites every tick. It looks in the factory checkout first (`DRAFTO_FACTORY_CHECKOUT`, else `<DRAFTO_BUILDS_VOLUME_DIR or /Volumes/DraftoFactory>/drafto-factory`), the same file the support agent reads. This checkout's copy counts only when the factory's is missing or unreadable, so a stale local copy never outvotes it. `DRAFTO_RELEASE_TRAIN_STATE_FILE` names another file. With no file found (a checkout off the Mac mini, say), the session asks you whether the factory runs with `FACTORY_TRAIN=1`.
+2. **Gates and merge as before**: `gates`, then `merge`.
+3. **No post-merge betas.** The train builds its candidates from `main` itself (tagged TestFlight and Play internal builds, and the staged web deployment) and lists them on its Release issue.
+4. **No version bump.** With the train on, the factory bumps versions; no feature PR bumps them.
+5. **Hand back to On Beta**: `release <n> --to "On Beta" --note "merged in #<p>; ships with the release train"`. The train lists the card on its Release issue, posts its "Now live" note per platform once it ships, and moves it to Released.
+
+Public-store release happens only through the Release issue, when you drag it to **Approved** on the board. The session never runs a promote, rollout or production lane for a train card. A Release issue (the `release-train` label) isn't a card: every `drive-issue.mjs` command that writes refuses it, even with `--force`, so no session can move it to Approved.
+
+With the train off, stage 4 is the old flow: the post-merge beta wave, then `release <n> --to Released`.
+
 ## Rules by mode
 
 Everything in `CLAUDE.md` applies to both modes. These are the rules that differ:
@@ -86,7 +100,7 @@ Everything in `CLAUDE.md` applies to both modes. These are the rules that differ
 | Secrets                                           | Only what its own scripts load.                                                                                                                                                                                           | The Local Secrets recipes in `CLAUDE.md`.                                                                                                                        |
 | Permissions                                       | `--dangerously-skip-permissions`, or `dontAsk` in guarded lanes.                                                                                                                                                          | Normal permission prompts.                                                                                                                                       |
 | CodeRabbit gap-fill                               | The `--watch` lane (`FACTORY_CR_CLI=1`) holds the card in In Review.                                                                                                                                                      | Runs the free `coderabbit-cli.mjs review` itself when `coverage` says the bot skipped the head, without asking. Spent or failed is logged, never a block.        |
-| Pre-merge and post-merge betas                    | Factory dispatch (`dispatch-release.mjs`).                                                                                                                                                                                | Pre-authorized lanes run in the session.                                                                                                                         |
+| Pre-merge and post-merge betas                    | Factory dispatch (`dispatch-release.mjs`). With the release train on, no post-merge betas: the train builds candidates from `main`.                                                                                       | Pre-authorized lanes run in the session. With the release train on, no post-merge betas: the card goes to On Beta.                                               |
 | Log                                               | 🏭 marker comments.                                                                                                                                                                                                       | 🧑‍💻 session comments, one per material step.                                                                                                                      |
 | Branch and PR                                     | `factory/issue-<n>`, PR marker.                                                                                                                                                                                           | The same.                                                                                                                                                        |
 
@@ -107,14 +121,15 @@ Everything in `CLAUDE.md` applies to both modes. These are the rules that differ
 | In Review                           | plan + open PR   | fixes CI and threads, runs its code review, hands on                        |
 | Testing                             | plan + open PR   | runs its verification lanes                                                 |
 | In Test                             | plan + open PR   | waits for your board drag; actionable comments trigger a revision           |
-| Approved                            | plan + open PR   | runs `--release`: gates, merge, betas                                       |
+| Approved                            | plan + open PR   | runs `--release`: gates, merge, betas (train on: On Beta, no betas)         |
+| On Beta                             | merged PR        | release train on: waits for the train, which ships it to Released           |
 | Released / Done / Blocked / Backlog | —                | nothing                                                                     |
 
 Oversize plans: a card handed back to In Progress before it has started, whose plan estimates `FACTORY_PLAN_OVERSIZE_LINES` (1,500) added lines or more, is sent back to Plan Review by the factory's oversize hold unless the issue has `oversize-approved` ([ADR-0103](../adr/0103-factory-oversize-hold.md)). Add the label first to have the factory run it as one PR, or split the card. A card that has started is never held: one with a `factory/issue-<n>` branch on origin (work pushed without a PR), a PR (open or closed), a worktree slot assigned to it, or an implement run or resume record in the factory's state (`implementSessionId`, `implementResumeSession`). The full rules are in the runbook's [oversize hold](../operations/factory-runbook.md#plan-size-and-the-oversize-label).
 
-Approvals: handing a card from a column before In Progress to In Progress or any later column (through Done) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, Released or Done needs `approved` logged after the latest revision. This applies when the current column is one of the flow columns (Backlog through Done); `--force` never waives it.
+Approvals: handing a card from a column before In Progress to In Progress or any later column (through Done) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, On Beta, Released or Done needs `approved` logged after the latest revision. With the release train on, Released is refused unless the card is already in Released or Done: a merged card goes to On Beta, and the train moves it on. This applies when the current column is one of the flow columns (Backlog through Done); `--force` never waives it.
 
-Planning can't be a handback target, even with `--force`: it is the factory's own transient column, so a card in Planning goes back to Ready. `--force` waives only the plan and open-PR requirements, never a missing approval. A `migration-approved` label whose SQL changed since the session's approval blocks the handback. If a card has lost its label without a handback entry (an older release), re-running `release` posts just the log.
+Planning can't be a handback target, even with `--force`: it is the factory's own transient column, so a card in Planning goes back to Ready. Releasing can't be one either: it is the release train's own column, and a merged card goes to On Beta (`move` refuses it too). `--force` waives only the plan, open-PR and merged-PR requirements and the release-train checks (a train state the session can't read, or the train off), never a missing approval. A `migration-approved` label whose SQL changed since the session's approval blocks the handback. If a card has lost its label without a handback entry (an older release), re-running `release` posts just the log.
 
 The factory keeps its SHA-keyed state on the Mac mini. On a handed-back card it re-runs whatever it hasn't seen at the current head, such as its code review, scenario and verification. That is deliberate.
 
@@ -129,7 +144,7 @@ The factory keeps its SHA-keyed state on the Mac mini. On a handed-back card it 
 ## Key files
 
 - `.claude/skills/drive-issue/SKILL.md`: the `/drive-issue` skill, stage by stage.
-- `scripts/drive-issue.mjs`: the session CLI (`claim`, `status`, `spec`, `move`, `log`, `plan`, `scenario`, `parity`, `approve-migration`, `gates`, `merge`, `hosted-config`, `release`).
+- `scripts/drive-issue.mjs`: the session CLI (`claim`, `status`, `spec`, `move`, `log`, `plan`, `scenario`, `parity`, `approve-migration`, `gates`, `merge`, `hosted-config`, `release`, and `train`, which takes no issue).
 - `scripts/lib/issue-gates.mjs`: the gates shared with the factory.
 - `scripts/lib/factory-project.mjs`: board I/O (`findItemForIssue`, `addIssueToProject`, `setItemStatusByName`).
 - `scripts/factory-agent.sh`: `card_opted_out`, the factory-side skip.

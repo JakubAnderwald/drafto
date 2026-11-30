@@ -1,6 +1,6 @@
 # Dark factory
 
-**Status:** rolling out (Phase B engine + `--release` auto-merge built; runtime phase set on the plist) **Updated:** 2026-11-21
+**Status:** rolling out (Phase B engine + `--release` auto-merge built; runtime phase set on the plist) **Updated:** 2026-11-28
 
 ## What it is
 
@@ -16,6 +16,8 @@ The runtime phase is set by `FACTORY_PHASE` on the launchd plist (see the runboo
 **Browser checks.** The factory can drive Chrome on the Mac mini through Claude in Chrome, but only from one locked-down **browser runner**. That's a `claude -p --chrome` session in `dontAsk` mode with no built-in tools (no Bash, no files, no `gh`). A guard hook pins this Mac mini's browser and keeps the session to its own tabs and to the run's exact preview origin. The runner prints a report; bash scans it for secrets and posts it. Every other claude call passes `--no-chrome`, and every factory, support and nightly call passes `--strict-mcp-config`, so none of the operator's claude.ai connectors (Gmail, Drive, …) load in an unattended session. It has three uses. The **In Test web run** (below) runs the scenario's web steps. With verification on, the Testing column's **browser lane** runs the same steps before In Test and puts its result in the verification report instead of a comment of its own. The **plan-stage browser probe** (off by default; see "Plan-stage browser probe" below) runs the planner's own checks on a throwaway preview while the card is in Plan Review, so a plan can get browser evidence before you approve it. Apart from the cards, a read-only **weekly usage readout** (its own launchd job, Sunday evening) reads the Vercel and Supabase usage dashboards and posts the figures to `/admin/stats`. Its guard allows two exact pages and no clicks ([ADR-0093](../adr/0093-weekly-hosting-usage-readout.md), runbook "Weekly usage readout"). The runner is on by default (`FACTORY_BROWSER=0` turns it off) and drives the operator's own signed-in Chrome profile, a deliberate tradeoff recorded in [ADR-0051](../adr/0051-factory-browser-runner.md). Knobs, setup and triage are in the runbook's "Browser runner (Claude in Chrome)".
 
 **Verification before In Test (off by default).** With `FACTORY_VERIFY=1`, a converged card stops in a factory-owned **Testing** column before In Test. The factory writes the test scenario and dispatches the betas there, runs its own verification lanes, and then moves the card to In Test with one **verification report** comment. The report is evidence, not a gate: a FAIL doesn't hold the card, and the hold cap (`FACTORY_VERIFY_HOLD_MAX_MIN`, 60 min by default) bounds the stay. The card only goes back to In Review for something wrong with the commit itself: the head moved, required CI is red, the commit missed the code review, or review threads are open. Two lanes run there: the shell lane (targeted tests, command steps, API checks on the preview) and, on a web card, the browser lane (the browser runner's `verify` kind). Their results are the report's Repo & API and Web rows. A card with no lane result is promoted with an INCOMPLETE report that lists what to test by hand. See [factory-verification.md](./factory-verification.md) and [ADR-0053](../adr/0053-pre-in-test-verification-stage.md).
+
+**Release train (off by default).** With `FACTORY_TRAIN=1`, merging a card no longer ships it. `--release` merges the card into a new **On Beta** column instead of Released, and dispatches no betas. One open **Release issue** collects the merged cards, the factory builds candidates from `main` for it, and you approve production for every platform at once by dragging that issue to **Approved**. iOS and macOS then go out with automatic, phased release, Google Play with a staged rollout the factory raises, and drafto.eu last, once the stores have released. See "Release train" below and [ADR-0109](../adr/0109-production-release-train.md).
 
 **Claude effort.** `--implement` invokes Claude at **ultracode** effort (xhigh reasoning + dynamic multi-agent workflow orchestration). A **revision** run (a card that already has a factory PR, with your new feedback, usually from In Test) runs at **xhigh** instead (`FACTORY_REVISION_EFFORT`), because it's a small change to code that already exists. The implementer is told its effort and, below ultracode, skips Workflows ([ADR-0101](../adr/0101-factory-pins-model-and-revision-effort.md)). `--watch` fix passes run at **xhigh**: they are small, and at ultracode one would start a review workflow after finishing its fix and run out of time waiting on it ([ADR-0076](../adr/0076-factory-watch-effort-and-retry-budget.md)). The read-only stages also run at **xhigh**, to conserve the shared Claude subscription: `--plan` and replan, the code review, the scenario writer, the browser runner and the verification shell lane. The four effort levels are env knobs on the launchd plist (`FACTORY_EFFORT`, `FACTORY_REVISION_EFFORT`, `FACTORY_WATCH_EFFORT`, `FACTORY_PLAN_EFFORT`), and ultracode degrades safely to plain xhigh if the Workflows feature is unavailable on the account. Because ultracode runs its work in background workflows, the factory lifts `claude -p`'s 600s background-task ceiling (`FACTORY_BG_WAIT_CEILING_MS`, default `0`) and relies on the per-stage wall caps instead. See [ADR-0029](../adr/0029-factory-ultracode-effort.md) and the runbook's "Claude effort & timeouts" knobs.
 
@@ -36,7 +38,7 @@ The runtime phase is set by `FACTORY_PHASE` on the launchd plist (see the runboo
 
 To re-bootstrap (e.g. after a deletion), run `scripts/setup-factory-board.sh`. It is idempotent and prints the URL on success. On a board that's already in use it keeps every existing option's id, so cards keep their Status. It refuses to delete an option unless you pass `--allow-drop`, and `--dry-run` previews the change. To add a column to the live board, follow the runbook's "Changing the board's Status options".
 
-The board has one custom Status field with twelve values:
+The board has one custom Status field with fourteen values (On Beta and Releasing are used only with the release train on, and on a Release issue Approved is the production approval; see "Release train"):
 
 | Status      | Who sets it           | Meaning                                                                    |
 | ----------- | --------------------- | -------------------------------------------------------------------------- |
@@ -49,7 +51,9 @@ The board has one custom Status field with twelve values:
 | Testing     | factory               | Factory verifies the change before In Test (ADR-0053; `FACTORY_VERIFY=1`). |
 | In Test     | factory               | Testable build + test scenario posted; awaiting human approval.            |
 | Approved    | human / allowlisted   | Authorise prod release. Migration and hosted-config gates enforced.        |
-| Released    | factory               | PR merged; beta channels dispatched (Phase D).                             |
+| On Beta     | factory               | Train on: merged; waits for the release train. Release issue too.          |
+| Releasing   | factory               | Train on: the approved Release issue while it rolls out.                   |
+| Released    | factory               | PR merged; beta channels dispatched (Phase D). Train on: in prod.          |
 | Done        | human / support-agent | Final acceptance; issue closed.                                            |
 | Blocked     | factory               | Spec incomplete, retry budget exhausted, parity violation, hard gate.      |
 
@@ -69,13 +73,17 @@ The full set is created idempotently by `scripts/setup-factory-labels.sh`. Refer
 | `status:testing`        | factory              | Pre-In-Test verification running (ADR-0053).                                                                                                                    |
 | `status:in-test`        | factory              | Testable build + scenario posted, awaiting ship approval.                                                                                                       |
 | `status:approved`       | human / factory      | Approved for release; merge + dispatch authorised.                                                                                                              |
-| `status:released`       | factory              | Merged + beta dispatched.                                                                                                                                       |
+| `status:on-beta`        | factory              | Release train on: merged, waiting for the release train.                                                                                                        |
+| `status:releasing`      | factory              | Release train on: the Release issue is rolling out.                                                                                                             |
+| `status:released`       | factory              | Merged + beta dispatched; with the release train on, live in production.                                                                                        |
 | `status:done`           | human / support      | Final acceptance.                                                                                                                                               |
 | `status:blocked`        | factory              | Hard stop — see comment on issue.                                                                                                                               |
 | `factory-pause`         | operator             | Global kill switch on this issue (factory ignores).                                                                                                             |
 | `driver:interactive`    | interactive session  | An interactive Claude Code session owns the card (`/drive-issue`); the factory skips it (ADR-0091).                                                             |
 | `migration-approved`    | operator             | Authorises merging the PR's migration SQL as it is when added; an SQL edit removes it.                                                                          |
-| `hosted-config-applied` | operator             | Its `config.toml` changes are applied to dev and prod (ADR-0065).                                                                                               |
+| `hosted-config-applied` | operator             | Its `config.toml` changes are applied to dev and prod (ADR-0065). On a Release issue, the train's `config.toml` changes are applied to both.                    |
+| `release-train`         | factory              | The release train's Release issue. Every mode skips it like `factory-pause`; on it, Approved means production approval (ADR-0109).                              |
+| `prod-migrated`         | operator             | On a Release issue: you pushed the train's migrations to prod. Needed to release; covers their names and SQL as shown when added (ADR-0109).                    |
 | `factory-device-run`    | operator             | Run the device lane (Android emulator + iOS simulator) on the card's PR head now, in Testing or In Test; the factory removes it once the run starts (ADR-0106). |
 | `factory-failure`       | factory failure trap | Filed by `cleanup()` on a run error, or by the toolchain check.                                                                                                 |
 | `factory-oversize`      | factory              | The plan estimates 1,500+ added lines (`FACTORY_PLAN_OVERSIZE_LINES`); held until split (`/split`, ADR-0104) or approved (ADRs 0083, 0103).                     |
@@ -99,6 +107,62 @@ Use the **Factory feature spec** template (`.github/ISSUE_TEMPLATE/factory-featu
 
 The form adds the issue to the board, in **Backlog**, as long as you have write access to the project; a CLI-filed issue needs `gh issue create --project "Drafto Factory"`. When the spec is ready, drag the card to **Ready** on the board. The factory picks it up on its next 5-min tick — it queries the board's Status field directly, then applies the `status:ready` label as a side-effect for filtering on the Issues list.
 
+## Release train
+
+Off by default. With `FACTORY_TRAIN=1` in the plist, the Approved drag on a card still merges it, but production becomes a separate step: one approval per batch of merged cards, on one **Release issue** ([ADR-0109](../adr/0109-production-release-train.md)). Setup, knobs and triage are in the runbook's [Release train](../operations/factory-runbook.md#release-train).
+
+```
+card:          … → In Test ──(drag)──► Approved ──merge──► On Beta ─────────────────────► Released
+                                                              │                              ▲
+Release issue:                         On Beta: collecting → bumping → building → ready      │
+                                          ──(you drag it to Approved)──► Releasing ──────────┘
+```
+
+### How a train runs
+
+1. **A card merges into On Beta.** `--release` runs its usual merge gates, squash-merges, and moves the card to **On Beta** with a "🏭 **Merged — on beta.**" comment. It dispatches no betas. On Beta isn't polled: a comment on a card there starts nothing, so a follow-up change needs a new card.
+2. **The Release issue opens.** As soon as anything is unreleased, the factory opens `Release train — <date>` with the `release-train` label, on the board in **On Beta**, or adopts the one already open. Unreleased means an On Beta card, a closed `support` issue that a commit on `main` closes, or an app change since that app's last production release. There is one train at a time. The factory rewrites the issue body whenever the train changes. It shows the state, the platforms with their versions and what is live now, the cards and support fixes, the candidates, the gates and the knobs.
+3. **Collecting.** The train cuts once `main`'s newest commit is `FACTORY_TRAIN_QUIET_MIN` (120) minutes old, `main`'s required CI is green and at least one app changed. To cut now, comment `/cut` on the Release issue: the first line must start with `/cut`, and only the repo owner's comment counts. The factory answers "✂️ **Cutting now**". `/cut` skips all three conditions, so `/cut` plus the Approved drag also closes out cards that changed no app. A cut always waits for an open post-release version bump PR.
+4. **Bumping**, only when an app needs a new version. The factory opens a version-only `chore(release)` PR and merges it itself once its required checks are green, its review threads are resolved and it merges cleanly. The bump's merge commit becomes the cut. The minor version goes up when the train has `feat:` commits touching that app; otherwise the patch version goes up, if `main` is still on the released version.
+5. **Building.** The candidates are beta builds of the cut commit, built in the factory's beta build roots: TestFlight for iOS, Play internal testing for Android, TestFlight for macOS. The train records them from their release tags, never as "the newest build". A pre-merge beta holding a root makes them wait. The web candidate is Vercel's production deployment of the cut commit. With auto-assignment off it is staged: it runs with the production environment and database, behind Vercel's login, and drafto.eu doesn't serve it yet.
+6. **Ready.** One "🚂 **Release candidates are ready.**" comment lists every build, a smoke-test checklist and any gate still open. Smoke-test the candidates: they use the **production** database, the same as users.
+7. **You approve: drag the Release issue to Approved.** That one drag approves production for every platform in the train. Only the board drag counts, never a comment or an email reply. The factory then checks the gates:
+   - every candidate is ready;
+   - the train adds migrations: push them to prod first, then add `prod-migrated` to the Release issue ([migrations.md](../operations/migrations.md#migrations-and-the-release-train));
+   - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue.
+
+   An open gate gets one "⏸️ **Approved, but not released yet**" comment, and the factory checks again every tick. Leave the issue in Approved.
+
+8. **Releasing.** The issue moves to **Releasing** with a "🚀 **Releasing**" comment, and the factory releases each platform in turn:
+   - **iOS and macOS:** the candidate build is submitted for App Review with automatic and phased release. The factory checks App Store Connect every `FACTORY_TRAIN_POLL_MIN` (30) minutes. If App Review approved a version but it waits for a manual release, the issue gets one comment asking you to press **Release this version**.
+   - **Android:** the candidate goes to production as a staged rollout at 20%. The factory raises it to 50% and then 100%, a step every `FACTORY_TRAIN_PLAY_STEP_H` (24) hours, even after the train has closed.
+   - **drafto.eu:** promoted to the staged web candidate once every store platform in the train has released (on sale on Apple, promoted on Play). A web-only train promotes at once.
+9. **Released.** Every card and support issue gets one "Now live" comment naming each platform it reached. A support issue's comment is forwarded to the customer. The factory tags the cut `prod/<platform>@…`, closes the cards' issues if they're still open and moves the cards to **Released**. It closes the Release issue with a "✅ **Released.**" comment and moves it to **Released** too. Drag cards to **Done** as before. Then it opens and merges the post-release patch bump, so TestFlight accepts the next betas.
+
+**Before approval, `main` can move on.** A commit that changes an app after the cut re-cuts the train: one "🔁 **Re-cutting.**" comment, the issue back in **On Beta**, new candidates, and a fresh Approved drag needed. A card that reaches On Beta with no app change since the cut just joins the train, and a card you drag out of On Beta leaves it. Once a train is approved it is never re-cut: anything merged later goes in the next train.
+
+**Customers.** While the train is on, a closed support fix gets "It'll go out with our next release; we'll email you when it's live." instead of "live on drafto.eu now". That stays true after the train is turned off, until `release-train.mjs unstage-web` has turned Vercel's auto-assignment back on (`webStaged` in the state file). The train's "Now live" comment is the email that tells them ([support-agent.md](./support-agent.md#fixes-and-the-release-train)).
+
+**When it blocks.** A failed lane (after its retries), a version bump PR that can't merge, an App Review rejection, a build that didn't tag, a web deployment that never became ready or a failed Vercel promote moves the Release issue to **Blocked**. One "🛑 **Release train blocked**" comment gives the reason and the recovery commands:
+
+- fix the cause, then run `node scripts/lib/release-train.mjs retry` in the factory checkout;
+- before approval, you can drag the issue back to **On Beta** instead: it starts collecting again and cuts fresh candidates;
+- an approved train can't be re-cut. A rejected build needs a fix card and the next train.
+
+**Holding it.** `factory-pause` on the Release issue holds the whole train where it is, its Google Play rollout steps included. The emergency stops below still run. Closing the Release issue by hand before approval abandons that train: the next tick opens a new one if anything is still unreleased.
+
+**Emergency stops**, from the factory checkout on the Mac mini (`/Volumes/DraftoFactory/drafto-factory`):
+
+- `node scripts/lib/release-train.mjs halt-android --version-code <N>` halts the Play rollout.
+- `node scripts/lib/release-train.mjs pause-apple --platform ios|macos` pauses Apple's phased release (`resume-apple` resumes it).
+- `node scripts/lib/release-train.mjs promote-web` promotes the web candidate of an approved train now, without waiting for the stores.
+
+The halt and the pause run on the next tick. To run them at once, run `/bin/bash scripts/release-train.sh run-ops` there. It runs only the queued halts and pauses, even with the train off or the factory paused. A halt that fails 3 times gives up with a 🛑 comment: halt it in the Play Console.
+
+**Driving a card yourself.** `/drive-issue` merges into On Beta too, and runs no post-merge betas: the train builds them ([interactive-driving.md](./interactive-driving.md#stage-4-with-the-release-train)).
+
+**Dry run.** `FACTORY_TRAIN_DRY_RUN=1` runs the train on the real board, on a Release issue with a **DRY RUN** banner. It builds, submits, promotes, bumps and tags nothing, and moves no card but the Release issue. The newest existing release tags stand in for the candidates. Merged cards still go to On Beta, and a real run afterwards re-cuts with real builds.
+
 ## Kill switches
 
 - **Per-card**: drag the card to **Blocked**, or apply `factory-pause` to the issue. The factory ignores the card on the next tick.
@@ -115,6 +179,7 @@ The form adds the issue to the board, in **Backlog**, as long as you have write 
 - **Test-run screenshots**: `FACTORY_EVIDENCE_UPLOAD=0` in the plist (default `1`) stops the factory publishing screenshots; its reports then keep them all on the Mac mini. It doesn't stop the operator's `evidence-post.mjs macos --yes`, which reads the switch from its own shell. To stop every upload, also move `logs/factory/evidence-selftest.json` aside. Neither unpublishes an image already posted: see [factory-runbook.md → "Taking a screenshot down"](../operations/factory-runbook.md#taking-a-screenshot-down).
 - **Implement session resume**: `FACTORY_IMPLEMENT_RESUME=0` in the plist (default `1`). Every implement attempt then starts a fresh Claude session; the deadline facts in the prompt stay. To stop one card's next run from resuming, run `node scripts/lib/state-cli.mjs factory:implement-resume-clear <n>`.
 - **Detached implement runs**: `FACTORY_IMPLEMENT_DETACHED=0` in the plist (the default). New implement runs then run in the foreground again; runs already started are still collected. To stop one run, run `node scripts/lib/implement-lane.mjs kill --issue <n> --finish 1 --outcome stopped --repo-root "$PWD"` from the factory checkout between ticks ([runbook → Stopping a run](../operations/factory-runbook.md#detached-implement-runs)).
+- **Release train**: `FACTORY_TRAIN=0` in the plist (the default). `--release` then merges cards to **Released** again, and the train's runner doesn't start, so nothing is cut, released or rolled out. Turning it off doesn't turn Vercel's auto-assignment back on, and doesn't move the cards in On Beta. Until `release-train.mjs unstage-web` runs, merges don't reach drafto.eu and the support agent keeps saying fixes go out with the next release. The runbook's [Turning the train off](../operations/factory-runbook.md#turning-the-train-off) gives the order: pause the factory, wait for a running release-train tick to exit, run `unstage-web`, then set `FACTORY_TRAIN=0`. To stop one train, add `factory-pause` to its Release issue. To stop one rollout, use the emergency stops under "Release train".
 - **Emergency stop**: `launchctl unload ~/Library/LaunchAgents/eu.drafto.factory.plist` on the Mac mini, or `kill` the active claude PID under `logs/factory.*.pid`. A detached implement run (`FACTORY_IMPLEMENT_DETACHED=1`) runs outside the launchd job and survives both: stop it with `node scripts/lib/implement-lane.mjs kill --issue <n> --finish 1 --outcome stopped --repo-root "$PWD"` from the factory checkout, between ticks (`implement-lane.mjs status` lists them; [runbook → Stopping a run](../operations/factory-runbook.md#detached-implement-runs)).
 
 ## Troubleshooting
@@ -284,6 +349,22 @@ INCOMPLETE means no lane reported a verdict for that commit. Its **Coverage gaps
 
 The card is in In Test either way. Follow **Steps for you to do manually**.
 
+### "My merged card went to On Beta, not Released"
+
+That's the release train: with `FACTORY_TRAIN=1`, Released means live in production, and the card gets there when its train ships. The Release issue lists it. If a card went to **Released** with the train on, the board has no On Beta column (the `--release` log warns `the board has no On Beta column`): add it as the runbook's [Release train](../operations/factory-runbook.md#release-train) setup says.
+
+### "The Release issue isn't cutting"
+
+The runner logs why on every tick in `logs/release-train-<date>.log` (factory checkout). The usual reasons are `main (…) is N min old; cutting once it has been quiet for 120 min`, `main CI at … is failed; not cutting`, `waiting for the post-release version bump PR #N`, and `no app changes since the last release`. Comment `/cut` to cut anyway. `the release train is not bootstrapped` and `the board has no "On Beta" column` are setup steps (runbook). The issue body's **State** line says where the train is.
+
+### "I dragged the Release issue to Approved and nothing shipped"
+
+Look for the "⏸️ **Approved, but not released yet**" comment: it names the open gates (`prod-migrated`, `hosted-config-applied`, candidates still building). Add the label, and the next tick releases. Leave the issue in Approved. A "🏷️ **Removed**" comment means a re-cut changed the migrations or `config.toml` the label covered: apply the new ones and add it again. An issue that went back to On Beta was re-cut, because `main` changed an app after the cut, or was dragged to Approved before its candidates were posted ("↩️ **Moved back to On Beta**"). Wait for the "Release candidates are ready" comment and drag it again.
+
+### "drafto.eu still serves the old version"
+
+Expected while the train is releasing: web waits until every store platform in the train has released, which includes App Review. The Release issue's **Rollout** section shows each platform. To ship web first, run `node scripts/lib/release-train.mjs promote-web` (approved train only).
+
 ### "Vercel preview never appeared in In Test"
 
 The factory advances In Review → In Test when every branch-protection **required** status context is green. It additionally waits for a Vercel preview URL **only when the PR touches `apps/web`** — for a native-only PR the preview exercises nothing, so requiring it would deadlock the card. "CI is green" means the **required** contexts only — an advisory bot like CodeRabbit (including its "Review rate limited" status) is never a required context, so its red neither blocks the advance nor triggers the fix loop; it's surfaced in the In Test hand-off comment for the operator to glance at instead. If a web PR's required checks are green but Vercel hasn't run, check the Vercel project's GitHub integration is wired up; sometimes the bot misses a push and a force-push to bump the PR head re-triggers it.
@@ -377,6 +458,7 @@ That's `FACTORY_IMPLEMENT_DETACHED=1` working: the run goes on in the background
 ## Related
 
 - [ADR-0026](../adr/0026-dark-factory-pipeline.md) — decision record.
+- [ADR-0109](../adr/0109-production-release-train.md) — the production release train.
 - [factory-verification.md](./factory-verification.md) and [ADR-0053](../adr/0053-pre-in-test-verification-stage.md) — the Testing column (pre-In-Test verification).
 - [`docs/operations/factory-runbook.md`](../operations/factory-runbook.md) — phase promotion criteria, rollback drills, on-call response.
 - [`docs/dark-factory-proposal.md`](../dark-factory-proposal.md) — original proposal (lifecycle table, household autopilot details, implementation waves).

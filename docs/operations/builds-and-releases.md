@@ -1081,9 +1081,22 @@ App Store Connect requires screenshots for each platform: iPhone 6.9" (1320×286
 
 Known limitation: the app has no tablet layout, so the iPad screenshots show the phone UI at iPad size.
 
+## Web (drafto.eu)
+
+Vercel builds every push to `main` as a production deployment. What happens next depends on the dark factory's release train ([ADR-0109](../adr/0109-production-release-train.md)):
+
+- **Train off** (the default): the project's "Auto-assign Custom Production Domains" is on, so each `main` deployment goes live on drafto.eu as soon as it is ready. Turning the train off doesn't turn it back on: `node scripts/lib/release-train.mjs unstage-web` does, in the order the runbook's [Turning the train off](./factory-runbook.md#turning-the-train-off) gives.
+- **Train on** (`FACTORY_TRAIN=1`): auto-assignment is off, so a `main` deployment is **staged**. It runs with the production environment and the production database, behind Vercel's login, and drafto.eu keeps serving the previous one. The train takes the staged deployment of its cut commit as its web candidate. Once the Release issue is approved and every store platform in the train has released, the train promotes that deployment (`POST /v10/projects/{id}/promote/{deploymentId}`, through `scripts/lib/vercel-release.mjs`) and turns auto-assignment off again. Vercel's 201 or 202 only means the request was accepted, so the promote counts as done only once Vercel reports that deployment as production with its alias job finished; `node scripts/lib/vercel-release.mjs promote-status --deployment <dpl_…>` shows the same check. A web-only train promotes at once.
+
+Read the state with `node scripts/lib/vercel-release.mjs status` (auto-assignment, and the commit drafto.eu serves) and `node scripts/lib/vercel-release.mjs find --sha <sha>` (a commit's production deployment). They need the token in `~/drafto-secrets/vercel-release.env`.
+
+On the Hobby plan, a rollback goes only to the immediately previous production deployment: `vercel rollback`, or **Instant Rollback** in the dashboard. A promote after a rollback turns auto-assignment back on. With the train on, run `node scripts/lib/vercel-release.mjs ensure-staged` after any promote you do by hand. The factory runbook's [Release train](./factory-runbook.md#release-train) has the setup and the rest.
+
 ## Versioning
 
 Version bumps follow semver. Build numbers are auto-incremented by Fastlane — only the user-facing version needs manual bumps.
+
+**With the dark factory's release train on (`FACTORY_TRAIN=1`), the factory owns version bumps, and no feature PR bumps a version.** After each production release it opens and merges a version-only `chore(release)` PR that raises every released app to its next patch version, because App Store Connect closes a released version to new TestFlight builds. When it cuts a train with `feat:` commits touching an app, it first raises that app to the next minor version. The PRs may change only the `version` fields of `apps/mobile/package.json` and `apps/desktop/package.json` (`scripts/lib/release-version.mjs`). A major bump stays a person's call: run `pnpm version:mobile|desktop major` in its own PR. The rules below apply with the train off.
 
 ### Mobile versioning
 
@@ -1095,7 +1108,7 @@ pnpm version:mobile minor   # New features, new screens, meaningful UX changes
 pnpm version:mobile major   # Breaking changes (e.g., WatermelonDB schema migration requiring fresh install)
 ```
 
-Commit the changed `package.json` as part of the feature/fix PR. The CI `beta-release.yml` workflow handles git tagging (`mobile@X.Y.Z`) on deploy.
+Commit the changed `package.json` as part of the feature/fix PR. The beta lanes tag the commit they built: `mobile@X.Y.Z+ios.<build>` and `mobile@X.Y.Z+android.<versionCode>` (a pre-merge build, with `DRAFTO_INTEST_ISSUE` set, is never tagged).
 
 ### Desktop versioning
 
@@ -1107,7 +1120,7 @@ pnpm version:desktop minor
 pnpm version:desktop major
 ```
 
-CI creates `desktop@X.Y.Z` tags on deploy.
+The macOS beta lane tags the commit it built `desktop@X.Y.Z+<build>` (never a pre-merge build). With the release train on, a released train also tags its cut `prod/ios@…`, `prod/android@…`, `prod/macos@…` and `prod/web@<sha12>`.
 
 ### When to bump
 
@@ -1203,7 +1216,7 @@ and Play-internal builds are pre-authorized and ship without asking; anything th
 reaches the public stores needs explicit user approval. When a feature merges to
 `main`, the wave is:
 
-- **Web**: Vercel auto-deploys on merge to `main` (no manual step)
+- **Web**: Vercel auto-deploys on merge to `main` (no manual step). With the release train on, it stages the deployment instead, and the train promotes it ([Web (drafto.eu)](#web-draftoeu))
 - **Android**: `cd apps/mobile && pnpm release:beta:android` → Play internal track
 - **iOS**: `cd apps/mobile && pnpm release:beta:ios` → TestFlight
 - **macOS**: `cd apps/desktop && pnpm release:beta` → TestFlight (run `pnpm install` after the `git pull` first)
@@ -1225,6 +1238,11 @@ lanes in two places:
   **Phase D**. The factory runs at Phase C today, so a merged factory card still
   needs the manual wave above. (`--release` skips `support` issues; the nightly
   owns those.)
+- **The release train** (`FACTORY_TRAIN=1`) replaces the manual wave for factory
+  cards. A merged card waits in **On Beta**, the train builds tagged candidates of
+  the cut commit through the same lanes, and an approved Release issue ships them to
+  the stores and drafto.eu. A session driving a card with `/drive-issue` runs no
+  post-merge betas then. See [dark-factory.md → Release train](../features/dark-factory.md#release-train).
 
 Public-store release is a **separate, explicitly approved step**, taken only once a
 beta build has actually been tested:

@@ -20,7 +20,9 @@
 // feedback sweeps never read as operator feedback, so a handed-back card's log
 // can't trigger a replan or a revision.
 //
-// Commands (issue number first; --json prints the result as JSON):
+// Commands (issue number first; --json prints the result as JSON). No command
+// that writes touches a Release issue (the release-train label), even with
+// --force: on it a move to Approved is a production approval.
 //   claim <n> [--force] [--resume]      add driver:interactive, put the card on
 //                                       the board (Ready) if needed, log it.
 //                                       Refuses a card in Planning, In Progress,
@@ -29,7 +31,11 @@
 //                                       a card already claimed without --resume.
 //   status <n>                          column, owner, PR, plan, recent log.
 //   spec <n>                            the factory's spec gate (exit 1 on a gap).
-//   move <n> <Status> --note <t>        board column + status:* label, logged.
+//   move <n> <Status> --note <t> [--force]
+//                                       board column + status:* label, logged.
+//                                       On Beta and Released get release's
+//                                       release-train checks (--force waives
+//                                       them, and the claim); Releasing never.
 //   log <n> --step <s> (--body <t> | --body-file <f|->) [--key <k>]
 //                                       one log entry; with --key, posted once.
 //   plan <n> --body-file <f|->          post the plan comment (factory format),
@@ -57,11 +63,24 @@
 //                                       hand the card back to the factory (in
 //                                       its current column without --to). The
 //                                       column must fit; --force skips only the
-//                                       plan / open-PR requirement. Handing a
-//                                       card past a human gate needs that
-//                                       gate's approval logged first. Logs the
-//                                       handback, then removes the label (and
-//                                       withdraws the entry if that fails).
+//                                       plan / open-PR requirement and the
+//                                       release-train checks (On Beta needs a
+//                                       merged PR and the train on; with the
+//                                       train on a merged card goes to On Beta,
+//                                       not Released). Releasing is never a
+//                                       target. Handing a card past a human
+//                                       gate needs that gate's approval logged
+//                                       first. Logs the handback, then removes
+//                                       the label (and withdraws the entry if
+//                                       that fails).
+//   train                               is the production release train on?
+//                                       {enabled, known, path, releaseIssue},
+//                                       read from logs/release-train.json
+//                                       (the factory checkout's, which the
+//                                       factory keeps current, then this
+//                                       checkout's as a fallback;
+//                                       DRAFTO_RELEASE_TRAIN_STATE_FILE
+//                                       names the file instead). No issue.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -89,6 +108,8 @@ export const REPO = "JakubAnderwald/drafto";
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const SCRIPT_REPO_ROOT = dirname(SCRIPTS_DIR);
 export const DRIVER_LABEL = "driver:interactive";
+// The release train's Release issue (FACTORY_TRAIN); every factory mode skips it.
+export const RELEASE_TRAIN_LABEL = "release-train";
 export const SESSION_MARKER_PREFIX = "drafto-factory-session:";
 export const PR_MARKER = "<!-- drafto-factory-pr -->";
 export const SCENARIO_MARKERS = Object.freeze([
@@ -163,7 +184,11 @@ export const HANDBACK_NEXT = Object.freeze({
   Testing: "the verification lane runs the scenario and posts its report.",
   "In Test":
     "it waits for you to test and drag the card to Approved (actionable comments trigger a revision).",
-  Approved: "--release runs its merge gates, squash-merges and dispatches the betas.",
+  Approved:
+    "--release runs its merge gates, squash-merges and dispatches the betas (with the release train on, the card goes to On Beta instead).",
+  "On Beta":
+    "it waits for the release train: the Release issue lists it, ships it to production once you approve that issue, posts a Now live note and moves the card to Released.",
+  Releasing: "nothing (Releasing is the Release issue's column; cards never go there).",
   Released: "nothing (the card is shipped).",
   Done: "nothing (the card is closed out).",
   Blocked: "nothing until you move it out of Blocked.",
@@ -190,9 +215,17 @@ export const COLUMN_ORDER = Object.freeze([
   "Testing",
   "In Test",
   "Approved",
+  "On Beta",
+  "Releasing",
   "Released",
   "Done",
 ]);
+
+// The production release train (FACTORY_TRAIN on the factory). Its state file
+// mirrors the switch as `enabled`; the factory writes it every tick, in the
+// factory checkout, which is not this session's checkout unless it runs there.
+export const TRAIN_STATE_FILE = "logs/release-train.json";
+export const FACTORY_CHECKOUT_ROOT = "/Volumes/DraftoFactory/drafto-factory";
 
 export class DriveError extends Error {}
 
@@ -362,21 +395,128 @@ export function labelSwap(currentLabels, status) {
   return { add, remove };
 }
 
+// Where the release train's state was looked for, when it wasn't found.
+function trainUnknownReason(train) {
+  const where = (train?.paths ?? []).join(", ") || TRAIN_STATE_FILE;
+  return `the release train's state can't be read (looked in ${where}); if the factory runs with FACTORY_TRAIN=1, pass --force`;
+}
+
 // Why a card can't be handed back in column `to`: {hard, soft}, each a
-// reason or "". `hard` (no column, an unknown one, Planning) always refuses;
-// `soft` (the plan comment or open PR the column needs) yields to --force.
-export function handbackBlocker(to, { hasPlan, pr, issue }) {
+// reason or "". `hard` (no column, an unknown one, Planning, Releasing) always
+// refuses; `soft` (the plan comment or open PR the column needs, and the
+// release-train checks) yields to --force. `train` is readTrainState()'s
+// result (absent: unknown) and `from` the card's current column; both matter
+// only for On Beta and Released.
+export function handbackBlocker(to, { hasPlan, pr, issue, train = null, from = null }) {
   const out = { hard: "", soft: "" };
   if (!to) out.hard = "the card's column can't be read";
   else if (to === "Planning")
     out.hard = "Planning is the factory's own transient column; hand back to Ready instead";
+  else if (to === "Releasing")
+    out.hard =
+      "Releasing is the release train's own column (its Release issue rolls out there); a merged card goes to On Beta";
   else if (!BOARD_COLUMNS.has(to)) out.hard = `unknown column "${to}"`;
   else if (PLAN_REQUIRED_COLUMNS.has(to) && !hasPlan) {
     out.soft = `${to} needs the factory plan comment (post it with \`drive-issue plan ${issue}\`)`;
   } else if (PR_REQUIRED_COLUMNS.has(to) && (!pr || pr.state !== "OPEN")) {
     out.soft = `${to} needs an open PR on ${branchFor(issue)}`;
+  } else {
+    out.soft = trainBlocker(to, { pr, issue, train, from });
   }
   return out;
+}
+
+// The columns whose entry depends on the release train.
+export const TRAIN_COLUMNS = new Set(["On Beta", "Released"]);
+
+// Why a card can't go to `to` while the release train is as `train` says
+// (readTrainState()'s result; absent: unknown), or "": On Beta needs the PR
+// merged and the train known and on, and with the train on Released is only
+// for a card already in Released or Done. Every other column gets "". Both
+// `release` (through handbackBlocker) and `move` apply it, so a card can't
+// reach On Beta or Released by a `move` that a handback would refuse, and then
+// be released from there: On Beta is the column the train collects from, so an
+// unmerged card there could be listed on a Release issue, and a card moved to
+// Released would skip the train. --force waives it in both.
+export function trainBlocker(to, { pr, issue, train = null, from = null }) {
+  if (to === "On Beta") {
+    if (!pr || pr.state !== "MERGED") {
+      return `On Beta needs the PR on ${branchFor(issue)} merged (\`drive-issue merge ${issue}\` first)`;
+    }
+    if (!train?.known) return trainUnknownReason(train);
+    if (!train.enabled) {
+      return `the release train is off (${train.path}: enabled is not true); hand back to Released`;
+    }
+    return "";
+  }
+  if (to === "Released" && train?.enabled && from !== "Released" && from !== "Done") {
+    return 'the release train is on: a merged card waits in On Beta and the train moves it to Released once it is live (hand back with --to "On Beta")';
+  }
+  return "";
+}
+
+const nonEmpty = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+
+// The checkout the factory runs from, whose logs/release-train.json it
+// rewrites every tick: DRAFTO_FACTORY_CHECKOUT, else
+// <DRAFTO_BUILDS_VOLUME_DIR>/drafto-factory, else FACTORY_CHECKOUT_ROOT. The
+// same derivation as resolveReleaseTrainStatePath() in lib/github-sync.mjs, so
+// the support agent and a session read the same file.
+export function factoryCheckoutRoot(env = {}) {
+  const volume = nonEmpty(env.DRAFTO_BUILDS_VOLUME_DIR);
+  return (
+    nonEmpty(env.DRAFTO_FACTORY_CHECKOUT) ??
+    (volume ? join(volume, "drafto-factory") : FACTORY_CHECKOUT_ROOT)
+  );
+}
+
+// Where to look for the train's state, in order. DRAFTO_RELEASE_TRAIN_STATE_FILE
+// alone when set. Otherwise the factory checkout's file comes first: only the
+// factory loop keeps it current, so a copy in any other checkout (left by a
+// release-train.mjs command run there) can only be stale and must never
+// outvote it. This checkout's copy is the fallback for when the factory's is
+// missing or unreadable (a checkout off the Mac mini). Inside the factory
+// checkout the two are one file.
+export function trainStatePaths({ repoRoot, env = {} } = {}) {
+  const override = nonEmpty(env.DRAFTO_RELEASE_TRAIN_STATE_FILE);
+  if (override) return [override];
+  return [
+    ...new Set([
+      join(factoryCheckoutRoot(env), TRAIN_STATE_FILE),
+      join(repoRoot, TRAIN_STATE_FILE),
+    ]),
+  ];
+}
+
+// The release train's state as a session can see it: {known, enabled, path,
+// paths, releaseIssue}, from the first of trainStatePaths() that parses as a
+// JSON object. `known` is false when none does; then `enabled` is false too,
+// and the caller says so rather than guess.
+
+export function readTrainState({
+  repoRoot,
+  env = {},
+  readFile = (p) => readFileSync(p, "utf8"),
+} = {}) {
+  const paths = trainStatePaths({ repoRoot, env });
+  for (const path of paths) {
+    let data;
+    try {
+      data = JSON.parse(readFile(path));
+    } catch {
+      continue;
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+    const issue = data.train?.issue;
+    return {
+      known: true,
+      enabled: data.enabled === true,
+      path,
+      paths,
+      releaseIssue: Number.isInteger(issue) && issue > 0 ? issue : null,
+    };
+  }
+  return { known: false, enabled: false, path: null, paths, releaseIssue: null };
 }
 
 // Handing a card forward past a human gate needs that gate's approval in the
@@ -413,8 +553,16 @@ export function createDriver({
   repoRoot,
   nonce = () => randomBytes(4).toString("hex"),
   now = () => Date.now(),
+  env = process.env,
+  readTrainFile = (p) => readFileSync(p, "utf8"),
 } = {}) {
   const root = repoRoot ?? SCRIPT_REPO_ROOT;
+
+  // The release train's switch, re-read on every call (the factory rewrites
+  // it every tick).
+  function train() {
+    return readTrainState({ repoRoot: root, env, readFile: readTrainFile });
+  }
 
   async function gh(args, { stdin, allowFail = false } = {}) {
     const r = await exec("gh", args, { stdin });
@@ -562,7 +710,19 @@ export function createDriver({
     }
   }
 
+  // A Release issue isn't a card: the release train drives it, and on it
+  // Approved means production approval. No session writes to it, --force or
+  // not: a forced move to Approved would release the train.
+  function refuseReleaseIssue(issueData) {
+    if ((issueData.labels ?? []).includes(RELEASE_TRAIN_LABEL)) {
+      throw new DriveError(
+        `#${issueData.number} is a Release issue (${RELEASE_TRAIN_LABEL} label): scripts/release-train.sh drives it, not a session`,
+      );
+    }
+  }
+
   function requireClaim(issueData, force) {
+    refuseReleaseIssue(issueData);
     if (!issueData.labels.includes(DRIVER_LABEL) && !force) {
       throw new DriveError(
         `#${issueData.number} isn't claimed by an interactive session; run \`drive-issue claim ${issueData.number}\` first`,
@@ -572,6 +732,7 @@ export function createDriver({
 
   async function log(issue, { step, body = "", key = "", heading, force = false } = {}) {
     const data = await issueView(issue);
+    refuseReleaseIssue(data);
     if (step !== "handback") requireClaim(data, force);
     if (key) {
       const prior = ownerCommentWithMarker(await issueComments(issue), sessionMarker(step, key));
@@ -584,6 +745,7 @@ export function createDriver({
   async function claim(issue, { force = false, resume = false } = {}) {
     const data = await issueView(issue);
     if (data.state !== "OPEN") throw new DriveError(`#${issue} is ${data.state}, not OPEN`);
+    refuseReleaseIssue(data);
     const c = await card(issue);
     const pr = await findPr(issue);
     if (data.labels.includes(DRIVER_LABEL)) {
@@ -677,12 +839,30 @@ export function createDriver({
 
   async function move(issue, status, { note, force = false } = {}) {
     if (!BOARD_COLUMNS.has(status)) throw new DriveError(`unknown column "${status}"`);
+    // Only the release train moves its Release issue there; a card never goes.
+    if (status === "Releasing")
+      throw new DriveError(
+        'Releasing is the release train\'s own column; a merged card goes to On Beta (release --to "On Beta")',
+      );
     if (!note || !String(note).trim())
       throw new DriveError("move needs --note: say why the card moves");
     const data = await issueView(issue);
     requireClaim(data, force);
     const c = await card(issue);
     if (!c.itemId) throw new DriveError(`#${issue} isn't on the board; run claim first`);
+    // On Beta and Released get the handback's release-train checks, before any
+    // write: otherwise `move` then `release` (which checks only the column the
+    // card is in, from that column) would put an unmerged card on the train or
+    // a merged one in Released past it. --force waives them, as in `release`.
+    if (TRAIN_COLUMNS.has(status)) {
+      const reason = trainBlocker(status, {
+        pr: await findPr(issue),
+        issue,
+        train: train(),
+        from: c.status,
+      });
+      if (reason && !force) throw new DriveError(`can't move to ${status}: ${reason}`);
+    }
     await setColumn(issue, data.labels, status, c);
     const entry = await log(issue, {
       step: "move",
@@ -1052,6 +1232,7 @@ export function createDriver({
     if (!note || !String(note).trim())
       throw new DriveError("release needs --note: say what state the card is in");
     const data = await issueView(issue);
+    refuseReleaseIssue(data);
     const comments = await issueComments(issue);
     const c = await card(issue);
     const pr = await findPr(issue);
@@ -1073,6 +1254,9 @@ export function createDriver({
       hasPlan: Boolean(planCommentOf(comments)),
       pr,
       issue,
+      // Only On Beta and Released depend on the train, so only they read it.
+      train: TRAIN_COLUMNS.has(column) ? train() : null,
+      from: c.status,
     });
     if (blocker.hard)
       throw new DriveError(`can't hand back in ${column ?? "no column"}: ${blocker.hard}`);
@@ -1208,6 +1392,12 @@ export function createDriver({
       plan: planCommentOf(comments)?.url ?? null,
       pr: pr ? { number: pr.number, url: pr.url, state: pr.state, head: pr.headRefOid } : null,
       branch: branchFor(issue),
+      releaseTrain: (({ known, enabled, path, releaseIssue }) => ({
+        known,
+        enabled,
+        path,
+        releaseIssue,
+      }))(train()),
       recentLog: logEntries.slice(-8),
     };
   }
@@ -1226,6 +1416,7 @@ export function createDriver({
     hostedConfig: hostedConfigGate,
     release,
     status,
+    train,
   };
 }
 
@@ -1293,6 +1484,13 @@ function render(cmd, result) {
         : `✅ parity (${result.source}, ${result.files} files)`;
     case "hosted-config":
       return `${result.ok ? "✅" : "❌"} hosted config (PR #${result.pr} at ${result.head.slice(0, 12)}): ${result.detail}`;
+    case "train":
+      if (!result.known) {
+        return `❔ release train: state not found (looked in ${result.paths.join(", ")}); ask the operator whether FACTORY_TRAIN=1`;
+      }
+      return result.enabled
+        ? `🚆 release train on (${result.path})${result.releaseIssue ? `; open Release issue #${result.releaseIssue}` : ""}: after merge, release --to "On Beta"; no post-merge betas`
+        : `release train off (${result.path}): the old flow (release --to Released, post-merge betas)`;
     case "gates":
       return [
         `${result.ok ? "✅ all gates pass" : "❌ blocked"} — PR #${result.pr ?? "?"}`,
@@ -1383,9 +1581,12 @@ export async function main(argv, driver = createDriver()) {
         force: flags.force,
       });
       break;
+    case "train":
+      result = driver.train();
+      break;
     default:
       throw new DriveError(
-        "Usage: drive-issue.mjs <claim|status|spec|move|log|plan|scenario|parity|approve-migration|gates|merge|hosted-config|release> <issue> [flags]\n" +
+        "Usage: drive-issue.mjs <claim|status|spec|move|log|plan|scenario|parity|approve-migration|gates|merge|hosted-config|release> <issue> [flags] | drive-issue.mjs train\n" +
           "See the header of scripts/drive-issue.mjs or docs/features/interactive-driving.md.",
       );
   }

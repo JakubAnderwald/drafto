@@ -600,6 +600,23 @@ if [[ "$STATE_SYNC" -eq 1 ]]; then
       log "ERROR: build-bundle (github_state_change) failed for issue #$ISSUE_NUMBER"
       continue
     fi
+    # Production release train: state-change-info reports webShipsOnMerge=false
+    # while the factory checkout's logs/release-train.json has enabled=true or
+    # webStaged=true (github-sync.mjs getReleaseTrainStatus): webStaged stays
+    # set after the train is turned off, until release-train.mjs unstage-web
+    # turns Vercel's auto-assignment back on. A merged web fix then
+    # waits for the train instead of reaching drafto.eu, so the prompt must not
+    # say "live on drafto.eu now". build-bundle.mjs copies only the fields it
+    # knows, so the flag is added to its output here. Anything but a literal
+    # true counts as false: "it goes out with our next release" is never a
+    # false claim. That includes a factory checkout that can't be reached (its
+    # build volume locked or unmounted): getReleaseTrainStatus then reports the
+    # state as unverifiable, on and staged, never as a train that is off.
+    if ! BUNDLE=$(echo "$BUNDLE" | jq --argjson info "$INFO" \
+        '. + { webShipsOnMerge: ($info.webShipsOnMerge == true) }' 2>>"$LOG_FILE"); then
+      log "ERROR: adding webShipsOnMerge to the github_state_change bundle failed for issue #$ISSUE_NUMBER"
+      continue
+    fi
 
     CLAUDE_INPUT=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
       "$PROMPT_TEXT" "$BUNDLE")

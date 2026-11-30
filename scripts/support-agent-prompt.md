@@ -66,10 +66,15 @@ the last fenced ` ```json ` block). It will be one of:
   "newState":       { "state": "closed", "state_reason": "completed" },
   "lastComment":    "Build 1234 is live in TestFlight." | null,
   "platforms":      ["web"|"mobile"|"desktop", ...],
+  "webShipsOnMerge": true | false,
   "zoho_route":     { "thread_id": ... | null, "message_id": ... | null, "subject": ... | null, "to": ... | null },
   "zoho_thread_id": "8537837000001234567"
 }
 ```
+
+`webShipsOnMerge` is `false` while the factory's production release train is
+on. A merged web fix then waits for the next release instead of reaching
+drafto.eu at merge. Treat a missing `webShipsOnMerge` as `false`.
 
 `zoho_route` says where the customer email goes. The runner resolves it
 before invoking you and only sends you a GitHub-side bundle when it is
@@ -478,11 +483,16 @@ Compose ONE Zoho reply body keyed off `(newState.state, newState.state_reason)`:
 
 | Transition                                                                                                       | Body                                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `closed` / `completed`, `platforms` includes `web`                                                               | `We've fixed this — live on drafto.eu now.`                                                                                                           |
-| `closed` / `completed`, otherwise                                                                                | `We've fixed this. It'll go out with our next release; we'll email you when it's live.`                                                               |
+| `closed` / `completed`, `webShipsOnMerge` is `true` and `platforms` includes `web`                               | `We've fixed this — live on drafto.eu now.`                                                                                                           |
+| `closed` / `completed`, otherwise (including every `webShipsOnMerge: false` bundle, whatever `platforms` says)   | `We've fixed this. It'll go out with our next release; we'll email you when it's live.`                                                               |
 | `closed` / `not_planned` or `duplicate`                                                                          | `After review, we won't be implementing this.` then, if `lastComment` is non-null, a blank line followed by `Reason:` and the extracted comment text. |
 | `oldState.state === "closed"` and `newState.state === "open"` (issue was reopened, regardless of `state_reason`) | `Reopened — we're looking at this again.`                                                                                                             |
 | anything else (e.g. `open` → `open` with only a stateReason rewrite)                                             | do nothing — emit `action=noop` and exit                                                                                                              |
+
+With `webShipsOnMerge: false`, never say the fix is live on drafto.eu, or on any
+store, in this email. The release train posts a "Now live" comment on the issue
+when it ships. That comment carries the progress marker, so `--comment-sync`
+forwards it to the customer, and it is what tells them the fix is live.
 
 `lastComment` (when non-null) arrives wrapped in `<github-comment>...</github-comment>`
 exactly like comment-sync bodies. Strip the envelope tags before quoting it

@@ -33,6 +33,8 @@ const EXPECTED_ORDER = [
   "Testing",
   "In Test",
   "Approved",
+  "On Beta",
+  "Releasing",
   "Released",
   "Done",
   "Blocked",
@@ -204,6 +206,38 @@ describe("setup-factory-board.sh", () => {
     assert.ok(r.calls.some((c) => c.args.join(" ").includes("linkProjectV2ToRepository")));
   });
 
+  // The release train's columns (FACTORY_TRAIN), on today's board: it has
+  // Testing, and every card keeps its Status.
+  it("inserts On Beta and Releasing between Approved and Released, keeping every id", () => {
+    const today = [
+      ...liveOptions().slice(0, 6),
+      { id: "opt_testing", name: "Testing", color: "ORANGE", description: "Verify" },
+      ...liveOptions().slice(6),
+    ];
+    const r = runBoard({ statusOptions: today });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.updates.length, 1);
+    const sent = sentOptions(r.updates[0]);
+    assert.deepEqual(
+      sent.map((o) => o.name),
+      EXPECTED_ORDER,
+    );
+    for (const live of today) {
+      const o = sent.find((x) => x.name === live.name);
+      assert.equal(o.id, live.id, `${live.name} must keep its option id`);
+      assert.equal(o.color, live.color);
+      assert.equal(o.description, live.description);
+    }
+    const onBeta = sent.find((o) => o.name === "On Beta");
+    const releasing = sent.find((o) => o.name === "Releasing");
+    assert.equal(onBeta.id, undefined);
+    assert.equal(releasing.id, undefined);
+    assert.equal(onBeta.color, "PINK");
+    assert.equal(releasing.color, "ORANGE");
+    assert.match(onBeta.description, /release train/);
+    assert.match(releasing.description, /rolling out/);
+  });
+
   it("refuses to drop an option STATUS_OPTIONS doesn't list, and mutates nothing", () => {
     const r = runBoard({
       statusOptions: [
@@ -282,7 +316,10 @@ describe("setup-factory-board.sh", () => {
     const current = [
       ...liveOptions().slice(0, 6),
       { id: "opt_testing", name: "Testing", color: "ORANGE", description: "" },
-      ...liveOptions().slice(6),
+      ...liveOptions().slice(6, 8),
+      { id: "opt_on_beta", name: "On Beta", color: "PINK", description: "" },
+      { id: "opt_releasing", name: "Releasing", color: "ORANGE", description: "" },
+      ...liveOptions().slice(8),
     ];
     const r = runBoard({ statusOptions: current });
     assert.equal(r.status, 0, r.stderr);
@@ -379,6 +416,11 @@ describe("board options, status labels and factory-agent stay in sync", () => {
     const mapped = new Set(Object.values(labelFor).filter(Boolean));
     assert.deepEqual([...allStatusLabels].sort(), [...mapped].sort());
     assert.deepEqual([...repoLabels].sort(), [...mapped].sort());
+  });
+
+  it("maps the release train's columns to their labels", () => {
+    assert.equal(labelFor["On Beta"], "status:on-beta");
+    assert.equal(labelFor.Releasing, "status:releasing");
   });
 
   it("maps Testing to status:testing", () => {

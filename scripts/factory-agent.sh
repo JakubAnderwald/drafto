@@ -39,6 +39,8 @@
 #                (Vercel auto-deploys main → prod for web), and release the
 #                slot + worktree. Phase A: no-op. Beta-channel dispatch
 #                (iOS/Android/macOS) is a Phase D concern, not built here.
+#                FACTORY_TRAIN=1: Approved → On Beta instead, no betas; the
+#                release train (scripts/release-train.sh) ships the card.
 #
 #   --browser    The web runs in Chrome (ADR-0051), last in the loop: at most
 #                one of the candidates --watch listed per tick, the Testing
@@ -62,8 +64,9 @@
 #     `state-cli.mjs factory:pause`) — exit 0 silently.
 #   - `factory-pause` label on a board item — bash filters it out before
 #     handing the queue to mode-specific work. `driver:interactive` (an
-#     interactive session owns the card, ADR-0091) is filtered the same way;
-#     see card_opted_out.
+#     interactive session owns the card, ADR-0091) and `release-train` (a
+#     Release issue, which scripts/release-train.sh drives) are filtered the
+#     same way; see card_opted_out.
 #
 # Failure trap (exit code != 0): file a `factory-failure`-labelled GitHub
 # issue (mirrors the `nightly-failure` pattern in support-agent.sh /
@@ -497,6 +500,15 @@ if ! [[ "$FACTORY_INTEST_BETA_REUSE_MAX_DAYS" =~ ^[1-9][0-9]*$ ]]; then
   echo "WARNING: invalid FACTORY_INTEST_BETA_REUSE_MAX_DAYS='$FACTORY_INTEST_BETA_REUSE_MAX_DAYS'; defaulting to 60" >&2
   FACTORY_INTEST_BETA_REUSE_MAX_DAYS=60
 fi
+
+# ── Production release train ───────────────────────────────────────────────
+# Off by default. With FACTORY_TRAIN=1 (and an On Beta column on the board) a
+# card --release merges goes to On Beta instead of Released and gets no Phase D
+# betas: scripts/release-train.sh, run by the loop after --release, collects
+# the merged cards on one Release issue, builds the candidates from main and
+# ships them once the operator drags that issue to Approved. Anything but "1"
+# is off, and off is exactly the behaviour before the train existed.
+FACTORY_TRAIN="${FACTORY_TRAIN:-0}"
 
 # ── Browser runner (Claude in Chrome, ADR-0051) ────────────────────────────
 # On by default; FACTORY_BROWSER=0 in the plist turns it off. ONE kind of claude
@@ -1075,6 +1087,9 @@ fi
 echo "$$" > "$LOCK_FILE"
 
 STATE_FILE="$REPO_ROOT/logs/factory-state.json"
+# The release train's own state (scripts/lib/release-train-state.mjs). --release
+# only reads it, for the open Release issue's number in the On Beta comment.
+RELEASE_TRAIN_STATE_FILE="$REPO_ROOT/logs/release-train.json"
 # Browser-run candidates: written by --watch, read by --browser, which the loop
 # runs after --release so a browser session never delays a merge. One
 # "<kind>:<issue>:<pr>:<sha40>" line each: `verify` lines from the Testing
@@ -1247,16 +1262,23 @@ fi
 
 # card_opted_out <labels-csv> — is a card out of the factory's hands? Prints
 # the reason and returns 0 for `factory-pause` (the operator's per-card kill
-# switch) or `driver:interactive` (an interactive Claude Code session owns the
-# card, scripts/drive-issue.mjs, ADR-0091); prints nothing and returns 1
-# otherwise. Every mode that walks a column skips such a card, and a detached
-# implement run that ends meanwhile is held, not collected.
+# switch), `driver:interactive` (an interactive Claude Code session owns the
+# card, scripts/drive-issue.mjs, ADR-0091) or `release-train` (a Release issue:
+# scripts/release-train.sh drives it, and on it Approved means production, not
+# merge); prints nothing and returns 1 otherwise. Every mode that walks a
+# column skips such a card, and a detached implement run that ends meanwhile is
+# held, not collected. The release-train skip doesn't depend on FACTORY_TRAIN:
+# a Release issue left on the board after the train is switched off must still
+# never be planned, implemented or merged as a card.
 card_opted_out() {
   if [[ ",$1," == *",factory-pause,"* ]]; then
     echo "factory-pause label set"; return 0
   fi
   if [[ ",$1," == *",driver:interactive,"* ]]; then
     echo "driver:interactive label set — an interactive session owns it"; return 0
+  fi
+  if [[ ",$1," == *",release-train,"* ]]; then
+    echo "release-train label set — a Release issue, driven by scripts/release-train.sh"; return 0
   fi
   return 1
 }
@@ -1274,6 +1296,8 @@ status_label_for() {
     Testing)       echo "status:testing" ;;
     "In Test")     echo "status:in-test" ;;
     Approved)      echo "status:approved" ;;
+    "On Beta")     echo "status:on-beta" ;;
+    Releasing)     echo "status:releasing" ;;
     Released)      echo "status:released" ;;
     Done)          echo "status:done" ;;
     Blocked)       echo "status:blocked" ;;
@@ -1283,7 +1307,7 @@ status_label_for() {
 
 # All status:* labels — needed so transition_status can strip the previous
 # label without knowing which one it was.
-ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:released,status:done,status:blocked"
+ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:on-beta,status:releasing,status:released,status:done,status:blocked"
 
 # transition_status <item-id> <issue-number> <new-status>
 #
@@ -11416,7 +11440,7 @@ implement_lane_start() {
 # implement_lane_card_check <issue> — where an ended run's card stands now,
 # re-read before its result is acted on: the tick that collects can come long
 # after the one that started it. Prints "ok" (open, in In Progress, In Review
-# or Testing, no factory-pause or driver:interactive), "paused" (either is set), "left" (closed,
+# or Testing, no factory-pause, driver:interactive or release-train), "paused" (one is set), "left" (closed,
 # or in any other column) or "unknown" (the issue or its column can't be read).
 implement_lane_card_check() {
   local view
@@ -11425,7 +11449,7 @@ implement_lane_card_check() {
     return 0
   fi
   jq -r '
-    if ((.labels // []) | map(.name) | (index("factory-pause") != null or index("driver:interactive") != null)) then "paused"
+    if ((.labels // []) | map(.name) | (index("factory-pause") != null or index("driver:interactive") != null or index("release-train") != null)) then "paused"
     elif (.state // "") != "OPEN" then "left"
     else ([(.projectItems // [])[] | select(.title == "Drafto Factory")] | .[0].status.name // "") as $col
       | if $col == "" then "unknown"
@@ -13181,6 +13205,7 @@ if [[ "$MODE_BROWSER" -eq 1 ]]; then
         '[.[] | select(.issueNumber == $n)
               | select(((.labels // []) | index("factory-pause")) == null)
               | select(((.labels // []) | index("driver:interactive")) == null)
+              | select(((.labels // []) | index("release-train")) == null)
               | select(((.labels // []) | index("support")) == null)] | length' 2>/dev/null)" != "1" ]]; then
       log "Issue #$BROWSER_ISSUE: no longer a $BROWSER_COLUMN candidate; skipping its browser run"
       continue
@@ -13198,6 +13223,91 @@ if [[ "$MODE_BROWSER" -eq 1 ]]; then
   exit 0
 fi
 
+# ── Release train hooks for --release ───────────────────────────────────────
+# With FACTORY_TRAIN=1 a merged card waits in On Beta for the release train
+# (scripts/release-train.sh) instead of going to Released, and --release
+# dispatches no Phase D betas for it: the train builds its candidates from
+# main. Every other value leaves --release exactly as it was.
+
+# release_train_column_check — sets RELEASE_TRAIN_COLUMN for this tick: "off"
+# (FACTORY_TRAIN isn't 1, or the board has no On Beta option: today's path,
+# Released and the Phase D betas), "on" (merged cards go to On Beta) or
+# "unknown" (the train is on but the board lookup failed; the caller merges
+# nothing this tick rather than send a card past the train). With the train off
+# it makes no call at all. Never call it from a command substitution: the
+# result is a global.
+RELEASE_TRAIN_COLUMN="off"
+release_train_column_check() {
+  local out present
+  RELEASE_TRAIN_COLUMN="off"
+  [[ "$FACTORY_TRAIN" == "1" ]] || return 0
+  # has-status-option exits 1 when the option is absent AND when the lookup
+  # fails; only its JSON tells the two apart.
+  out=$(node "$SCRIPT_DIR/lib/factory-project.mjs" has-status-option --name "On Beta" \
+    2>>"$LOG_FILE") || true
+  present=$(echo "$out" | jq -r 'if type == "object" and has("present") then (.present | tostring) else "" end' \
+    2>/dev/null || echo "")
+  case "$present" in
+    true) RELEASE_TRAIN_COLUMN="on" ;;
+    false)
+      log "WARNING: FACTORY_TRAIN=1 but the board has no On Beta column; merged cards go to Released this tick (run scripts/setup-factory-board.sh, runbook: Release train)" ;;
+    *)
+      RELEASE_TRAIN_COLUMN="unknown"
+      log "WARNING: FACTORY_TRAIN=1 but the board's On Beta column couldn't be looked up (transient?)" ;;
+  esac
+  return 0
+}
+
+# release_train_open_issue — prints the open Release issue's number from the
+# train's state file when a merged card would still ship with it (the train
+# isn't approved or releasing yet), or nothing.
+release_train_open_issue() {
+  [[ -f "$RELEASE_TRAIN_STATE_FILE" ]] || return 0
+  jq -r '(.train // null) as $t
+    | if $t == null or ($t.issue | type) != "number" then empty
+      elif ($t.approval // null) != null or $t.state == "releasing" then empty
+      else ($t.issue | tostring) end' "$RELEASE_TRAIN_STATE_FILE" 2>/dev/null || true
+}
+
+# release_train_finish_merged <item-id> <issue> — the train's twin of the
+# "already merged; finishing Released transition" step: a prior tick merged the
+# PR but couldn't move the card, or the PR merged out of band.
+release_train_finish_merged() {
+  local item_id="$1" issue_num="$2"
+  log "Issue #$issue_num: PR already merged; finishing the On Beta transition (release train)"
+  [[ "$DRY_RUN" -eq 0 ]] || return 0
+  transition_status "$item_id" "$issue_num" "On Beta" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  release_slot_and_worktree "$issue_num" "MERGED"
+}
+
+# release_train_after_merge <item-id> <issue> <pr> <merge-sha> — after a fresh
+# squash-merge with the train on: On Beta, teardown, the head branch deleted
+# and the merged comment. No Phase D dispatch, and no word of Vercel deploying
+# production: web ships with the train too. The comment keeps the
+# drafto-factory-released marker, so whatever reads it still finds it.
+release_train_after_merge() {
+  local item_id="$1" issue_num="$2" pr_num="$3" merge_sha="$4" train_issue train_note
+  transition_status "$item_id" "$issue_num" "On Beta" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  release_slot_and_worktree "$issue_num" "MERGED"
+  gh api --method DELETE "repos/JakubAnderwald/drafto/git/refs/heads/factory/issue-$issue_num" >>"$LOG_FILE" 2>&1 || true
+  train_issue=$(release_train_open_issue)
+  if [[ "$train_issue" =~ ^[0-9]+$ ]]; then
+    train_note="with the release train (#$train_issue)"
+  else
+    train_note="with the next release train"
+  fi
+  log "Issue #$issue_num: on beta; it ships $train_note"
+  gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
+    --body "🏭 **Merged — on beta.**
+
+PR #$pr_num is squash-merged into \`main\`${merge_sha:+ (\`${merge_sha:0:12}\`)}. All review threads were answered \
+and resolved before merge. It ships to production $train_note: you'll get a \"Now live\" note per platform.
+
+<!-- drafto-factory-released -->" >>"$LOG_FILE" 2>&1 || true
+}
+
 # ── --release mode (Phase B+) ───────────────────────────────────────────────
 # Approved → Released. For each card a human (or an allowlisted reporter) has
 # dragged to Approved: confirm the open factory PR is green + mergeable, enforce
@@ -13205,7 +13315,11 @@ fi
 # label), squash-merge via the GitHub API (gh pr merge --delete-branch is broken
 # in worktrees — CLAUDE.md), advance the card to Released, and release the slot +
 # worktree. Vercel auto-deploys main → prod for web. Beta-channel dispatch
-# (iOS/Android/macOS) is a Phase D concern and is NOT done here.
+# (iOS/Android/macOS) is a Phase D concern and is NOT done here. With the
+# release train on (FACTORY_TRAIN=1 and an On Beta column) a merged card goes
+# to On Beta instead, with no Phase D betas: scripts/release-train.sh ships it.
+# A release-train-labelled issue (a Release issue) is never merged here:
+# card_opted_out skips it, because on it Approved means production approval.
 #
 # The Approved drag is the human merge-authorisation gate (ADR-0026); --release
 # only ever acts on a card a human already moved. Anything that can't merge
@@ -13245,6 +13359,17 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
   # Cards a detached implement run still holds (ADR-0085) don't merge until
   # --implement has collected the run; unreadable, none merges this tick.
   if [[ "$APPROVED_COUNT" -gt 0 ]]; then implement_lane_held_issues || true; fi
+  # Release train (FACTORY_TRAIN=1): does a merged card go to On Beta? Off, this
+  # is a no-op and every card takes the path below unchanged. A lookup that
+  # failed merges nothing: a card sent to Released would miss the train.
+  if [[ "$APPROVED_COUNT" -gt 0 ]]; then
+    release_train_column_check
+    if [[ "$RELEASE_TRAIN_COLUMN" == "unknown" ]]; then
+      log "WARNING: release train on, On Beta column unknown; skipping --release this tick"
+      log "=== factory-agent --release completed in $(( $(date +%s) - START_TIME ))s ==="
+      exit 0
+    fi
+  fi
 
   for ((IDX=0; IDX<APPROVED_COUNT; IDX++)); do
     ITEM=$(echo "$APPROVED_JSON" | jq ".[${IDX}]")
@@ -13278,6 +13403,9 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
     # card (e.g. a transient board-write error). Never re-merge — just finish the
     # Released transition + teardown.
     if [[ "$PR_STATE" == "MERGED" ]]; then
+      if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
+      fi
       log "Issue #$ISSUE_NUM: PR #$PR_NUM already merged; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
         transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
@@ -13305,6 +13433,9 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
     # now (a human clicking Merge, or a prior tick racing). Trust the fresh state.
     PR_VIEW_STATE=$(echo "$PR_VIEW" | jq -r '.state // ""')
     if [[ "$PR_VIEW_STATE" == "MERGED" ]]; then
+      if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
+      fi
       log "Issue #$ISSUE_NUM: PR #$PR_NUM merged out-of-band; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
         transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
@@ -13623,6 +13754,12 @@ retry next cycle; if it keeps failing, merge it by hand. The card stays in \
     fi
     MERGE_SHA=$(echo "${MERGE_OUT:-}" | jq -r '.sha // ""' 2>/dev/null || echo "")
     log "Issue #$ISSUE_NUM: PR #$PR_NUM squash-merged${MERGE_SHA:+ (${MERGE_SHA:0:12})}"
+
+    # Release train: On Beta, no Phase D betas, the on-beta comment.
+    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
+      release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"
+      continue
+    fi
 
     transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true
     node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$ISSUE_NUM" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true

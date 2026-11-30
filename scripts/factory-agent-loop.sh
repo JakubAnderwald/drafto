@@ -12,6 +12,12 @@
 #                ADR-0053). Phase B+ feature; Phase A: no-op.
 #   --release    Approved → Released. Phase B+: migration gate + squash-merge
 #                of the green PR a human dragged to Approved; Phase A: no-op.
+#                FACTORY_TRAIN=1: Approved → On Beta (the release train).
+#
+# Release train (FACTORY_TRAIN=1): scripts/release-train.sh runs right after
+# --release. It collects the On Beta cards on one Release issue, builds the
+# candidates from main and ships them once the operator drags the Release
+# issue to Approved. With FACTORY_TRAIN unset or 0 the loop never starts it.
 #
 # --release is edge-triggered by the human Approved drag (ADR-0026), but it's
 # cheap to poll every tick: with no Approved cards it's a single board query
@@ -148,6 +154,37 @@ fi
 # minimal and a missing `bash` lookup here would silently no-op the tick.
 _stage release
 /bin/bash "$AGENT" --release   --phase "$PHASE" || true
+_stage release-train
+# Release train, right after --release so a card merged this tick is on the
+# Release issue at once. First the switch is mirrored into
+# logs/release-train.json (`enabled`), which the support pipeline reads to
+# know whether a merged web fix is live yet. With the train off that write
+# happens only once the file exists (the train ran before), so a factory that
+# never used the train is left exactly as it was. The runner starts only once
+# that write succeeded: it can stage drafto.eu (Vercel auto-assignment off),
+# and while the file still says `enabled: false` the support agent would tell
+# a reporter their merged web fix is live when it is held back. So a failed
+# set-enabled skips the train for this tick. Each step needs its file: a
+# checkout without the train skips it, and neither can fail the tick.
+RELEASE_TRAIN_CLI="$SCRIPT_DIR/lib/release-train.mjs"
+RELEASE_TRAIN_RUNNER="$SCRIPT_DIR/release-train.sh"
+_train_on=0
+if [[ "${FACTORY_TRAIN:-0}" == "1" ]]; then _train_on=1; fi
+_train_enabled_ok=1
+if [[ -f "$RELEASE_TRAIN_CLI" ]] \
+    && [[ "$_train_on" -eq 1 || -f "$SCRIPT_DIR/../logs/release-train.json" ]]; then
+  if ! node "$RELEASE_TRAIN_CLI" set-enabled --value "$_train_on" >/dev/null; then
+    _train_enabled_ok=0
+    if [[ "$_train_on" -eq 1 ]]; then
+      echo "[$(_ts)] release-train: set-enabled --value 1 failed; skipping the release train this tick, so it can't stage drafto.eu while the support pipeline still reads the previous value" >&2
+    else
+      echo "[$(_ts)] release-train: set-enabled --value 0 failed; the support pipeline reads the previous value" >&2
+    fi
+  fi
+fi
+if [[ "$_train_on" -eq 1 && "$_train_enabled_ok" -eq 1 && -f "$RELEASE_TRAIN_RUNNER" ]]; then
+  /bin/bash "$RELEASE_TRAIN_RUNNER" || true
+fi
 _stage watch
 /bin/bash "$AGENT" --watch     --phase "$PHASE" || true
 # After --watch, which writes this tick's candidates, and after --release, so
