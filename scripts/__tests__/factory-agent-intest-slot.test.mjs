@@ -600,6 +600,7 @@ node() {
   esac
 }
 worktree_within_head() { return ${within}; }
+carry_across_branch_update() { echo "CARRY $*" >>"$CALLS"; return 1; }
 gh() {
   if [[ "$1 $2" == "api --method" ]]; then echo "GH update-branch $*" >>"$CALLS"; return ${put}; fi
   if [[ "$1" == "api" ]]; then echo "${behind}"; return 0; fi
@@ -633,6 +634,8 @@ done`;
     assert.deepEqual(r.calls, [
       "RENUMBER 794 802 abc123 In Review supabase/migrations/20261111000001_storage_quota.sql",
       "SET 794 branchUpdates 1",
+      // ADR-0111: a merge head updated again first carries its coverage over.
+      "CARRY 794 abc123",
       "GH update-branch api --method PUT repos/JakubAnderwald/drafto/pulls/802/update-branch -f expected_head_sha=abc123",
       "SET 794 branchUpdatedFrom abc123",
       "LOG Issue #794: PR #802 was 3 commit(s) behind main; updated the branch (CI re-runs on the merged head)",

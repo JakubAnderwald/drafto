@@ -1367,8 +1367,8 @@ EOF`,
         assert.equal(key(status), `${SHA_915}:SonarCloud`);
       });
 
-      it("pr_ci_noop_key marks a job it can't read; record_ci_noop stores it by name", () => {
-        assert.equal(key(SONAR(9)), `${SHA_915}:SonarCloud\t?`);
+      it("pr_ci_noop_key marks a job it can't read with its id, and record_ci_noop keeps it", () => {
+        assert.equal(key(SONAR(9)), `${SHA_915}:SonarCloud\t?9`);
         const out = runBash(
           ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "record_ci_noop"],
           `record_ci_noop 899 ${q(SONAR(9))}`,
@@ -1376,7 +1376,7 @@ EOF`,
         ).stdout;
         assert.match(
           out,
-          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud --state-file`),
+          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud\t\\?9 --state-file`),
         );
       });
 
@@ -1408,6 +1408,62 @@ EOF`,
       // fix pass would be spent on a GitHub hiccup: the caller skips the tick.
       it("a job it can't read, against a record with a step, is unknown (exit 2)", () => {
         assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=2/);
+      });
+
+      // CodeRabbit on #956: a record written while the job couldn't be read
+      // must not turn into a name-only match for whatever fails next.
+      describe("a record whose job couldn't be read when it was written", () => {
+        it("is read again now, and compared by step", () => {
+          // Job 7 reads now: it stopped in the scan.
+          assert.match(repeat(SONAR(7), `${SHA_915}:SonarCloud\t?7`), /RC=0/);
+          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t?7`), /RC=1/);
+        });
+
+        it("still unreadable: no match for a step seen now, a match for the same unread job", () => {
+          assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t?9`), /RC=1/);
+          assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t?9`), /RC=0/);
+        });
+
+        it("another unreadable job is unknown (exit 2)", () => {
+          const other = {
+            ...SONAR(9),
+            statusCheckRollup: [
+              { name: "SonarCloud", conclusion: "FAILURE", detailsUrl: `${RUN}/11` },
+            ],
+          };
+          assert.match(repeat(other, `${SHA_915}:SonarCloud\t?9`), /RC=2/);
+        });
+      });
+
+      // CodeRabbit on #956: a deleted run answers 404 on every tick, so taking
+      // it for a hiccup would skip the card forever.
+      it("job_stopped_step: a 404 is a deleted job ('gone'), matched on the name", () => {
+        const gone = runBash(["job_stopped_step"], `job_stopped_step 12; echo "RC=$?"`, {
+          pre: 'gh() { echo "gh: Not Found (HTTP 404)" >&2; return 1; }',
+        }).stdout;
+        assert.match(gone, /^gone\nRC=0/m);
+        const flaky = runBash(["job_stopped_step"], `job_stopped_step 12; echo "RC=$?"`, {
+          pre: 'gh() { echo "gh: HTTP 502" >&2; return 1; }',
+        }).stdout;
+        assert.match(flaky, /RC=1/);
+        const view = {
+          headRefOid: SHA_915,
+          statusCheckRollup: [
+            { name: "SonarCloud", conclusion: "FAILURE", detailsUrl: `${RUN}/12` },
+          ],
+        };
+        const out = runBash(
+          ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "ci_noop_repeat"],
+          `pr_ci_noop_key ${q(view)}; ci_noop_repeat 899 ${q(view)}; echo "RC=$?"`,
+          {
+            pre: [
+              'gh() { echo "gh: Not Found (HTTP 404)" >&2; return 1; }',
+              `node() { echo '{"ciNoop":${JSON.stringify(`${SHA_915}:SonarCloud\t${SCAN}`)}}'; }`,
+            ].join("\n"),
+          },
+        ).stdout;
+        assert.match(out, new RegExp(`^${SHA_915}:SonarCloud$`, "m"));
+        assert.match(out, /RC=0/);
       });
 
       it("reads the record first: no record, or another head, costs no job lookups", () => {
@@ -1525,10 +1581,42 @@ esac; }`,
       // The PR view can still show the head an update replaced: another try
       // would spend budget on an update-branch GitHub refuses.
       it("doesn't update the same head twice while GitHub catches up", () => {
-        const out = recover({ from: SHA_915 }).stdout;
+        const out = recover({ from: SHA_915, head: "f".repeat(40) }).stdout;
         assert.match(out, /was already updated from 9b9d1c2e3f4a; waiting for GitHub/);
         assert.doesNotMatch(out, /update-branch|branchUpdates|GH run rerun|GH issue comment/);
         assert.match(out, /RC=0/);
+      });
+
+      // CodeRabbit on #956: GitHub can accept an update and never land it. The
+      // live head is then unchanged, and waiting on it would hold the card for
+      // good: try again, under the same budget.
+      it("tries again when an accepted update never landed (the live head is unchanged)", () => {
+        const out = recover({ from: SHA_915 }).stdout;
+        assert.match(out, /the update of PR #915 from 9b9d1c2e3f4a never landed .*trying again/);
+        assert.match(out, /factory:set-issue-field 899 branchUpdates 1/);
+        assert.match(
+          out,
+          /GH api --method PUT repos\/JakubAnderwald\/drafto\/pulls\/915\/update-branch/,
+        );
+      });
+
+      // CodeRabbit on #956: a red merge head updated again carries the review
+      // coverage onto itself before branchUpdatedFrom is overwritten.
+      it("carries coverage onto the head before it records the next update", () => {
+        const res = runBash(ALL, `recover_noop_red_ci 899 ITEM_899 915 "${SHA_915}" ${q(PR_915)}`, {
+          errexit: true,
+          pre: [
+            "FACTORY_MAX_BRANCH_UPDATES=3",
+            `node() { case "$2" in factory:get-issue) echo '{"branchUpdates":"0"}' ;; *) echo "NODE $*" ;; esac; }`,
+            `gh() { if [[ "$2" == */compare/* ]]; then echo 5; else echo "GH $*"; fi; }`,
+            "worktree_within_head() { return 0; }",
+            'carry_across_branch_update() { echo "CARRY $*"; return 1; }',
+          ].join("\n"),
+        }).stdout;
+        const carry = res.indexOf(`CARRY 899 ${SHA_915}`);
+        const put = res.indexOf("GH api --method PUT");
+        const from = res.indexOf("branchUpdatedFrom");
+        assert.ok(carry !== -1 && carry < put && put < from, res);
       });
 
       it("re-runs as before when the PR is up to date or the compare fails", () => {
