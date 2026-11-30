@@ -21,8 +21,10 @@ export const BACKFILL_CHUNK_SIZE = 200;
  * patched too, or renaming one would write the null back.
  *
  * Runs on every launch and is idempotent: once every row is filled it is one
- * empty query, and it fixes any row a write path missed. Never rejects; resolves
- * to the number of notes it filled.
+ * empty query. It fills only rows whose `content_text` is still null, so it can't
+ * repair an edit that changed `content` without `contentText` (the old text isn't
+ * null): every `content` write must set both. Never rejects; resolves to the
+ * number of notes it filled.
  */
 export async function backfillNoteContentText(database: Database): Promise<number> {
   let filled = 0;
