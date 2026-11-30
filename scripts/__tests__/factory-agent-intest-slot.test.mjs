@@ -615,7 +615,11 @@ for _once in 1; do
 ${gateBlock}
   echo PROMOTE
 done`;
-    return run(["pr_behind_main", "update_pr_branch", "pr_head_oid"], body, stubs);
+    return run(
+      ["pr_behind_main", "update_pr_branch", "pr_head_oid", "update_behind_pr"],
+      body,
+      stubs,
+    );
   }
 
   it("goes straight on when the branch is up to date, or the compare fails", () => {

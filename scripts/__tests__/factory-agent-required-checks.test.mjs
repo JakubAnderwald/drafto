@@ -159,7 +159,7 @@ describe("factory-agent required-context gating: static wiring", () => {
     const block = script.slice(infraAt, fixLoopAt);
     const classifyAt = block.search(/classify_failing_required/);
     const repeatAt = block.search(
-      /if ci_noop_repeat "\$ISSUE_NUM" "\$PR_VIEW"; then\n\s*migration_renumber_gate "\$ISSUE_NUM" "\$PR_NUM" "\$WATCH_HEAD_SHA" "In Review" \|\| true\n\s*\[\[ "\$MIGRATION_RENUMBER_RESULT" == "renumbered" \]\] && continue\n\s*recover_noop_red_ci "\$ISSUE_NUM" "\$ITEM_ID" "\$PR_NUM" "\$WATCH_HEAD_SHA" "\$PR_VIEW" \|\| true\n\s*continue\n/,
+      /NOOP_REPEAT=0\n\s*ci_noop_repeat "\$ISSUE_NUM" "\$PR_VIEW" \|\| NOOP_REPEAT=\$\?\n\s*if \[\[ "\$NOOP_REPEAT" -eq 2 \]\]; then\n\s*log "WARNING: couldn't read PR #\$PR_NUM's failing jobs[^\n]*skipping this tick"\n\s*continue\n\s*fi\n\s*if \[\[ "\$NOOP_REPEAT" -eq 0 \]\]; then\n\s*migration_renumber_gate "\$ISSUE_NUM" "\$PR_NUM" "\$WATCH_HEAD_SHA" "In Review" \|\| true\n\s*\[\[ "\$MIGRATION_RENUMBER_RESULT" == "renumbered" \]\] && continue\n\s*recover_noop_red_ci "\$ISSUE_NUM" "\$ITEM_ID" "\$PR_NUM" "\$WATCH_HEAD_SHA" "\$PR_VIEW" \|\| true\n\s*continue\n/,
     );
     assert.ok(classifyAt >= 0, "classify_failing_required is not in the watch CI block");
     assert.ok(repeatAt > 0, "the ciNoop repeat check is not in the watch CI block");
@@ -304,6 +304,9 @@ describe("cancelled-check recovery helpers (real helpers, jq) — #654", () => {
       'log() { echo "LOG $*" >>"$LOG_FILE"; }',
       'gh() { echo "GH $*"; }',
       'node() { echo "NODE $*" >&2; echo "{}"; }',
+      // No step known unless a test loads the real lookup (listed in fns) or
+      // stubs it in pre: an entry then matches on the check's name.
+      "job_stopped_step() { :; }",
       ...fns.map(extract),
       pre,
       body,
@@ -373,7 +376,12 @@ describe("cancelled-check recovery helpers (real helpers, jq) — #654", () => {
         ),
       ].join("\n    ");
       const res = runBash(
-        ["pr_failing_required_checks", "is_ci_infra_step", "classify_failing_required"],
+        [
+          "pr_failing_required_checks",
+          "is_ci_infra_step",
+          "job_stopped_step",
+          "classify_failing_required",
+        ],
         `classify_failing_required ${q(view)}`,
         {
           pre: `exec 3>&2
@@ -878,10 +886,15 @@ EOF`,
       "pr_infra_rerun_ids",
       "ci_rerun_count",
       "rerun_infra_failures",
+      "job_stopped_step",
       "pr_ci_noop_key",
       "record_ci_noop",
       "ci_noop_repeat",
       "comment_ci_noop_hold",
+      "pr_behind_main",
+      "update_pr_branch",
+      "pr_head_oid",
+      "update_behind_pr",
       "recover_noop_red_ci",
     ];
 
@@ -1279,6 +1292,251 @@ EOF`,
         );
         assert.doesNotMatch(res.stdout, /FIX PASS|GH run rerun|NODE|GH issue comment/);
         assert.match(res.stdout, /TICK DONE/);
+      });
+    });
+
+    // ADR-0111. #899's SonarCloud check was red twice on one head: first the
+    // scanner crashed (a no-op fix pass rightly found nothing to change), then
+    // a re-run's quality gate failed on findings in code main had since fixed.
+    // The record knew only the check's name, so the second red was taken for
+    // the first and the card was parked with no Claude pass ever seeing it.
+    describe("the step a check stopped in (ADR-0111)", () => {
+      const SCAN = "Run SonarSource/sonarqube-scan-action@v6";
+      const GATE = "Run SonarSource/sonarqube-quality-gate-action@v1";
+      const SONAR = (job) => ({
+        headRefOid: SHA_915,
+        statusCheckRollup: [
+          { name: "SonarCloud", conclusion: "FAILURE", detailsUrl: `${RUN}/${job}` },
+          { name: "Lint & Typecheck", conclusion: "SUCCESS", detailsUrl: `${RUN}/1` },
+        ],
+      });
+      // job 7 stopped in the scan, job 8 in the gate, job 10 never got a
+      // runner, job 9 can't be read. Every lookup is logged.
+      const STEPS = `job_stopped_step() { echo "LOOKUP $1" >>"$LOG_FILE"; case "$1" in 7) echo "${SCAN}" ;; 8) echo "${GATE}" ;; 10) echo never ;; 3) echo "Run pnpm test" ;; 4) echo "Run pnpm e2e" ;; *) return 1 ;; esac; }`;
+      const key = (view, required) =>
+        runBash(
+          ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key"],
+          `pr_ci_noop_key ${q(view)}`,
+          { pre: STEPS, ...(required ? { required } : {}) },
+        )
+          .stdout.replace(/^LOOKUP .*\n?/gm, "")
+          .trim();
+      const repeat = (view, record) =>
+        runBash(
+          ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "ci_noop_repeat"],
+          `ci_noop_repeat 899 ${q(view)}; echo "RC=$?"`,
+          { pre: `${STEPS}\nnode() { echo '{"ciNoop":${JSON.stringify(record)}}'; }` },
+        ).stdout;
+
+      it("job_stopped_step: the first step that neither succeeded nor was skipped", () => {
+        const job = {
+          runner_name: "GitHub Actions 1",
+          steps: [
+            { name: "Set up job", conclusion: "success" },
+            { name: SCAN, conclusion: "success" },
+            { name: GATE, conclusion: "failure" },
+            { name: "Complete job", conclusion: "success" },
+          ],
+        };
+        const out = runBash(["job_stopped_step"], `job_stopped_step 8; echo "RC=$?"`, {
+          pre: `gh() { [[ "$2" == */actions/jobs/8 ]] || return 1; jq -r "$4" <<<'${JSON.stringify(job)}'; }`,
+        }).stdout;
+        assert.match(out, new RegExp(`^${GATE.replace(/[.@/]/g, "\\$&")}\\nRC=0`, "m"));
+        const missing = runBash(["job_stopped_step"], `job_stopped_step 5; echo "RC=$?"`, {
+          pre: "gh() { return 1; }",
+        }).stdout;
+        assert.match(missing, /RC=1/);
+      });
+
+      it("pr_ci_noop_key: each check's name and the step it stopped in, sorted", () => {
+        assert.equal(
+          key(PR_915),
+          `${SHA_915}:E2E Tests\tRun pnpm e2e\nUnit & Integration Tests\tRun pnpm test`,
+        );
+        assert.equal(key(SONAR(7)), `${SHA_915}:SonarCloud\t${SCAN}`);
+      });
+
+      it("pr_ci_noop_key: the bare name for a job no runner took or a check with no Actions job", () => {
+        assert.equal(key(SONAR(10)), `${SHA_915}:SonarCloud`);
+        const status = {
+          headRefOid: SHA_915,
+          statusCheckRollup: [
+            { context: "SonarCloud", state: "FAILURE", targetUrl: "https://sonarcloud.io/x" },
+          ],
+        };
+        assert.equal(key(status), `${SHA_915}:SonarCloud`);
+      });
+
+      it("pr_ci_noop_key marks a job it can't read; record_ci_noop stores it by name", () => {
+        assert.equal(key(SONAR(9)), `${SHA_915}:SonarCloud\t?`);
+        const out = runBash(
+          ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "record_ci_noop"],
+          `record_ci_noop 899 ${q(SONAR(9))}`,
+          { pre: `${STEPS}\nnode() { echo "NODE $*"; }` },
+        ).stdout;
+        assert.match(
+          out,
+          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud --state-file`),
+        );
+      });
+
+      it("the same check stopping in the same step is a repeat (a flaky test stays one)", () => {
+        assert.match(repeat(SONAR(7), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=0/);
+        // The subset rule still holds with steps.
+        const someGreen = withCheck915("E2E Tests", { conclusion: "SUCCESS" });
+        assert.match(
+          repeat(
+            someGreen,
+            `${SHA_915}:E2E Tests\tRun pnpm e2e\nUnit & Integration Tests\tRun pnpm test`,
+          ),
+          /RC=0/,
+        );
+      });
+
+      it("#899: the same check stopping in a different step is new to the fix agent", () => {
+        assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=1/);
+      });
+
+      it("a step missing on either side matches on the name, as records before ADR-0111 do", () => {
+        // #899's own record, written before the step was kept.
+        assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud`), /RC=0/);
+        // A job that can't be read this tick, against a record without a step.
+        assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud`), /RC=0/);
+      });
+
+      // A name match here could park a new red unseen (the #899 gap), and a
+      // fix pass would be spent on a GitHub hiccup: the caller skips the tick.
+      it("a job it can't read, against a record with a step, is unknown (exit 2)", () => {
+        assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=2/);
+      });
+
+      it("reads the record first: no record, or another head, costs no job lookups", () => {
+        for (const record of [null, `${"f".repeat(40)}:SonarCloud\t${SCAN}`]) {
+          const out = repeat(SONAR(7), record);
+          assert.match(out, /RC=1/);
+          assert.doesNotMatch(out, /LOOKUP/);
+        }
+      });
+    });
+
+    // ADR-0111. A re-run of a pull_request workflow tests the same merge ref, so
+    // a red caused by main having moved can never clear that way: merge main in
+    // first.
+    describe("recover_noop_red_ci on a PR behind main (ADR-0111)", () => {
+      const recover = ({
+        behind = "32",
+        updates = "0",
+        put = 0,
+        head = SHA_915,
+        mergeable = "MERGEABLE",
+        within = 0,
+        dry = "0",
+        from = "",
+      } = {}) =>
+        runBash(
+          ALL,
+          `recover_noop_red_ci 899 ITEM_899 915 "${SHA_915}" ${q(PR_915)}; echo "RC=$?"`,
+          {
+            errexit: true,
+            env: { DRY_RUN: dry },
+            pre: [
+              "FACTORY_MAX_BRANCH_UPDATES=3",
+              `node() { case "$2" in
+  factory:get-issue) echo '{"branchUpdates":"${updates}","branchUpdatedFrom":"${from}","ciRerun":"${SHA_915}:0"}' ;;
+  *) echo "NODE $*" ;;
+esac; }`,
+              `gh() {
+  if [[ "$1" == api && "$2" == */compare/* ]]; then echo "${behind}"; return 0; fi
+  if [[ "$1 $2" == "api --method" ]]; then echo "GH $*"; return ${put}; fi
+  if [[ "$*" == *"--json headRefOid"* ]]; then echo "${head}"; return 0; fi
+  if [[ "$*" == *"--json mergeable"* ]]; then echo "${mergeable}"; return 0; fi
+  if [[ "$1 $2" == "run view" ]]; then echo completed; return 0; fi
+  echo "GH $*"
+}`,
+              `worktree_within_head() { return ${within}; }`,
+              "issue_marker_check() { return 1; }",
+              'transition_status() { echo "TRANSITION $1 $2 $3"; }',
+              'release_slot_and_worktree() { echo "RELEASE $1"; }',
+              'logerr() { echo "LOGERR $*"; }',
+            ].join("\n"),
+          },
+        );
+
+      it("merges main in instead of re-running, and spends a branch update", () => {
+        const res = recover();
+        assert.equal(res.status, 0, res.stderr);
+        const out = res.stdout;
+        assert.match(
+          out,
+          /PR #915 is red on 9b9d1c2e3f4a with the checks a no-op fix pass already looked at, and 32 commit\(s\) behind main; updating the branch before any re-run \(ADR-0111\)/,
+        );
+        assert.match(out, /factory:set-issue-field 899 branchUpdates 1/);
+        assert.match(
+          out,
+          new RegExp(
+            `GH api --method PUT repos/JakubAnderwald/drafto/pulls/915/update-branch -f expected_head_sha=${SHA_915}`,
+          ),
+        );
+        assert.match(out, new RegExp(`factory:set-issue-field 899 branchUpdatedFrom ${SHA_915}`));
+        assert.doesNotMatch(out, /GH run rerun|GH issue comment|TRANSITION|RELEASE/);
+        assert.match(out, /RC=0/);
+      });
+
+      it("waits for the next tick when update-branch didn't apply (head moved, conflict pending)", () => {
+        for (const opts of [
+          { put: 1, head: "f".repeat(40) },
+          { put: 1, mergeable: "UNKNOWN" },
+        ]) {
+          const out = recover(opts).stdout;
+          assert.match(out, /didn't apply .*rechecking next tick/);
+          assert.doesNotMatch(out, /GH run rerun|GH issue comment|TRANSITION/);
+        }
+      });
+
+      it("only logs in a dry run, and doesn't re-run either", () => {
+        const out = recover({ dry: "1" }).stdout;
+        assert.match(
+          out,
+          /DRY-RUN: PR #915 is 32 commit\(s\) behind main; would update the branch instead of re-running a no-op red/,
+        );
+        assert.doesNotMatch(out, /update-branch|GH run rerun|NODE/);
+      });
+
+      it("re-runs as before once the branch updates are spent, or when it can't update", () => {
+        for (const opts of [{ updates: "3" }, { within: 1 }, { put: 1 }]) {
+          const out = recover(opts).stdout;
+          assert.match(out, /re-running them in bash, no Claude run \(ADR-0102\)/);
+          assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
+        }
+      });
+
+      // The update before In Test (ADR-0070) needs one left, or a busy main
+      // could send the card to In Test behind it.
+      it("keeps the last branch update for the update before In Test", () => {
+        const out = recover({ updates: "2" }).stdout;
+        assert.match(
+          out,
+          /has used 2 of 3 branch update\(s\) and the rest are kept for the update before In Test/,
+        );
+        assert.doesNotMatch(out, /update-branch|branchUpdates 3/);
+        assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
+      });
+
+      // The PR view can still show the head an update replaced: another try
+      // would spend budget on an update-branch GitHub refuses.
+      it("doesn't update the same head twice while GitHub catches up", () => {
+        const out = recover({ from: SHA_915 }).stdout;
+        assert.match(out, /was already updated from 9b9d1c2e3f4a; waiting for GitHub/);
+        assert.doesNotMatch(out, /update-branch|branchUpdates|GH run rerun|GH issue comment/);
+        assert.match(out, /RC=0/);
+      });
+
+      it("re-runs as before when the PR is up to date or the compare fails", () => {
+        for (const behind of ["0", ""]) {
+          const out = recover({ behind }).stdout;
+          assert.doesNotMatch(out, /update-branch|behind main/);
+          assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
+        }
       });
     });
 

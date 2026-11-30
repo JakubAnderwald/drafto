@@ -822,7 +822,9 @@ describe("guards in the other modes", () => {
       "PR_OBJ=$(find_prior_pr",
       "migration_renumber_gate",
       'worktree-cli.mjs" add',
-      "update_pr_branch",
+      // Both call update_pr_branch (ADR-0070, ADR-0111).
+      "update_behind_pr",
+      "recover_noop_red_ci",
       "intest_handoff",
     ].map((w) => loop.indexOf(w));
     assert.ok(holds !== -1 && known !== -1 && holds < known);
