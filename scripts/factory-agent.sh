@@ -3580,9 +3580,13 @@ update_behind_pr() {
   # acts on the head the merge replaced, and no budget is spent on an
   # update-branch GitHub would refuse (expected_head_sha). If the live head is
   # still this one, the merge never landed (GitHub runs it after accepting the
-  # request, and can drop it); a live head that can't be read is no proof of a
-  # move either. Both go on to the budget check below, which bounds the tries,
-  # so a card whose budget is spent goes on as it stands.
+  # request, and can drop it): the budget check below bounds the tries, and a
+  # card whose budget is spent goes on as it stands. A live head that can't be
+  # read proves neither: with budget left the update is tried again, and
+  # expected_head_sha makes GitHub refuse it if the head did move (the
+  # refusal waits, below); with the budget spent nothing would check, so the
+  # card waits until the head can be read rather than act on a head the merge
+  # may have replaced.
   local same_from=0
   if [[ -n "$head_sha" && "$(echo "$record" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")" == "$head_sha" ]]; then
     same_from=1
@@ -3594,6 +3598,11 @@ update_behind_pr() {
     fi
   fi
   if [[ "$((updates + reserve))" -ge "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
+    if [[ "$same_from" -eq 1 && -z "$live_head" ]]; then
+      log "Issue #$issue_num: PR #$pr_num was updated from ${head_sha:0:12} and its live head can't be read; waiting until it can, rather than act on a head the update may have replaced"
+      BRANCH_UPDATE_RESULT="retry"
+      return 0
+    fi
     if [[ "$reserve" -gt 0 && "$updates" -lt "$FACTORY_MAX_BRANCH_UPDATES" ]]; then
       log "Issue #$issue_num: PR #$pr_num is $behind_by commit(s) behind main, but it has used $updates of $FACTORY_MAX_BRANCH_UPDATES branch update(s) and the rest are kept for the update before In Test; not updating it $purpose"
     else

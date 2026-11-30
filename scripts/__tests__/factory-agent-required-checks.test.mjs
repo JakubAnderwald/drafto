@@ -1649,15 +1649,24 @@ esac; }`,
         assert.doesNotMatch(out, /update-branch|GH run rerun|GH issue comment|TRANSITION/);
       });
 
-      it("a spent budget with an unchanged or unreadable live head goes on as before", () => {
+      it("a spent budget with an unchanged live head goes on as before", () => {
         const same = recover({ from: SHA_915, updates: "3" }).stdout;
         assert.doesNotMatch(same, /waiting for GitHub|update-branch|never landed/);
         assert.match(same, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
       });
 
-      it("a spent budget goes on as before, whatever branchUpdatedFrom says", () => {
+      // CodeRabbit CLI on #956: with the budget spent nothing else checks the
+      // head, so an unreadable one after an update waits rather than re-run,
+      // park or promote a head the merge may have replaced.
+      it("a spent budget waits while the head after an update can't be read", () => {
         const out = recover({ from: SHA_915, updates: "3", head: "" }).stdout;
-        assert.doesNotMatch(out, /waiting for GitHub|update-branch/);
+        assert.match(out, /its live head can't be read; waiting until it can/);
+        assert.doesNotMatch(out, /update-branch|GH run rerun|GH issue comment|TRANSITION/);
+      });
+
+      it("a spent budget with no update from this head goes on as before", () => {
+        const out = recover({ updates: "3", head: "" }).stdout;
+        assert.doesNotMatch(out, /waiting|update-branch/);
         assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
       });
 
