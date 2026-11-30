@@ -56,6 +56,15 @@ trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT
 
 _ts() { date "+%Y-%m-%d %H:%M:%S"; }
 
+# ── Stage marker for the stuck-tick watchdog (ADR-0108) ──
+# Writes "<stage> <epoch>" to $LOCK_DIR/stage before each step, so the
+# watchdog (scripts/lib/tick-watchdog.mjs, its own launchd job) can say where a
+# stuck tick stopped. On 2026-11-27 a tick sat 34 h on a macOS dialog between
+# "self-update: synced" and "--release run started" and nothing said which step
+# it was in. The file lives in the lock dir, so it goes with the lock (EXIT
+# trap, stale-lock reap, re-exec). A failed write never fails the tick.
+_stage() { { printf '%s %s\n' "$1" "$(date +%s)" >"$LOCK_DIR/stage"; } 2>/dev/null || true; }
+
 # ── Self-update: only ever run reviewed, CI-gated code from origin/main ──
 # The factory deploys from a dedicated git worktree pinned to main (detached
 # HEAD; see docs/operations/factory-runbook.md → "Deployment"). Fast-forward to
@@ -66,6 +75,7 @@ _ts() { date "+%Y-%m-%d %H:%M:%S"; }
 # can't reset the tree out from under each other. Set FACTORY_AUTOPULL=0 for
 # ad-hoc local runs against a dirty tree.
 if [[ "${FACTORY_AUTOPULL:-1}" == "1" ]]; then
+  _stage self-update
   _loop_before="$(shasum "${BASH_SOURCE[0]}" 2>/dev/null | awk '{print $1}')"
   # Keep git's own stderr: the old "(offline?)" guess hid the Xcode-license
   # outage for hours. Log git's first line so the real cause is visible.
@@ -107,6 +117,7 @@ fi
 # Fails OPEN: only exit 3 (a probed tool is broken) skips the tick. A crash of
 # the check itself (corrupt state file, full disk, a bug) is logged and the
 # tick runs as before, so the check can never become a silent dead stop.
+_stage health-check
 if [[ -f "$HOME/drafto-secrets/support-env.sh" ]]; then
   # shellcheck disable=SC1091
   source "$HOME/drafto-secrets/support-env.sh"
@@ -135,13 +146,18 @@ fi
 # transient GitHub hiccup in one mode doesn't starve the rest. Use the
 # absolute /bin/bash rather than relying on PATH — launchd's PATH is
 # minimal and a missing `bash` lookup here would silently no-op the tick.
+_stage release
 /bin/bash "$AGENT" --release   --phase "$PHASE" || true
+_stage watch
 /bin/bash "$AGENT" --watch     --phase "$PHASE" || true
 # After --watch, which writes this tick's candidates, and after --release, so
 # a Chrome session (up to FACTORY_BROWSER_TIMEOUT_SEC) never delays a merge.
 # Before --implement and --plan: verifying a card moves it towards In Test,
 # which is finishing work, not starting it. A no-op unless FACTORY_BROWSER=1
 # (ADR-0051).
+_stage browser
 /bin/bash "$AGENT" --browser   --phase "$PHASE" || true
+_stage implement
 /bin/bash "$AGENT" --implement --phase "$PHASE" || true
+_stage plan
 /bin/bash "$AGENT" --plan      --phase "$PHASE" || true

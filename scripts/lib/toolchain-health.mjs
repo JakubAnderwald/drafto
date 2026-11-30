@@ -60,6 +60,9 @@ export const ISSUE_MARKER_PREFIX = "drafto-factory-toolchain";
 export const DEFAULT_THRESHOLD = 2;
 export const REMINDER_MS = 24 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 20_000;
+// The cap on each gh / zoho-cli call. tick-watchdog.mjs sizes its wrapper's
+// timeout from it, so it is exported.
+export const CMD_TIMEOUT_MS = 60_000;
 const REPO_NWO = "JakubAnderwald/drafto";
 const DEFAULT_TO = "jakub@anderwald.info";
 const DEFAULT_ZOHO_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "zoho-cli.mjs");
@@ -123,7 +126,10 @@ export function runProbes(probes, { spawn = spawnSync, timeoutMs = PROBE_TIMEOUT
   for (const [tool, cmd, args] of probes) {
     // Once a tool has failed, its remaining probes would only repeat the error.
     if (failures.some((f) => f.tool === tool)) continue;
-    const res = spawn(cmd, args, { encoding: "utf8", timeout: timeoutMs });
+    // spawnSync's timeout sends one signal and never escalates, so a probe
+    // that ignores SIGTERM (the Nov 2026 hangs on a pending macOS dialog) would
+    // hang the check, and the whole tick, with it. SIGKILL can't be ignored.
+    const res = spawn(cmd, args, { encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL" });
     if (!res.error && res.status === 0) continue;
     const stderr = String(
       res.error ? (res.error.code ?? res.error.message) : res.stderr || res.stdout || "",
@@ -319,7 +325,11 @@ export function emailContent(kind, incident, failures, { owned = true } = {}) {
 // ── side effects ────────────────────────────────────────────────────────────
 
 function runCmd(cmd, args, spawn) {
-  const res = spawn(cmd, args, { encoding: "utf8", timeout: 60_000 });
+  const res = spawn(cmd, args, {
+    encoding: "utf8",
+    timeout: CMD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
   return {
     ok: !res.error && res.status === 0,
     stdout: String(res.stdout ?? ""),
@@ -329,6 +339,8 @@ function runCmd(cmd, args, spawn) {
 
 // An open issue from an earlier attempt whose `gh issue create` timed out
 // after GitHub had already created it: reuse it rather than file a duplicate.
+// { ok: false } when the lookup itself failed, so the caller doesn't file one
+// blind; { ok: true, number: null } when it ran and found none.
 function findOpenIncidentIssue(spawn) {
   const r = runCmd(
     "gh",
@@ -350,13 +362,22 @@ function findOpenIncidentIssue(spawn) {
     ],
     spawn,
   );
+  if (!r.ok) return { ok: false, number: null, error: r.error };
   const n = Number(r.stdout.trim());
-  return r.ok && Number.isInteger(n) && n > 0 ? n : null;
+  return { ok: true, number: Number.isInteger(n) && n > 0 ? n : null };
 }
 
 function ghIssueAction(a, { incident, failures, owned, spawn }) {
   const body = issueBody(incident, failures, { owned });
-  const existing = a.type === "create-issue" ? findOpenIncidentIssue(spawn) : a.issueNumber;
+  let existing = a.issueNumber;
+  if (a.type === "create-issue") {
+    const found = findOpenIncidentIssue(spawn);
+    // Retried next tick, like any failed issue action.
+    if (!found.ok) {
+      return { ok: false, issueNumber: null, error: `gh issue list failed: ${found.error}` };
+    }
+    existing = found.number;
+  }
   if (existing) {
     const r = runCmd(
       "gh",
@@ -385,20 +406,29 @@ function ghIssueAction(a, { incident, failures, owned, spawn }) {
   return { ok: r.ok && Boolean(m), issueNumber: m ? Number(m[1]) : null, error: r.error };
 }
 
-// Exported for browser-health.mjs, which alerts through the same zoho-cli path.
-export function sendEmail({ subject, body }, { to, zohoCli, spawn }) {
+// Exported for the other checks that alert through the same zoho-cli path
+// (browser-health, usage-readout, tick-watchdog).
+export function sendEmail({ subject, body }, { to, zohoCli, spawn, rm = rmSync }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "factory-health-"));
   const bodyFile = path.join(dir, "body.txt");
+  let result;
   try {
     writeFileSync(bodyFile, body);
-    return runCmd(
+    result = runCmd(
       process.execPath,
       [zohoCli, "send", "--to", to, "--subject", subject, "--body-file", bodyFile],
       spawn,
     );
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rm(dir, { recursive: true, force: true });
+    } catch (err) {
+      // A leftover temp dir must not turn an email that went out into a
+      // failure, which the caller would send again. Reported on its own.
+      if (result) result.cleanupError = String(err.message);
+    }
   }
+  return result;
 }
 
 export function performActions(

@@ -138,3 +138,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0105](./0105-factory-adr-index-union-merge.md)                                | The Factory Union-Merges the ADR Index and Allocates ADR Numbers                | Accepted           | 2026-11-25 |
 | [0106](./0106-factory-device-lane.md)                                          | Factory Device Lane: Maestro on an Android Emulator and an iOS Simulator        | Accepted           | 2026-11-25 |
 | [0107](./0107-mobile-attachment-cache-excluded-from-backups.md)                | Mobile Attachment Cache Excluded from Device Backups                            | Accepted           | 2026-11-25 |
+| [0108](./0108-factory-tick-watchdog.md)                                        | A Separate Watchdog Alerts on a Stuck Factory Tick, and Never Kills It          | Accepted           | 2026-11-28 |
