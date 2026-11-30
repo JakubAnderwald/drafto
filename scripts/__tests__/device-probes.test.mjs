@@ -35,6 +35,8 @@ import {
 } from "../lib/device-probes.mjs";
 
 const ok = (stdout = "") => ({ code: 0, stdout, timedOut: false });
+// pidof's own answer when the app isn't running: exit 1, nothing printed.
+const NOT_RUNNING = { code: 1, stdout: "", timedOut: false };
 const ANDROID = { platform: "android", bins: { adb: "/sdk/adb" }, serial: "emulator-5580" };
 const IOS = {
   platform: "ios",
@@ -500,6 +502,113 @@ describe("runProbe on iOS, against a real container dir", () => {
     });
   });
 
+  it("a path the supervisor can't look up is an ERROR, never a missing path", async () => {
+    const target = path.join(container, "Documents", "attachment-cache");
+    const denied = (p) => {
+      const err = new Error(`EACCES: permission denied, ${p}`);
+      err.code = "EACCES";
+      return err;
+    };
+    // realpath and lstat both refuse: a directory on the way can't be searched.
+    const fs = {
+      ...nodeFs,
+      realpathSync: (p) => {
+        if (p === target) throw denied(p);
+        return nodeFs.realpathSync(p);
+      },
+      lstatSync: (p) => {
+        if (p === target) throw denied(p);
+        return nodeFs.lstatSync(p);
+      },
+    };
+    assert.match(
+      resolveInContainer(fs, container, "Documents/attachment-cache").error,
+      /couldn't be looked up \(EACCES\)/,
+    );
+    // An ordinary missing path is still missing.
+    assert.deepEqual(resolveInContainer(fs, container, "Documents/none"), { missing: true });
+    const { exec } = fakeExec(simctl);
+    const r = await runProbe(
+      { probe: "files", path: "Documents/attachment-cache", expect: { countAtMost: 0 } },
+      ctx(),
+      { exec, fs },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.equal(r.count, null);
+    assert.match(r.detail, /EACCES/);
+    // A realpath that refuses while lstat works is no escape and no missing path either.
+    const fs2 = {
+      ...nodeFs,
+      realpathSync: (p) => {
+        if (p === target) throw denied(p);
+        return nodeFs.realpathSync(p);
+      },
+    };
+    assert.match(resolveInContainer(fs2, container, "Documents/attachment-cache").error, /EACCES/);
+  });
+
+  it("files: a directory or entry it can't read leaves no count and no verdict", async () => {
+    const cache = path.join(container, "Documents", "attachment-cache");
+    const sub = path.join(cache, "u1");
+    const denied = (p) => {
+      const err = new Error(`EACCES: permission denied, ${p}`);
+      err.code = "EACCES";
+      return err;
+    };
+    const unreadableDir = {
+      ...nodeFs,
+      readdirSync: (p, ...rest) => {
+        if (p === sub) throw denied(p);
+        return nodeFs.readdirSync(p, ...rest);
+      },
+    };
+    const unstatable = {
+      ...nodeFs,
+      lstatSync: (p) => {
+        if (p === path.join(sub, "img.jpg")) throw denied(p);
+        return nodeFs.lstatSync(p);
+      },
+    };
+    for (const fs of [unreadableDir, unstatable]) {
+      const list = listInside(fs, container, cache);
+      assert.match(list.incomplete, /couldn't be read \(EACCES\)/);
+      assert.equal(list.count, null);
+      const { exec } = fakeExec(simctl);
+      for (const expect of [{ countAtMost: 0 }, { absent: "img.jpg" }]) {
+        const r = await runProbe(
+          { probe: "files", path: "Documents/attachment-cache", expect },
+          ctx(),
+          { exec, fs },
+        );
+        assert.equal(r.status, "ERROR", JSON.stringify(expect));
+        assert.equal(r.count, null);
+        assert.match(r.detail, /couldn't be read \(EACCES\); no verdict/);
+      }
+    }
+    // An entry gone between readdir and lstat isn't there: it isn't listed,
+    // and the listing still counts.
+    const gone = {
+      ...nodeFs,
+      lstatSync: (p) => {
+        if (p === path.join(sub, "img.jpg")) {
+          const err = new Error("ENOENT");
+          err.code = "ENOENT";
+          throw err;
+        }
+        return nodeFs.lstatSync(p);
+      },
+    };
+    const g = listInside(gone, container, cache);
+    assert.equal(g.incomplete, undefined);
+    assert.doesNotMatch(g.verdictText, /img\.jpg/);
+    // An empty directory that reads is an empty listing.
+    const empty = path.join(container, "Documents", "empty");
+    mkdirSync(empty);
+    const e = listInside(nodeFs, container, empty);
+    assert.equal(e.count, 0);
+    assert.equal(e.incomplete, undefined);
+  });
+
   it("xattr runs on the resolved path and returns attribute names", async () => {
     const { exec, calls } = fakeExec((cmd, args) =>
       cmd === "/usr/bin/xattr"
@@ -841,7 +950,7 @@ describe("runProbe on Android", () => {
     assert.match(r.output, /bmgr transport \(restore\): exited 0/);
   });
 
-  it("backup-restore's listings go through the same su containment", async () => {
+  it("backup-restore's listings go through the same su containment; a refused one is an ERROR", async () => {
     const { exec, calls } = fakeExec((cmd, args) => {
       if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
       if (args.includes("run-as")) return notDebuggable;
@@ -852,15 +961,160 @@ describe("runProbe on Android", () => {
       if (args.includes("su")) return ok("WebViewChromiumPrefs.xml\n");
       return bmgrOk(args);
     });
-    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
-    assert.equal(r.status, "PASS", r.detail);
+    // The refusal's text holds no "attachment-cache": an `absent` check
+    // would pass on it if it counted as a listing.
+    const r = await runProbe(
+      { probe: "backup-restore", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^files leads through a symlink/);
     assert.match(r.output, /WebViewChromiumPrefs\.xml/);
-    assert.match(r.output, /files leads through a symlink/);
+    assert.match(r.output, /bmgr transport \(restore\): exited 0/);
     const su = calls.filter((c) => c.args.includes("su") && c.args.includes("ls"));
     assert.deepEqual(
       su.map((c) => c.args.slice(-2)),
       [[`${DATA}/shared_prefs`, "2>&1"]],
     );
+  });
+
+  it("backup-restore: a refused listing stops the steps after it, like files reports it", async () => {
+    const { exec, calls } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.google.android.gms/.backup.Transport\n");
+      if (args.includes("run-as")) return notDebuggable;
+      if (args.includes("readlink")) {
+        // shared_prefs is a link out of the data dir.
+        return ok(args.at(-1) === `${DATA}/shared_prefs` ? "/data/system\n" : `${args.at(-1)}\n`);
+      }
+      if (args.includes("su")) return ok("x\n");
+      return bmgrOk(args);
+    });
+    const r = await runProbe(
+      { probe: "backup-restore", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^shared_prefs leads through a symlink/);
+    assert.match(r.output, /not run: ls files/);
+    assert.ok(!calls.some((c) => c.args.includes("ls") && c.args.includes("files")));
+    // The same refusal from `files` alone is an ERROR too.
+    const f = await runProbe(
+      { probe: "files", path: "shared_prefs", expect: { absent: "attachment-cache" } },
+      ctx(),
+      { exec },
+    );
+    assert.equal(f.status, "ERROR");
+  });
+
+  it("backup-restore changes nothing while the selected transport is unknown", async () => {
+    for (const list of [
+      { code: null, stdout: "", timedOut: true },
+      { code: 1, stdout: "", timedOut: false },
+      ok("  com.android.localtransport/.LocalTransport\n"),
+    ]) {
+      const { exec, calls } = fakeExec((cmd, args) =>
+        args.includes("list") ? list : bmgrOk(args),
+      );
+      const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+      assert.equal(r.status, "ERROR");
+      assert.match(r.detail, /^unavailable: bmgr list transports .*nothing was changed/);
+      assert.equal(calls.length, 1);
+    }
+    // A local transport already selected needs no restore.
+    const { exec, calls } = fakeExec((cmd, args) =>
+      args.includes("list") ? ok(`  * ${LOCAL_TRANSPORT}\n`) : bmgrOk(args),
+    );
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "PASS", r.detail);
+    assert.ok(
+      !calls.some((c) => c.args.includes("transport") && c.args.at(-1) !== LOCAL_TRANSPORT),
+    );
+  });
+
+  it("backup-restore: a transport bmgr didn't put back is an ERROR, after the probe's own failure", async () => {
+    const T = "com.google.android.gms/.backup.Transport";
+    const restore = (failBackup) =>
+      fakeExec((cmd, args) => {
+        if (args.includes("list")) return ok(`  * ${T}\n`);
+        if (args.includes("transport") && args.at(-1) === T) {
+          return ok(`Unknown transport '${T}' specified; no changes made.\n`);
+        }
+        if (failBackup && args.includes("backupnow")) {
+          return ok(`Package ${APP_ID} with result: Transport error\n`);
+        }
+        if (args.includes("ls")) return ok("x\n");
+        return bmgrOk(args);
+      });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec: restore(false).exec });
+    assert.equal(r.status, "ERROR");
+    assert.match(r.detail, /^the backup transport .* wasn't put back \(Unknown transport/);
+    const both = await runProbe({ probe: "backup-restore" }, ctx(), { exec: restore(true).exec });
+    assert.equal(both.status, "ERROR");
+    assert.match(
+      both.detail,
+      /^bmgr backupnow didn't report a successful backup.*; also the backup transport .* wasn't put back/,
+    );
+    // bmgr naming another transport isn't a restore either.
+    const other = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok(`  * ${T}\n`);
+      if (args.includes("transport") && args.at(-1) === T) {
+        return ok(`Selected transport ${LOCAL_TRANSPORT} (formerly ${LOCAL_TRANSPORT})\n`);
+      }
+      if (args.includes("ls")) return ok("x\n");
+      return bmgrOk(args);
+    });
+    const o = await runProbe({ probe: "backup-restore" }, ctx(), { exec: other.exec });
+    assert.equal(o.status, "ERROR");
+    assert.match(o.detail, /wasn't put back/);
+  });
+
+  it("a probe's detail is filtered like its output: bmgr's words never carry a secret out", async () => {
+    const token = `ghp_${"d".repeat(30)}`;
+    const { exec } = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args.includes("backupnow")) {
+        return ok(`Package ${APP_ID} with result: error ${token} lane.user@example.com\n`);
+      }
+      return bmgrOk(args);
+    });
+    const r = await runProbe({ probe: "backup-restore" }, ctx(), { exec });
+    assert.equal(r.status, "ERROR");
+    assert.doesNotMatch(r.detail, /ghp_/);
+    assert.match(r.detail, /^\[withheld: /);
+    const mail = fakeExec((cmd, args) => {
+      if (args.includes("list")) return ok("  * com.example/.T\n");
+      if (args.includes("backupnow")) {
+        return ok(`Package ${APP_ID} with result: error for lane.user@example.com\n`);
+      }
+      return bmgrOk(args);
+    });
+    const m = await runProbe({ probe: "backup-restore" }, ctx(), { exec: mail.exec });
+    assert.match(m.detail, /error for \[email\]/);
+    assert.doesNotMatch(m.detail, /lane\.user/);
+  });
+
+  it("log: a pidof that leaves the app's process unknown is an ERROR, not a tag-only read", async () => {
+    for (const pidof of [
+      { code: null, stdout: "", timedOut: true },
+      { code: 127, stdout: "", timedOut: false },
+      { code: 1, stdout: "error: closed\n", timedOut: false },
+      ok("not-a-pid\n"),
+    ]) {
+      const { exec, calls } = fakeExec((cmd, args) =>
+        args.includes("pidof") ? pidof : ok("W/ReactNativeJS( 1200): other\n"),
+      );
+      const r = await runProbe(
+        { probe: "log", text: "Failed", expect: { countAtMost: 0 } },
+        ctx(),
+        { exec },
+      );
+      assert.equal(r.status, "ERROR", JSON.stringify(pidof));
+      assert.match(r.detail, /^pidof /);
+      assert.equal(r.count, null);
+      assert.ok(!calls.some((c) => c.args.includes("logcat")));
+    }
   });
 
   it("log reads only the app's own lines: its React Native tags and its pid", async () => {
@@ -896,7 +1150,7 @@ describe("runProbe on Android", () => {
 
   it("log with the app not running reads only its React Native tags", async () => {
     const { exec, calls } = fakeExec((cmd, args) => {
-      if (args.includes("pidof")) return { code: 1, stdout: "", timedOut: false };
+      if (args.includes("pidof")) return NOT_RUNNING;
       return ok("W/ReactNativeJS( 1200): hello\n");
     });
     const r = await runProbe({ probe: "log", text: "hello", expect: { countAtLeast: 1 } }, ctx(), {
@@ -909,7 +1163,7 @@ describe("runProbe on Android", () => {
   it("a withheld output gives no count and no verdict, whatever `text` is", async () => {
     const token = `ghp_${"b".repeat(30)}`;
     const { exec } = fakeExec((cmd, args) =>
-      args.includes("pidof") ? ok("") : ok(`W/ReactNativeJS( 1): Authorization ${token}\n`),
+      args.includes("pidof") ? NOT_RUNNING : ok(`W/ReactNativeJS( 1): Authorization ${token}\n`),
     );
     for (const text of ["ghp_b", "zzz-not-there"]) {
       const r = await runProbe({ probe: "log", text, expect: { countAtLeast: 1 } }, ctx(), {
@@ -925,7 +1179,7 @@ describe("runProbe on Android", () => {
   it("log matches `text` against the redacted line, so a count can't reveal an e-mail", async () => {
     const { exec } = fakeExec((cmd, args) =>
       args.includes("pidof")
-        ? ok("")
+        ? NOT_RUNNING
         : ok("W/ReactNativeJS( 1): signed in as lane.user@example.com\n"),
     );
     // A guessed prefix of the address finds nothing: the session never sees
@@ -1107,13 +1361,18 @@ describe("runProbe on Android", () => {
       }
       return bmgrOk(args);
     });
-    // Close to the session's cap: the reinstall still gets its full timeout.
+    // The round trip starts with just enough of the session left, and the
+    // backup then takes the session to 10 s before its cap: the session's
+    // cap binds for every command after it (the restore of the transport is
+    // cut to 10 s), yet the uninstall, the install and the recovery still get
+    // their own full timeouts.
     let now = 0;
     const deadlineMs = BACKUP_RESTORE_MIN_MS + 1000;
     const r = await runProbe({ probe: "backup-restore" }, ctx({ deadlineMs, nowMs: () => now }), {
       exec: async (cmd, args, opts) => {
-        now += 60_000;
-        return exec(cmd, args, opts);
+        const out = await exec(cmd, args, opts);
+        if (args.includes("backupnow")) now = deadlineMs - 10_000;
+        return out;
       },
     });
     assert.equal(r.status, "ERROR");
@@ -1124,6 +1383,9 @@ describe("runProbe on Android", () => {
     assert.equal(inst.length, 2);
     for (const c of inst) assert.equal(c.timeoutMs, 5 * 60_000);
     assert.equal(calls.find((c) => c.args[2] === "uninstall").timeoutMs, 2 * 60_000);
+    // The cap does bind: the commands that take it are cut to what's left.
+    assert.equal(calls.at(-1).args.at(-1), "com.example/.T");
+    assert.equal(calls.at(-1).timeoutMs, 10_000);
   });
 
   it("a reinstall that times out twice reports the app missing", async () => {

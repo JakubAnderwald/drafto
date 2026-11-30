@@ -67,12 +67,18 @@ const MAX_LIST_ENTRIES = 200;
 // An iOS listing walks at most this many entries; past it there's no verdict.
 export const MAX_WALK_ENTRIES = 20_000;
 const MAX_LOG_LINES = 5;
+// A probe's detail (its verdict, or why it failed): filtered like its output.
+const PROBE_DETAIL_MAX = 400;
 const MAX_COUNT = 100_000;
 const QUICK_MS = 30_000;
 const MINUTE_MS = 60_000;
 const INSTALL_MS = 5 * MINUTE_MS;
 // A backup round trip isn't started with less of a session left than its
-// steps' timeouts add up to (a reinstall is never cut short: see backupRestore).
+// planned steps' timeouts add up to (30 s + 30 s + 3 min of bmgr, a 2-minute
+// uninstall, a 5-minute install, two 30 s listings). The recovery reinstall
+// after a failed install isn't in it: like the install it is never cut short,
+// so it can run up to INSTALL_MS past the session's deadline (see
+// backupRestore). Putting the app back comes before the cap.
 export const BACKUP_RESTORE_MIN_MS = 12 * MINUTE_MS;
 // The app's React Native log tags on Android: its JavaScript (console.*)
 // and React Native's own. Any of the app's processes in the sequence wrote
@@ -417,6 +423,24 @@ export function restoreTransportCommand(ctx, transport) {
   return adb(ctx, ["shell", "bmgr", "transport", transport], QUICK_MS, "bmgr transport (restore)");
 }
 
+/**
+ * Why the restore of <transport> didn't work, or null when bmgr says it
+ * selected exactly <transport> ("Selected transport <name>", maybe followed by
+ * "(formerly …)"). bmgr exits 0 on "Unknown transport '…' specified; no
+ * changes made." too, so the exit status alone proves nothing.
+ */
+export function restoreProblem(r, transport) {
+  const t = String(r?.stdout ?? "");
+  const why = (s) => `the backup transport ${transport} wasn't put back (${s})`;
+  if (!ran(r) || r.code !== 0) return why(`bmgr transport ${exitText(r)}`);
+  const m = /^\s*Selected transport (\S+)/im.exec(t);
+  if (/unknown transport|no changes made/i.test(t) || !m || m[1] !== transport) {
+    const line = outputLines(t)[0];
+    return why(line ? line.slice(0, 120) : "no output");
+  }
+  return null;
+}
+
 // A release build isn't debuggable, and `run-as` refuses it. The lane's AVD
 // is a google_apis image, whose `su` runs a command as root: the same fixed
 // inspection, on the app's own data dir. Root isn't held to the app's uid the
@@ -561,6 +585,13 @@ function safeRealpath(fs, p) {
   }
 }
 
+// The errors that say a path isn't there: a component is missing (ENOENT)
+// or isn't a directory (ENOTDIR). Anything else (EACCES, EPERM, EIO) leaves
+// it unknown whether the path exists.
+function isAbsent(err) {
+  return err?.code === "ENOENT" || err?.code === "ENOTDIR";
+}
+
 function inside(abs, dir) {
   return abs === dir || abs.startsWith(`${dir}${path.sep}`);
 }
@@ -568,18 +599,27 @@ function inside(abs, dir) {
 /**
  * <rel> under the container <container> (already a real path), resolved:
  * {real} when it exists and its real path stays inside, {missing: true}
- * when it doesn't exist, {escape: true} when it leads out (a symlink).
+ * when it doesn't exist, {escape: true} when it leads out (a symlink), and
+ * {error} when it can't be looked up (a directory on the way the supervisor
+ * may not search): that is never read as a missing path.
  */
 export function resolveInContainer(fs, container, rel) {
   const joined = path.join(container, rel);
   if (!inside(joined, container)) return { escape: true };
-  const real = safeRealpath(fs, joined);
-  if (!real) {
+  let real;
+  try {
+    real = fs.realpathSync(joined);
+  } catch (err) {
+    // ELOOP: a symlink loop, which lstat below reads as a link (a way out).
+    if (!isAbsent(err) && err?.code !== "ELOOP") {
+      return { error: `${rel} couldn't be looked up (${err?.code ?? "error"}); no verdict` };
+    }
     // A dangling symlink is still a way out: check what exists of the path.
     try {
       fs.lstatSync(joined);
-    } catch {
-      return { missing: true };
+    } catch (err2) {
+      if (isAbsent(err2)) return { missing: true };
+      return { error: `${rel} couldn't be looked up (${err2?.code ?? "error"}); no verdict` };
     }
     return { escape: true };
   }
@@ -593,11 +633,17 @@ export function resolveInContainer(fs, container, rel) {
  * first MAX_LIST_ENTRIES entries, while <count> and <verdictText> (what
  * `expect` reads) hold every one, as Android's uncapped `find` does. A tree
  * of more than MAX_WALK_ENTRIES entries isn't walked to the end: {tooMany}.
+ * A directory that can't be read, or an entry that can't be stat'ed for any
+ * reason but being gone, leaves the listing incomplete: {incomplete} and no
+ * count or verdict, never a shorter listing. An entry that disappeared
+ * between readdir and lstat (ENOENT) is simply no longer there, and isn't
+ * listed: the listing is still what exists.
  */
 export function listInside(fs, container, real) {
   const lines = [];
   let count = 0;
   let tooMany = false;
+  let incomplete = null;
   const rel = (p) => path.relative(container, p) || ".";
   const describe = (p, st) => {
     if (st.isSymbolicLink()) return `${rel(p)} -> (link)`;
@@ -610,17 +656,20 @@ export function listInside(fs, container, real) {
     let names = [];
     try {
       names = fs.readdirSync(dir).sort();
-    } catch {
+    } catch (err) {
+      incomplete ??= `${rel(dir)} couldn't be read (${err?.code ?? "error"})`;
       return;
     }
     for (const n of names) {
-      if (tooMany) return;
+      if (tooMany || incomplete) return;
       const p = path.join(dir, n);
       let st;
       try {
         st = fs.lstatSync(p);
-      } catch {
-        continue;
+      } catch (err) {
+        if (err?.code === "ENOENT") continue;
+        incomplete ??= `${rel(p)} couldn't be read (${err?.code ?? "error"})`;
+        return;
       }
       if (count >= MAX_WALK_ENTRIES) {
         tooMany = true;
@@ -633,6 +682,7 @@ export function listInside(fs, container, real) {
   };
   if (top.isDirectory()) walk(real, 1);
   if (tooMany) return { tooMany: true, count: null, text: "", verdictText: "" };
+  if (incomplete) return { incomplete, count: null, text: "", verdictText: "" };
   const shown = lines.slice(0, MAX_LIST_ENTRIES + 1);
   // Second, so the 4 KB cap never cuts it off.
   if (count > MAX_LIST_ENTRIES) {
@@ -851,6 +901,10 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
   // covers), verdictText? (what `expect` reads, when it isn't <text>)}. The
   // verdict reads the whole normalised text, never the capped excerpt, and a
   // scan hit gives neither a verdict nor a count.
+  // A detail can carry a tool's own words (bmgrProblem quotes bmgr's output):
+  // it goes through the same filter as the output before the scenario log, a
+  // device-run answer or a report sees it.
+  const cleanDetail = (d) => filterLaneText(d, secrets, PROBE_DETAIL_MAX);
   const done = (raw, extra = {}) => {
     const shown = normaliseLaneText(raw.text);
     const hits = laneSecretHits(
@@ -873,7 +927,7 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
     const output = capText(shown, PROBE_OUTPUT_MAX);
     return {
       status: verdict.pass ? "PASS" : "FAIL",
-      detail: verdict.detail,
+      detail: cleanDetail(verdict.detail),
       output,
       excerpt: probeExcerpt(output),
       count: raw.count ?? null,
@@ -884,7 +938,7 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
     const output = filterProbeOutput(text, secrets);
     return {
       status: "ERROR",
-      detail,
+      detail: cleanDetail(detail),
       output,
       excerpt: probeExcerpt(output),
       count: null,
@@ -898,6 +952,7 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
         const container = await iosContainer(ctx, { exec: run, fs });
         if (!container) return error("simctl couldn't name the app's data container");
         const at = resolveInContainer(fs, container, step.path);
+        if (at.error) return error(at.error);
         if (at.escape) return error(`${step.path} leads out of the app's data container`);
         if (at.missing) return done({ text: `${step.path}: ${NO_SUCH_FILE}`, count: 0 });
         if (step.probe === "files") {
@@ -905,6 +960,7 @@ export async function runProbe(step, ctx, { exec, fs = nodeFs }) {
           if (list.tooMany) {
             return error(`more than ${MAX_WALK_ENTRIES} entries under ${step.path}; no verdict`);
           }
+          if (list.incomplete) return error(`${list.incomplete}; no verdict`);
           // Every entry is secret-scanned, not only the ones shown.
           return done({ ...list, scan: list.verdictText });
         }
@@ -980,7 +1036,16 @@ async function appLogLines(ctx, run) {
   }
   const p = pidofCommand(ctx);
   const pr = await run(p.cmd, p.args, { timeoutMs: p.timeoutMs });
-  const pid = ran(pr) && pr.code === 0 ? parsePid(pr.stdout) : null;
+  // Only pidof's own "no such process" (exit 1, nothing printed) means the app
+  // isn't running. A timeout, a 127 or an odd output leaves it unknown, and
+  // the tags alone would miss the running process's native lines.
+  let pid = null;
+  if (ran(pr) && pr.code === 0) {
+    pid = parsePid(pr.stdout);
+    if (!pid) return { error: `${p.label} printed no pid` };
+  } else if (!(ran(pr) && pr.code === 1 && String(pr.stdout ?? "").trim() === "")) {
+    return { error: `${p.label} ${exitText(pr)}` };
+  }
   const [tags, byPid] = probeCommands({ probe: "log" }, { ...ctx, pid });
   const tr = await run(tags.cmd, tags.args, { timeoutMs: tags.timeoutMs });
   if (!ran(tr) || tr.code !== 0) return { error: `${tags.label} ${exitText(tr)}` };
@@ -997,16 +1062,22 @@ async function appLogLines(ctx, run) {
 /**
  * Android's Auto Backup round trip: the local transport, a backup, the app
  * uninstalled and the lane's APK installed again (not launched), then what
- * was restored. Whatever happens:
- *   - the transport selected before is put back;
+ * was restored. It doesn't start unless `bmgr list transports` names the
+ * transport selected now, since that is what it puts back. Whatever happens:
+ *   - the transport selected before is put back, and a restore bmgr doesn't
+ *     confirm is an ERROR (after the probe's own failure, if it had one);
  *   - once the uninstall has started, the app is installed again: the
  *     uninstall and the install are never cut short by the session's cap
  *     (the round trip isn't started without BACKUP_RESTORE_MIN_MS of it
- *     left), and an install that fails is tried once more. If the app is
+ *     left), and an install that fails is tried once more, also to its own
+ *     timeout: that recovery can end up to INSTALL_MS past the session's
+ *     deadline, which BACKUP_RESTORE_MIN_MS doesn't reserve. If the app is
  *     still missing the result carries appMissing, and the supervisor runs
  *     nothing more on the device until it is back.
  * A bmgr step counts as failed when its output doesn't report success (it
- * exits 0 either way). A failing step stops the steps after it.
+ * exits 0 either way). A failing step stops the steps after it, and so does a
+ * listing that containment refused, failed, or left unknown: none of them is
+ * a listing.
  */
 async function backupRestore(step, ctx, { run, exec }, done, error) {
   if (ctx.deadlineMs != null && ctx.nowMs && ctx.deadlineMs - ctx.nowMs() < BACKUP_RESTORE_MIN_MS) {
@@ -1018,9 +1089,17 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
   const list = listTransportsCommand(ctx);
   const before = await run(list.cmd, list.args, { timeoutMs: list.timeoutMs });
   const previous = ran(before) && before.code === 0 ? selectedTransport(before.stdout) : null;
+  // Nothing is changed while it's unknown what to put back.
+  if (!previous) {
+    return error(
+      `unavailable: ${list.label} ${exitText(before)} without naming the selected transport; nothing was changed`,
+      before?.stdout,
+    );
+  }
   let failed = null;
   let uninstallStarted = false;
   let installed = false;
+  let cleanup = null;
   try {
     const steps = probeCommands(step, ctx);
     for (const [i, c] of steps.entries()) {
@@ -1039,7 +1118,9 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
       lines.push(`${c.label}: ${exitText(r)}`, ...(out ? [out] : []));
       let why = null;
       if (!inspection && (!ran(r) || r.code !== 0)) why = `${c.label} ${exitText(r)}`;
-      // A listing that never came back isn't an empty one.
+      // A listing that never came back, or that containment refused, isn't
+      // an empty one.
+      else if (refused) why = refused;
       else if (unavailable) why = `unavailable: ${unavailable}`;
       else if (problem) why = problem;
       else if (c.label.startsWith("bmgr ")) why = bmgrProblem(c.label, r?.stdout);
@@ -1057,22 +1138,25 @@ async function backupRestore(step, ctx, { run, exec }, done, error) {
     failed = `the probe failed (${String(err?.message ?? err).slice(0, 120)})`;
   } finally {
     if (uninstallStarted && !installed) installed = await reinstall(ctx, exec, lines);
-    if (previous && previous !== LOCAL_TRANSPORT) {
+    if (previous !== LOCAL_TRANSPORT) {
       const c = restoreTransportCommand(ctx, previous);
       try {
         const r = await run(c.cmd, c.args, { timeoutMs: c.timeoutMs });
-        lines.push(`${c.label}: ${exitText(r)}`);
+        const said = String(r?.stdout ?? "").trim();
+        lines.push(`${c.label}: ${exitText(r)}`, ...(said ? [said] : []));
+        cleanup = restoreProblem(r, previous);
       } catch (err) {
         lines.push(`${c.label}: failed (${String(err?.message ?? err).slice(0, 80)})`);
+        cleanup = `the backup transport ${previous} wasn't put back (${c.label} failed)`;
       }
-    } else if (!previous) {
-      lines.push("the previous transport couldn't be read; left on the local transport");
     }
   }
   const extra = uninstallStarted && !installed ? { appMissing: true } : {};
   if (extra.appMissing) {
     failed = `${failed ?? "the reinstall failed"}; the app is no longer installed`;
   }
+  // The probe's own failure comes first; a restore that didn't work is said too.
+  if (cleanup) failed = failed ? `${failed}; also ${cleanup}` : cleanup;
   if (failed) return error(failed, lines.join("\n"), extra);
   return done({ text: lines.join("\n"), count: null });
 }
