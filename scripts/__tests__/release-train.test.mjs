@@ -109,6 +109,10 @@ function makeWorld() {
     killed: [],
     fetches: 0,
     saves: 0,
+    // Paths git reports absent at any ref (fileExists), and paths whose read
+    // fails like a git error (showFile).
+    deletedFiles: new Set(),
+    showFileThrows: new Set(),
   };
   w.commit = (c = {}) => {
     const sha = c.sha ?? hex(w.history.length + 1);
@@ -202,6 +206,7 @@ function depsFor(w) {
           .map((c) => c.sha),
       showFile: async (ref, file) => {
         const at = ref === "origin/main" ? w.head() : ref;
+        if (w.showFileThrows.has(file)) throw new Error(`fatal: unable to read ${file} at ${at}`);
         if (!file.endsWith("package.json")) {
           // Any other file: its content as of the last commit touching it.
           const c = w.history
@@ -213,6 +218,11 @@ function depsFor(w) {
         }
         const app = file.includes("mobile") ? "mobile" : "desktop";
         return `{\n  "name": "@drafto/${app}",\n  "version": "${versionAt(at, app)}"\n}\n`;
+      },
+      fileExists: async (ref, file) => {
+        const at = ref === "origin/main" ? w.head() : ref;
+        if (w.deletedFiles.has(file)) return false;
+        return w.history.slice(0, w.idx(at) + 1).some((c) => c.files.includes(file));
       },
       tagsPointingAt: async (sha, pattern) =>
         [...w.tags].filter(([t, s]) => s === sha && globRe(pattern).test(t)).map(([t]) => t),
@@ -323,6 +333,10 @@ function depsFor(w) {
         return { wasOn: true, isOn: Boolean(dryRun) };
       },
       currentProductionSha: async () => w.prodSha,
+      currentProduction: async () => ({
+        sha: w.prodSha,
+        deploymentId: w.prodDeploymentId ?? "dpl_live",
+      }),
       setAutoAssign: async (value) => {
         (w.autoAssignSets ??= []).push(value);
         w.autoAssign = value;
@@ -1222,6 +1236,84 @@ describe("next: ready and the approval gates", () => {
     assert.equal(r.action.did, "re-cut");
     assert.equal(state.train.approval, null);
     assert.equal(w.status(900), "On Beta", "a new drag is needed for the new candidates");
+  });
+
+  it("re-cuts, not approves, when a card merges and moves to On Beta mid-check", async () => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    const ctx = ctxFor(w);
+    const itemsInStatus = ctx.deps.board.itemsInStatus;
+    let moved = false;
+    ctx.deps.board.itemsInStatus = async (status) => {
+      if (status === "On Beta" && !moved) {
+        // The card's PR merges into main and the card reaches On Beta while
+        // the tick is reading the column.
+        moved = true;
+        w.commit({ files: ["apps/web/late.ts"] });
+        w.addCard(41, "late card");
+      }
+      return itemsInStatus(status);
+    };
+    const action = await runNext(state, ctx);
+    assert.equal(action.did, "re-cut");
+    assert.equal(state.train.approval, null);
+    assert.equal(state.train.state, "collecting");
+  });
+
+  it("accepts a drag right after the ready comment when the ready step was the tick's last pass", async () => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await settle(w, state);
+    assert.equal(state.train.state, "building");
+    const sha = state.train.cutSha;
+    w.deployments.set(sha, { id: "dpl_new", url: "drafto-new.vercel.app", state: "READY", sha });
+    await dispatched(w, state, "mobile", { pid: 111, rc: 0 });
+    await dispatched(w, state, "desktop", { pid: 222, rc: 0 });
+    w.tag("mobile@1.7.1+ios.92", sha);
+    w.tag("mobile@1.7.1+android.95", sha);
+    w.tag("desktop@0.5.1+112", sha);
+    let r;
+    for (let i = 0; i < 20; i++) {
+      r = await step(w, state);
+      if (r.action?.did === "candidates ready") break;
+    }
+    assert.equal(r.action?.did, "candidates ready");
+    assert.ok(state.train.armedAt, "armed when the candidates were posted");
+    // The tick ends here; the operator drags right after the ready comment.
+    w.drag(900, "Approved");
+    r = await step(w, state);
+    assert.equal(r.action.did, "approved");
+    assert.equal(w.posted.filter((p) => p.body.includes("already in Approved")).length, 0);
+    assert.equal(w.status(900), "Releasing");
+  });
+
+  it("doesn't approve when a gate label is withdrawn after the tick read the issue", async () => {
+    const w = shippingWorld();
+    w.commit({ files: ["supabase/migrations/20261128_x.sql"] });
+    const state = bootState(w);
+    await toReady(w, state);
+    w.issues.get(900).labels.push("prod-migrated");
+    await step(w, state);
+    assert.ok(state.train.gateLabels["prod-migrated"]?.covers, "bound to the cut");
+    assert.equal(state.train.state, "ready");
+    w.drag(900, "Approved");
+    const ctx = ctxFor(w);
+    const itemFor = ctx.deps.board.itemFor;
+    ctx.deps.board.itemFor = async (n) => {
+      // Withdrawn between the tick's issue read and its board read.
+      const issue = w.issues.get(900);
+      issue.labels = issue.labels.filter((l) => l !== "prod-migrated");
+      return itemFor(n);
+    };
+    const action = await runNext(state, ctx);
+    assert.equal(action, null);
+    assert.equal(state.train.state, "ready");
+    assert.equal(state.train.approval, null);
+    const held = w.posted.filter((p) => p.body.includes("Approved, but not released yet"));
+    assert.equal(held.length, 1);
+    assert.match(held[0].body, /prod-migrated/);
   });
 
   it("is held by the factory-pause label", async () => {
@@ -2591,6 +2683,34 @@ describe("bootstrap", () => {
     assert.equal(state.lastProd.web.deploymentId, "dpl_live");
   });
 
+  it("takes the web commit drafto.eu still serves while a promote's alias job is pending", async () => {
+    const { w, older, newer } = tagged();
+    // Vercel already names the newer deployment as production, but drafto.eu
+    // still serves the one it moves from.
+    w.prodSha = older;
+    w.prodDeploymentId = "dpl_from";
+    const ctx = ctxFor(w);
+    ctx.deps.vercel.getProject = async () => ({
+      autoAssignCustomDomains: false,
+      productionDeploymentId: "dpl_to",
+      productionSha: newer,
+    });
+    const state = emptyTrainState();
+    await bootstrap(state, ctx, { ...opts, webFromVercel: true });
+    assert.equal(state.lastProd.web.sha, older);
+    assert.equal(state.lastProd.web.deploymentId, "dpl_from");
+  });
+
+  it("refuses --web-from-vercel after a failed alias job (what serves is unknown)", async () => {
+    const { w } = tagged();
+    const ctx = ctxFor(w);
+    ctx.deps.vercel.currentProduction = async () => ({ sha: null, deploymentId: null });
+    await assert.rejects(
+      () => bootstrap(emptyTrainState(), ctx, { ...opts, webFromVercel: true }),
+      /no production commit/,
+    );
+  });
+
   it("refuses a missing tag, a bad version or build, no web commit, and an open train", async () => {
     const { w, older } = tagged();
     await assert.rejects(
@@ -2694,6 +2814,33 @@ describe("promote-web (operator override)", () => {
     // re-cut train lets promote-web through again.
     assert.equal((await step(w, state)).action.did, "ended the dry run");
     await assert.rejects(() => promoteWebNow(state, ctxFor(w)), /needs an approved release train/);
+  });
+
+  it("keeps a failed manual promote's attempt on disk, and blocks at the cap", async (t) => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    await step(w, state);
+    const file = join(tempDir(t, "release-train-promote-"), "release-train.json");
+    await saveTrainState(state, file);
+    w.promoteResult = { ok: false, error: "HTTP 500" };
+    const promote = () =>
+      main(["promote-web", "--state-file", file], {
+        env: { FACTORY_TRAIN: "1" },
+        deps: depsFor(w),
+      });
+    await assert.rejects(promote, /the Vercel promote failed: HTTP 500/);
+    let train = (await loadTrainState(file)).train;
+    assert.equal(train.stores.web.attempts, 1);
+    assert.equal(train.stores.web.lastError, "HTTP 500");
+    await assert.rejects(promote, /the Vercel promote failed: HTTP 500/);
+    assert.equal((await loadTrainState(file)).train.stores.web.attempts, 2);
+    await assert.rejects(promote, /the train is blocked/);
+    train = (await loadTrainState(file)).train;
+    assert.equal(train.stores.web.attempts, 3);
+    assert.equal(train.state, "blocked");
+    assert.equal(train.blockedPlatform, "web");
   });
 
   it("refuses an approval that isn't for the train's cut", async () => {
@@ -3497,6 +3644,66 @@ describe("gate labels cover what they were added for", () => {
       1,
     );
   });
+
+  // Through main(), which saves only after a normal return: what a failed
+  // tick leaves on disk.
+  async function tickFile(w, file) {
+    return main(["next", "--state-file", file], { env: { FACTORY_TRAIN: "1" }, deps: depsFor(w) });
+  }
+  async function tickUntilFails(w, file) {
+    for (let i = 0; i < 20; i++) {
+      try {
+        await tickFile(w, file);
+      } catch (err) {
+        return err;
+      }
+    }
+    throw new Error("the cut never failed");
+  }
+
+  it("fails the cut when a migration's SQL can't be read, and fingerprints it once it can", async (t) => {
+    const w = shippingWorld();
+    const mig = "supabase/migrations/1_a.sql";
+    w.commit({ files: [mig] });
+    w.showFileThrows.add(mig);
+    const file = join(tempDir(t, "release-train-mig-"), "release-train.json");
+    await saveTrainState(bootState(w), file);
+    assert.match((await tickUntilFails(w, file)).message, /unable to read/);
+    let train = (await loadTrainState(file)).train;
+    assert.equal(train.state, "collecting");
+    assert.equal(train.cutSha, null);
+    assert.equal(train.migrationsHash ?? null, null, "no fingerprint of unread SQL");
+    w.showFileThrows.clear();
+    for (let i = 0; i < 20 && train.state !== "building"; i++) {
+      await tickFile(w, file);
+      train = (await loadTrainState(file)).train;
+    }
+    assert.equal(train.state, "building");
+    assert.match(train.migrationsHash, /^[0-9a-f]+$/);
+  });
+
+  it("fingerprints a config.toml git reports absent as deleted", async () => {
+    const w = shippingWorld();
+    w.commit({ files: ["supabase/config.toml"] });
+    w.deletedFiles.add("supabase/config.toml");
+    const state = bootState(w);
+    await settle(w, state);
+    assert.equal(state.train.state, "building");
+    assert.equal(state.train.hostedConfig, true);
+    assert.equal(state.train.hostedConfigHash, "deleted");
+  });
+
+  it("fails the cut when a present config.toml can't be read, instead of calling it deleted", async (t) => {
+    const w = shippingWorld();
+    w.commit({ files: ["supabase/config.toml"] });
+    w.showFileThrows.add("supabase/config.toml");
+    const file = join(tempDir(t, "release-train-cfg-"), "release-train.json");
+    await saveTrainState(bootState(w), file);
+    assert.match((await tickUntilFails(w, file)).message, /unable to read/);
+    const train = (await loadTrainState(file)).train;
+    assert.equal(train.cutSha, null);
+    assert.equal(train.hostedConfigHash ?? null, null, "never recorded as deleted");
+  });
 });
 
 describe("a failed Release issue body edit loses no record", () => {
@@ -3921,6 +4128,10 @@ describe("createGitRepo (real git, local repo only)", () => {
     assert.deepEqual(await r.subjects(a, c, ["supabase/"]), ["feat(web): table"]);
     assert.deepEqual(await r.revList(c, 2), [c, b]);
     assert.match(await r.showFile(a, "apps/mobile/package.json"), /base/);
+    assert.equal(await r.fileExists(a, "apps/mobile/package.json"), true);
+    assert.equal(await r.fileExists(c, "supabase/migrations/1_x.sql"), true);
+    assert.equal(await r.fileExists(a, "supabase/migrations/1_x.sql"), false, "added later");
+    assert.equal(await r.fileExists(c, "supabase/config.toml"), false, "never committed");
     assert.deepEqual(await r.tagsPointingAt(b, "mobile@*"), ["mobile@1.7.1+ios.92"]);
     assert.deepEqual(await r.tagsPointingAt(c, "mobile@*"), []);
     assert.equal(await r.tagCommit("mobile@1.7.1+ios.92"), b);

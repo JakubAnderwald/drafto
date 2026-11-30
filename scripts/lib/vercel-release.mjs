@@ -633,30 +633,38 @@ export async function ensureStaged(opts = {}) {
 }
 
 /**
- * The commit SHA drafto.eu serves now, or null when Vercel reports none or it
- * can't be told. While Vercel's alias job for the production target is still
- * running, drafto.eu serves the deployment it moves from, so that one's SHA is
- * reported; after a failed job, which deployment serves is unknown (null).
+ * The deployment drafto.eu serves now: `{sha, deploymentId}`, each null when
+ * Vercel reports none or it can't be told. While Vercel's alias job for the
+ * production target is still running, drafto.eu serves the deployment it moves
+ * from, so that one is reported; after a failed job, which deployment serves
+ * is unknown (both null).
  */
-export async function currentProductionSha(opts = {}) {
+export async function currentProduction(opts = {}) {
   const token = tokenFor(opts);
   const project = await getProject({ token });
   const req = project.lastAliasRequest;
+  const unknown = { sha: null, deploymentId: null };
   if (
     project.productionDeploymentId &&
     req?.toDeploymentId === project.productionDeploymentId &&
     !ALIAS_JOB_DONE.has(req.jobStatus)
   ) {
-    if (req.jobStatus === "failed") return null;
+    if (req.jobStatus === "failed") return unknown;
     const from = req.fromDeploymentId;
-    if (typeof from !== "string" || !DEPLOYMENT_ID_RE.test(from)) return null;
+    if (typeof from !== "string" || !DEPLOYMENT_ID_RE.test(from)) return unknown;
     const dep = await getDeployment(from, { token });
-    return dep?.sha ?? null;
+    return { sha: dep?.sha ?? null, deploymentId: from };
   }
-  if (project.productionSha) return project.productionSha;
-  if (!project.productionDeploymentId) return null;
-  const dep = await getDeployment(project.productionDeploymentId, { token });
-  return dep?.sha ?? null;
+  const deploymentId = project.productionDeploymentId ?? null;
+  if (project.productionSha) return { sha: project.productionSha, deploymentId };
+  if (!deploymentId) return unknown;
+  const dep = await getDeployment(deploymentId, { token });
+  return { sha: dep?.sha ?? null, deploymentId };
+}
+
+/** The commit SHA drafto.eu serves now, or null (see `currentProduction`). */
+export async function currentProductionSha(opts = {}) {
+  return (await currentProduction(opts)).sha;
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────

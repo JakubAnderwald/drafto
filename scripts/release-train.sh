@@ -57,9 +57,12 @@
 # release, it runs with FACTORY_TRAIN off and while the factory is paused. An op
 # whose build root is in use stays queued and waits: the run asks for the next
 # op with that root in `--skip-roots`, so the ops for the other root still run,
-# and it stops rather than retry an op for a root it already found in use. When
-# ops may remain (waiting for a busy root, or past the FACTORY_TRAIN_NEXT_MAX
-# cap) it says so, and the operator runs it again.
+# and it stops rather than retry an op for a root it already found in use. A
+# store lane an earlier run started that still runs defers only its own root's
+# ops the same way (its receipt is kept and recorded once it ends); an
+# unreadable receipt or a failed record still stops the whole run. When ops may
+# remain (waiting for a busy root, or past the FACTORY_TRAIN_NEXT_MAX cap) it
+# says so, and the operator runs it again.
 #
 # The store lanes it can run are exactly assertTrainStoreLane's allowlist: the
 # promote / status / rollout / halt / phased-release lanes with pinned
@@ -154,16 +157,52 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # ── Single instance ──
-# mkdir is atomic. A holder that died without its EXIT trap (SIGKILL) leaves the
-# lock behind: reap it when its pid is gone.
+# mkdir is atomic. The holder writes its pid into the lock right after it takes
+# it, so an empty lock is one another run is taking: never take it over until
+# it is a minute old. A holder that died without its EXIT trap (SIGKILL) leaves
+# its pid behind: reap the lock when that pid is gone. The reap runs under its
+# own mkdir guard and removes the lock only while it still holds the claim this
+# run saw, so a run that took the lock meanwhile keeps it; a run removes the
+# lock on exit only while it holds its own pid.
 LOCK_DIR="$LOG_DIR/release-train.runner.lock"
+older_than_a_minute() {
+  [[ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]]
+}
+lock_pid_now() {
+  tr -cd '0-9' 2>/dev/null <"$LOCK_DIR/pid" || true
+}
+# reap_runner_lock <seen>: remove the lock if it still holds the claim <seen>
+# (the pid read from it, or empty for a lock with no pid yet).
+reap_runner_lock() {
+  local seen="$1" now_pid tries=0
+  until mkdir "$LOCK_DIR.reap" 2>/dev/null; do
+    tries=$((tries + 1))
+    [[ "$tries" -ge 5 ]] && return 1
+    if older_than_a_minute "$LOCK_DIR.reap"; then
+      # A reaper that died mid-reap.
+      rmdir "$LOCK_DIR.reap" 2>/dev/null || true
+      continue
+    fi
+    sleep 1
+  done
+  now_pid=$(lock_pid_now)
+  if [[ "$now_pid" == "$seen" ]] && { [[ -n "$seen" ]] || older_than_a_minute "$LOCK_DIR"; }; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+  fi
+  rmdir "$LOCK_DIR.reap" 2>/dev/null || true
+  return 0
+}
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  _holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")
-  if [[ "$_holder" =~ ^[0-9]+$ ]] && kill -0 "$_holder" 2>/dev/null; then
+  _holder=$(lock_pid_now)
+  if [[ -z "$_holder" ]] && ! older_than_a_minute "$LOCK_DIR"; then
+    log "release train: another run is taking the lock; exiting"
+    exit 0
+  fi
+  if [[ -n "$_holder" ]] && kill -0 "$_holder" 2>/dev/null; then
     log "release train: another run is in progress (pid $_holder); exiting"
     exit 0
   fi
-  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  reap_runner_lock "$_holder" || true
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
     log "release train: lost the lock race; exiting"
     exit 0
@@ -179,7 +218,10 @@ cleanup() {
   for lane in $PREPARED; do
     release_beta_build_root "$lane" 2>/dev/null || true
   done
-  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  # Only our own lock: never one another run took after ours was reaped.
+  if [[ "$(lock_pid_now)" == "$$" ]]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
@@ -519,10 +561,15 @@ store_lane_running() {
 
 # Record every store-lane result an earlier run kept (run_store_lane) before
 # this run asks `next` for anything, so a lane that already ran is never run
-# again because its record was lost. Returns 1 while one is still unrecorded:
-# the run then does nothing else.
+# again because its record was lost. Returns 1 while one is still unrecorded
+# for any other reason than a lane that is still running (unreadable, or its
+# record failed): the run then does nothing else. Returns 2 when only lanes an
+# earlier run started, still running, wait; their build roots (mobile,
+# desktop) are in LIVE_RECEIPT_ROOTS, comma-separated, so run-ops can run the
+# ops for the other root.
+LIVE_RECEIPT_ROOTS=""
 reconcile_pending_store_receipts() {
-  local f id op platform cmdline rc lane_log lane_pid before now rec waiting=0
+  local f id op platform cmdline rc lane_log lane_pid before now rec waiting=0 live=0 _r
   local -a rec_args
   for f in "$TRAIN_LOG_DIR"/pending-store-*.json; do
     [[ -f "$f" ]] || continue
@@ -544,7 +591,12 @@ reconcile_pending_store_receipts() {
     if [[ -z "$rc" ]]; then
       if store_lane_running "$lane_pid" "$cmdline"; then
         log "release train: the $platform $op lane ($id, pid $lane_pid) an earlier run started is still running; the train waits for it"
-        waiting=1
+        live=1
+        _r=mobile
+        [[ "$platform" == macos ]] && _r=desktop
+        if [[ ",$LIVE_RECEIPT_ROOTS," != *",$_r,"* ]]; then
+          LIVE_RECEIPT_ROOTS="${LIVE_RECEIPT_ROOTS:+$LIVE_RECEIPT_ROOTS,}$_r"
+        fi
         continue
       fi
       rc="$LOST_LANE_RC"
@@ -571,7 +623,9 @@ reconcile_pending_store_receipts() {
     rm -f "$f"
     log "release train: recorded the $id result a run late"
   done
-  return "$waiting"
+  [[ $waiting -eq 1 ]] && return 1
+  [[ $live -eq 1 ]] && return 2
+  return 0
 }
 
 # Runs one store-lane action. Returns 0 once the action is dealt with (run and
@@ -677,11 +731,21 @@ run_store_lane() {
 # bookkeeping). Both record the kept store-lane results: the op or halt whose
 # result was lost would otherwise run again.
 STOP_RUN=0
+# run-ops: the roots (comma-separated) whose op this run found in use, or that
+# a lane an earlier run started still runs in.
+DEFERRED_ROOTS=""
 if [[ "$MODE" == "tick" ]] && ! reconcile_pending_dispatches; then
   log "release train: a candidate dispatch is still unrecorded; this tick does nothing else"
   exit 0
 fi
-if ! reconcile_pending_store_receipts; then
+receipts_rc=0
+reconcile_pending_store_receipts || receipts_rc=$?
+if [[ "$receipts_rc" -eq 2 && "$MODE" == "run-ops" ]]; then
+  # Only still-running lanes wait: their roots' ops stay queued, and an
+  # operator's halt for the other root still runs now.
+  DEFERRED_ROOTS="$LIVE_RECEIPT_ROOTS"
+  log "release train: run-ops: a lane an earlier run started still runs in the ${DEFERRED_ROOTS//,/ and } build root; running the ops for the other root only"
+elif [[ "$receipts_rc" -ne 0 ]]; then
   log "release train: a store-lane result is still unrecorded; this run does nothing else"
   exit 0
 fi
@@ -690,8 +754,6 @@ pass=0
 # Why the loop ended: drained (nothing to do), stopped (a lane's result is
 # unrecorded, or the roots aren't there), error; empty when it hit the cap.
 ended=""
-# run-ops: the roots (comma-separated) whose op this run found in use.
-DEFERRED_ROOTS=""
 while [[ "$pass" -lt "$NEXT_MAX" ]]; do
   # A tick re-checks the factory pause before every \`next\` after the first:
   # a store lane or a root install can run for many minutes, and the operator

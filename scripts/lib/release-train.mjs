@@ -290,6 +290,9 @@ export function createGitRepo({ repoRoot = SCRIPT_REPO_ROOT } = {}) {
     async showFile(ref, file) {
       return out(["show", `${ref}:${file}`]);
     },
+    async fileExists(ref, file) {
+      return lines(await out(["ls-tree", "--name-only", ref, "--", file])).length > 0;
+    },
     async tagsPointingAt(sha, pattern) {
       return lines(await out(["tag", "--points-at", sha, "--list", pattern]));
     },
@@ -510,6 +513,7 @@ export function createDefaultDeps({ repoRoot = SCRIPT_REPO_ROOT, env = process.e
       promote: (id, { dryRun = false } = {}) => vercelRelease.promote(id, { ...vopts, dryRun }),
       ensureStaged: ({ dryRun = false } = {}) => vercelRelease.ensureStaged({ ...vopts, dryRun }),
       currentProductionSha: () => vercelRelease.currentProductionSha(vopts),
+      currentProduction: () => vercelRelease.currentProduction(vopts),
       getProject: () => vercelRelease.getProject(vopts),
       setAutoAssign: (value) => vercelRelease.setAutoAssign(value, vopts),
     },
@@ -1225,6 +1229,13 @@ async function recut(state, train, ctx, reason, { cutRequested = false } = {}) {
 async function recutCheck(state, train, ctx) {
   if (train.approval) return null;
   const { repo } = ctx.deps;
+  // Until approval the train's cards are exactly the On Beta column: a card
+  // the operator pulls out is not announced with it. Read it before
+  // origin/main: a card reaches On Beta only after its PR merged into main
+  // (factory --release, drive-issue's merged check), so every card listed here
+  // was merged before the fetch below and the app-change check covers it. A
+  // card that moves later waits for the next pass.
+  const cards = await onBetaCards(ctx, train);
   await repo.fetchMain();
   const head = await requireHead(ctx);
   if (head !== train.cutSha) {
@@ -1249,9 +1260,6 @@ async function recutCheck(state, train, ctx) {
       );
     }
   }
-  // Until approval the train's cards are exactly the On Beta column: a card
-  // the operator pulls out is not announced with it.
-  const cards = await onBetaCards(ctx, train);
   const fresh = cards.filter((c) => !train.cards.includes(c.number));
   const gone = train.cards.filter((n) => !cards.some((c) => c.number === n));
   if (fresh.length) {
@@ -1485,24 +1493,20 @@ async function startBuilding(state, train, ctx, sha) {
 async function migrationsHash(ctx, sha, files) {
   const parts = [];
   for (const f of files) {
-    let sql;
-    try {
-      sql = hashText(await ctx.deps.repo.showFile(sha, f));
-    } catch {
-      sql = "unreadable";
-    }
-    parts.push(`${f}\0${sql}`);
+    // Each file was listed as added at <sha>, so a failed read is a git error,
+    // never an absence: the cut throws, nothing is saved, and the next tick
+    // retries.
+    parts.push(`${f}\0${hashText(await ctx.deps.repo.showFile(sha, f))}`);
   }
   return hashText(parts.join("\n"));
 }
 
 // What hosted-config-applied vouches for: supabase/config.toml at <sha>.
+// "deleted" only once git says the file is absent; a failed read throws, so the
+// cut fails and the next tick retries.
 async function configHash(ctx, sha) {
-  try {
-    return hashText(await ctx.deps.repo.showFile(sha, "supabase/config.toml"));
-  } catch {
-    return "deleted";
-  }
+  if (!(await ctx.deps.repo.fileExists(sha, "supabase/config.toml"))) return "deleted";
+  return hashText(await ctx.deps.repo.showFile(sha, "supabase/config.toml"));
 }
 
 // The bump PR's squash commit is the cut, and it carries whatever else merged
@@ -1757,6 +1761,12 @@ async function becomeReady(state, train, ctx) {
   train.armedAt = null;
   ctx.log(`release train #${train.issue}: the candidates are ready`);
   await syncBody(state, ctx);
+  // Arm at publication, because this may be the tick's last pass. The body
+  // already shows the candidates, so an issue in Approved here was dragged
+  // before them, and handleReady still sends it back.
+  const item = await ctx.deps.board.itemFor(train.issue);
+  if (item?.itemId) train.itemId = item.itemId;
+  if (item?.status !== COLUMN.approved) train.armedAt = ctx.iso();
   await commentOnce(train, ctx, `ready:${train.recuts ?? 0}`, readyComment(train));
   return cont("candidates ready");
 }
@@ -1894,7 +1904,15 @@ async function handleReady(state, train, ctx, issue) {
     await commentOnce(train, ctx, `early-approval:${train.recuts ?? 0}`, earlyApprovalComment());
     return null;
   }
-  const unmet = unmetGates({ train, labels: issue.labels });
+  // A gate label must still be on after the train saw Approved. A label added
+  // since the tick's read isn't bound by syncGateLabels yet, so only labels
+  // present in both reads count. Gate-less trains make no extra call.
+  let labels = issue.labels;
+  if ((train.migrations ?? []).length || train.hostedConfig) {
+    const fresh = (await ctx.deps.github.issue(train.issue))?.labels ?? [];
+    labels = labels.filter((l) => fresh.includes(l));
+  }
+  const unmet = unmetGates({ train, labels });
   if (unmet.length) {
     ctx.log(
       `#${train.issue} is in Approved, but gates are open: ${unmet.map((u) => u.key).join(", ")}`,
@@ -2804,9 +2822,11 @@ export async function bootstrap(state, ctx, opts) {
   let deploymentId = null;
   if (opts.webFromVercel) {
     if (webSha) throw new Error("pass --web-sha or --web-from-vercel, not both");
-    const project = await vercel.getProject();
-    deploymentId = project.productionDeploymentId ?? null;
-    webSha = project.productionSha ?? (await vercel.currentProductionSha());
+    // The deployment that still serves drafto.eu: during a pending promote
+    // Vercel already names the target, which isn't live yet.
+    const cur = await vercel.currentProduction();
+    webSha = cur.sha;
+    deploymentId = cur.deploymentId ?? null;
     if (!webSha) throw new Error("Vercel reports no production commit");
   }
   if (!webSha) throw new Error("bootstrap requires --web-sha <sha> or --web-from-vercel");
@@ -3046,6 +3066,9 @@ export async function promoteWebNow(state, ctx) {
   const r = await promoteWeb(state, train, ctx, { override: true });
   if (ctx.dryRun) return { promoted: false, dryRun: true, log: ctx.logs };
   if (!train.stores.web?.promotedAt) {
+    // The CLI saves only after a normal return, so keep this attempt's count
+    // and error on disk, or manual retries never reach storeMaxAttempts.
+    await ctx.save();
     throw new Error(
       `the Vercel promote failed: ${train.stores.web?.lastError ?? "see the log"}${train.state !== before ? " (the train is blocked)" : ""}`,
     );

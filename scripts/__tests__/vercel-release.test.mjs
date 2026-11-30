@@ -14,6 +14,7 @@ import {
   VERCEL_TEAM_ID,
   VercelApiError,
   _setFetchForTests,
+  currentProduction,
   currentProductionSha,
   ensureStaged,
   findProductionDeploymentForSha,
@@ -1409,6 +1410,11 @@ describe("currentProductionSha", () => {
       ]);
       assert.equal(await currentProductionSha(OPTS), OTHER_SHA);
       assert.deepEqual(calls.map(key), ["GET " + PROJECT_PATH, "GET /v13/deployments/dpl_prod1"]);
+      // The deployment id matches the SHA: the one drafto.eu still serves.
+      assert.deepEqual(await currentProduction(OPTS), {
+        sha: OTHER_SHA,
+        deploymentId: "dpl_prod1",
+      });
     });
   }
 
@@ -1457,6 +1463,34 @@ describe("currentProductionSha", () => {
       ],
     ]);
     assert.equal(await currentProductionSha(OPTS), SHA);
+  });
+
+  it("currentProduction names the production target's id and SHA in the steady state", async () => {
+    installFetch([
+      [
+        "GET " + PROJECT_PATH,
+        () =>
+          response(
+            200,
+            project({ prodId: "dpl_cand1", prodSha: SHA, aliasRequest: aliasJob("succeeded") }),
+          ),
+      ],
+    ]);
+    assert.deepEqual(await currentProduction(OPTS), { sha: SHA, deploymentId: "dpl_cand1" });
+  });
+
+  it("currentProduction is all null after a failed alias job", async () => {
+    installFetch([
+      [
+        "GET " + PROJECT_PATH,
+        () =>
+          response(
+            200,
+            project({ prodId: "dpl_cand1", prodSha: SHA, aliasRequest: aliasJob("failed") }),
+          ),
+      ],
+    ]);
+    assert.deepEqual(await currentProduction(OPTS), { sha: null, deploymentId: null });
   });
 
   it("ignores an unfinished alias job for a deployment that is not production", async () => {

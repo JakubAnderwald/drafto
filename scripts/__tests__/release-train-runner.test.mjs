@@ -20,6 +20,7 @@ import {
   chmodSync,
   rmSync,
   statSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -54,6 +55,11 @@ if (process.env.STUB_KILL_RUNNER === sub) {
   const pid = Number(readFileSync(dir + "/repo/logs/release-train.runner.lock/pid", "utf8"));
   process.kill(pid, process.env.STUB_KILL_SIGNAL ?? "SIGTERM");
   process.exit(1);
+}
+// STUB_STEAL_LOCK=1: another run took the lock while this one ran (its own
+// lock reaped meanwhile), so the lock now holds that run's pid.
+if (sub === "next" && process.env.STUB_STEAL_LOCK === "1") {
+  writeFileSync(dir + "/repo/logs/release-train.runner.lock/pid", "1\\n");
 }
 if (sub === "next") {
   const script = JSON.parse(readFileSync(dir + "/next.json", "utf8"));
@@ -463,6 +469,35 @@ describe("release-train.sh: switches", () => {
       false,
       "released on exit",
     );
+  });
+
+  it("never takes over a lock another run is still taking, until it is a minute old", () => {
+    const t = layout();
+    const lock = join(t.repo, "logs", "release-train.runner.lock");
+    // Taken, but no pid written yet.
+    mkdirSync(lock, { recursive: true });
+    let r = runRunner(t, { next: [storeLane()] });
+    assert.equal(r.status, 0);
+    assert.deepEqual(r.train, []);
+    assert.match(r.stdout, /another run is taking the lock; exiting/);
+    assert.ok(existsSync(lock), "the claim is left alone");
+    // A claim that never got its pid within a minute: its run died taking it.
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(lock, old, old);
+    r = runRunner(t, { next: [] });
+    assert.equal(r.train.length, 1);
+    assert.equal(existsSync(lock), false, "taken, then released on exit");
+    assert.equal(existsSync(`${lock}.reap`), false, "the reap guard is gone");
+  });
+
+  it("leaves a lock another run holds on exit", () => {
+    const t = layout();
+    const lock = join(t.repo, "logs", "release-train.runner.lock");
+    const r = runRunner(t, { next: [], env: { STUB_STEAL_LOCK: "1" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.train.length, 1);
+    assert.ok(existsSync(lock), "not this run's to remove");
+    assert.equal(readFileSync(join(lock, "pid"), "utf8"), "1\n");
   });
 });
 
@@ -1221,6 +1256,73 @@ describe("release-train.sh run-ops: the operator's queued ops", () => {
       r.stdout,
       /run-ops: the ops for the mobile build root stay queued while it is in use.*run-ops` again once it is free/,
     );
+  });
+
+  // A macOS op an earlier run started, still running (run-with-timeout.mjs
+  // running that very command), with its receipt kept.
+  function liveMacReceipt(t) {
+    const args = pauseMac().action.args;
+    const child = startProcess(process.execPath, [
+      "-e",
+      "setTimeout(() => {}, 60000)",
+      "run-with-timeout.mjs",
+      "900",
+      "pnpm",
+      ...args,
+    ]);
+    mkdirSync(join(t.repo, "logs", "release-train"), { recursive: true });
+    writeFileSync(
+      storeReceipt(t, "op_2"),
+      JSON.stringify({
+        id: "op:2",
+        op: "phased",
+        platform: "macos",
+        command: `pnpm ${args.join(" ")}`,
+        log: join(t.repo, "logs", "release-train", "store-macos-phased-x.log"),
+        before: { issue: null, state: null, store: null },
+        lanePid: child.pid,
+        rc: null,
+      }),
+    );
+    return child;
+  }
+
+  it("runs the other root's ops past a lane an earlier run started that still runs", async () => {
+    const t = layout();
+    const child = liveMacReceipt(t);
+    const r = runRunner(t, { args: ["run-ops"], next: [halt(), { action: null, log: [] }] });
+    await stop(child);
+    assert.equal(r.status, 0, r.stderr);
+    const nexts = r.train.filter((a) => a[0] === "next");
+    assert.deepEqual(nexts[0], ["next", "--ops-only", "1", "--skip-roots", "desktop"]);
+    assert.deepEqual(
+      r.pnpm.map((l) => l.split("|")[1]),
+      ["release:halt:android version_code:95"],
+    );
+    assert.deepEqual(
+      r.train.filter((a) => a[0] === "record-store-lane").map((a) => flagOf(a, "id")),
+      ["halt:95"],
+      "the running lane is not recorded",
+    );
+    assert.ok(existsSync(storeReceipt(t, "op_2")), "its receipt is kept");
+    assert.match(
+      r.stdout,
+      /still runs in the desktop build root; running the ops for the other root only/,
+    );
+    assert.match(r.stdout, /the ops for the desktop build root stay queued/);
+  });
+
+  it("still does nothing when another receipt is unreadable", async () => {
+    const t = layout();
+    const child = liveMacReceipt(t);
+    writeFileSync(storeReceipt(t, "op_1"), "{not json");
+    const r = runRunner(t, { args: ["run-ops"], next: [halt()] });
+    await stop(child);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.train.some((a) => a[0] === "next"));
+    assert.deepEqual(r.pnpm, []);
+    assert.match(r.stdout, /unreadable store-lane receipt/);
+    assert.match(r.stdout, /a store-lane result is still unrecorded; this run does nothing else/);
   });
 
   it("stops rather than retry an op for a root it already found in use", () => {
