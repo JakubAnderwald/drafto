@@ -12,7 +12,7 @@ app remains fully functional without a network connection.
 
 Shipped on iOS, Android, and macOS. The web app is not part of this sync loop —
 it reads and writes Supabase directly. Mobile and desktop share the same
-WatermelonDB schema (version 2), the same row mappers, and the same
+WatermelonDB schema (version 4), the same row mappers, and the same
 `synchronize()` driver, so sync behavior is identical on all three native
 platforms. `DatabaseProvider` owns sync scheduling ([ADR-0048](../adr/0048-local-writes-trigger-debounced-sync.md)).
 A sync runs on login, app-foreground, network reconnect, every 30 s when there
@@ -366,6 +366,10 @@ it. This file is hand-maintained, not generated: when a column changes, update
   `toVersion`.
 - Add or update the corresponding Supabase migration under `supabase/migrations/`
   so the server row shape still matches what the mappers expect.
+- Exception: a local-only derived column (such as `notes.content_text`, the
+  searchable text of `content`, [ADR-0110](../adr/0110-native-search-derived-content-text.md))
+  has no Supabase column. The pull mapper derives it, and the push functions'
+  explicit column lists must keep it out.
 - Never remove a column in a single release — downlevel clients will crash when
   they receive an unknown field. Add in one release, stop reading in the next,
   drop one after.

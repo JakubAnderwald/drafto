@@ -1,6 +1,6 @@
 # Search
 
-**Status:** shipped **Updated:** 2026-10-13
+**Status:** shipped **Updated:** 2026-11-30
 
 ## What it is
 
@@ -13,60 +13,66 @@ On mobile, Search opens as a modal. On iOS that is a sheet, and a note opened fr
 Shipped on all four platforms (web, iOS, Android, macOS).
 
 - **Web**: `GET /api/notes/search?q=...` calls the `search_notes` Postgres RPC. The search overlay debounces input at 300 ms and cancels in-flight requests via `AbortController`.
-- **Mobile and desktop**: search runs entirely against the local WatermelonDB using `Q.like` across `notes.title`, `notes.content`, and joined `notebooks.name`. No network round-trip, so it works fully offline.
+- **Mobile and desktop**: search runs entirely against the local WatermelonDB using `Q.like` across `notes.title`, `notes.content_text`, and joined `notebooks.name`. `content_text` is a local-only column (schema v4) holding the note's visible text, extracted from the BlockNote JSON in `notes.content` by the shared `extractTextFromContent`, so structural tokens such as `paragraph`, `default` or `textColor` never match ([ADR-0110](../adr/0110-native-search-derived-content-text.md)). The hook (`use-search.ts`, identical in both apps) waits 300 ms after the last keystroke before querying and returns at most 50 notes, ordered `updated_at desc`, like web. No network round-trip, so it works fully offline.
 - **Server implementation** (web): `extract_text_from_jsonb` recursively pulls `$.**.text` from the BlockNote/TipTap JSONB and `search_notes` ILIKEs against title, extracted text, and notebook name. Results are `auth.uid()`-scoped via `security invoker`, capped at 50, ordered title-match → notebook-match → content-match → `updated_at desc`.
 - **Not** `tsvector`/GIN. Plain `ILIKE` with no index — see ADR 0012 for the rationale and revisit conditions.
 - Snippets: the server returns a ~100-char substring centered on the first content hit.
 
 ## Code paths
 
-| Concern                                        | Path                                                                                              |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Search RPC + JSONB text extraction             | `supabase/migrations/20260314000001_search_function.sql`                                          |
-| Extend search to notebook titles               | `supabase/migrations/20260320000001_search_notebook_titles.sql`                                   |
-| Web API route                                  | `apps/web/src/app/api/notes/search/route.ts`                                                      |
-| Web search overlay UI (debounced, cancelable)  | `apps/web/src/components/search/search-overlay.tsx`                                               |
-| Web overlay invocation + notebook list         | `apps/web/src/components/layout/app-shell.tsx`                                                    |
-| Mobile search tab screen                       | `apps/mobile/app/search.tsx`                                                                      |
-| Mobile search hook (WatermelonDB `Q.like`)     | `apps/mobile/src/hooks/use-search.ts`                                                             |
-| Desktop search overlay                         | `apps/desktop/src/components/search/search-overlay.tsx`                                           |
-| Desktop search hook                            | `apps/desktop/src/hooks/use-search.ts`                                                            |
-| Shared text extractor (parity with server RPC) | `packages/shared/src/editor/extract-text.ts`                                                      |
-| Web unit test (API + validation)               | `apps/web/__tests__/unit/notes-search.test.ts`                                                    |
-| Web integration test (overlay)                 | `apps/web/__tests__/integration/search-overlay.test.tsx`                                          |
-| Web E2E                                        | `apps/web/e2e/search.spec.ts`                                                                     |
-| Mobile sheet close buttons (iOS)               | `apps/mobile/app/_layout.tsx`, `apps/mobile/src/components/navigation/header-close-button.tsx`    |
-| Mobile unit test                               | `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/mobile/__tests__/screens/search.test.tsx` |
-| Mobile E2E                                     | `apps/mobile/e2e/search.yaml` (Android), `apps/mobile/e2e/ios-only/search.yaml` (iOS)             |
-| Desktop tests                                  | `apps/desktop/__tests__/hooks/use-search.test.ts`, `__tests__/components/search-overlay.test.tsx` |
+| Concern                                        | Path                                                                                                |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Search RPC + JSONB text extraction             | `supabase/migrations/20260314000001_search_function.sql`                                            |
+| Extend search to notebook titles               | `supabase/migrations/20260320000001_search_notebook_titles.sql`                                     |
+| Web API route                                  | `apps/web/src/app/api/notes/search/route.ts`                                                        |
+| Web search overlay UI (debounced, cancelable)  | `apps/web/src/components/search/search-overlay.tsx`                                                 |
+| Web overlay invocation + notebook list         | `apps/web/src/components/layout/app-shell.tsx`                                                      |
+| Mobile search tab screen                       | `apps/mobile/app/search.tsx`                                                                        |
+| Mobile search hook (WatermelonDB `Q.like`)     | `apps/mobile/src/hooks/use-search.ts`                                                               |
+| Native searchable text (`notes.content_text`)  | `apps/{mobile,desktop}/src/db/content-text.ts`, set at every local `content` write and in `sync.ts` |
+| Native backfill of `content_text` (per launch) | `apps/{mobile,desktop}/src/db/backfill-content-text.ts`, started by `database-provider.tsx`         |
+| Desktop search overlay                         | `apps/desktop/src/components/search/search-overlay.tsx`                                             |
+| Desktop search hook                            | `apps/desktop/src/hooks/use-search.ts`                                                              |
+| Shared text extractor (parity with server RPC) | `packages/shared/src/editor/extract-text.ts`                                                        |
+| Web unit test (API + validation)               | `apps/web/__tests__/unit/notes-search.test.ts`                                                      |
+| Web integration test (overlay)                 | `apps/web/__tests__/integration/search-overlay.test.tsx`                                            |
+| Web E2E                                        | `apps/web/e2e/search.spec.ts`                                                                       |
+| Mobile sheet close buttons (iOS)               | `apps/mobile/app/_layout.tsx`, `apps/mobile/src/components/navigation/header-close-button.tsx`      |
+| Mobile unit test                               | `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/mobile/__tests__/screens/search.test.tsx`   |
+| Mobile E2E                                     | `apps/mobile/e2e/search.yaml` (Android), `apps/mobile/e2e/ios-only/search.yaml` (iOS)               |
+| Desktop tests                                  | `apps/desktop/__tests__/hooks/use-search.test.ts`, `__tests__/components/search-overlay.test.tsx`   |
 
 ## Related ADRs
 
 - [0012 — Search Implementation](../adr/0012-search-implementation.md)
+- [0110 — Native Search Matches a Derived Plain-Text Column, Not Raw Note JSON](../adr/0110-native-search-derived-content-text.md)
 
 ## Cross-platform notes
 
 - **Two implementations, one UX**: web uses a server RPC, mobile/desktop use WatermelonDB queries. Keeping result ranking visually consistent is manual — the ordering rules live in two places.
 - **Offline coverage**: mobile and desktop search works offline against the local DB. Web does not. When the request fails (no network, or a non-OK response), the overlay shows "Search failed — try again" with a Retry button instead of "No notes found", and reports the failure to Sentry without the query text. Retry, or Enter in the search box while the error shows, runs the same search again.
-- **Content extraction**: the server uses `jsonb_path_query(content, 'strict $.**.text')`, mobile/desktop match against the raw JSON string with `Q.like`. A user searching for a word that only appears inside a JSON key (not a `text` value) will match on mobile/desktop but not web. This asymmetry is intentional; the canonical behavior is the server extractor.
+- **Content extraction**: the server uses `jsonb_path_query(content, 'strict $.**.text')`; mobile/desktop match `notes.content_text`, which `extractTextFromContent` fills with the same `text` values. A word that only appears inside a JSON key or prop (not a `text` value) matches nowhere. Every local write of `content` must also set `contentText` via `contentTextFor`; the per-launch backfill (raw single-column `UPDATE`, so `updated_at` and the sync state are untouched) fills rows that predate the column or that a write path missed ([ADR-0110](../adr/0110-native-search-derived-content-text.md)).
 - **Trash**: all three implementations include trashed notes in results; the UI is responsible for marking them visually.
-- **Query limits**: the web API enforces `q.length <= 200` (`MAX_SEARCH_QUERY_LENGTH` in `apps/web/src/lib/search-query.ts`), and the web overlay's input has the same `maxLength`, so a long paste is cut to 200 characters instead of failing. Mobile/desktop have no length cap; empty/whitespace queries return zero results everywhere.
+- **Query limits**: the web API enforces `q.length <= 200` (`MAX_SEARCH_QUERY_LENGTH` in `apps/web/src/lib/search-query.ts`), and the web overlay's input has the same `maxLength`, so a long paste is cut to 200 characters instead of failing. Mobile/desktop have no length cap, but debounce 300 ms and cap results at 50 like web; empty/whitespace queries return zero results everywhere, immediately.
 
 ## Modifying safely
 
 - Invariants:
   - `search_notes` is `security invoker` — it relies on RLS and `auth.uid()` scoping. Do not change to `security definer` without re-adding an explicit user filter.
-  - Result cap: 50 rows (web). Changing this requires reviewing overlay rendering and test fixtures.
+  - Result cap: 50 rows (web `search_notes`, and `SEARCH_RESULT_LIMIT` in the native `use-search.ts`). Changing this requires reviewing overlay rendering and test fixtures.
   - Rank order (titles → notebook names → content → `updated_at desc`) is user-observable and tested.
   - `extract_text_from_jsonb` must stay `immutable` to remain inlineable; breaking this will regress search latency further.
   - Mobile/desktop `sanitizeLikeString` usage prevents user input from being interpreted as `Q.like` wildcards — keep it.
+  - Mobile/desktop: any new code that writes `notes.content` locally must set `contentText = contentTextFor(content)` in the same update. `content_text` is local-only and must never be added to `pushNoteChanges`.
 - Tests that catch regressions:
   - `apps/web/__tests__/unit/notes-search.test.ts` — auth, query validation, RPC shape.
   - `apps/web/__tests__/integration/search-overlay.test.tsx` — debounce, abort, keyboard nav, the failed-search state and Retry.
   - `apps/web/e2e/search.spec.ts`, `apps/mobile/e2e/search.yaml`.
-  - `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/desktop/__tests__/hooks/use-search.test.ts`.
+  - `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/desktop/__tests__/hooks/use-search.test.ts` — debounce, result cap, `content_text` clause.
+  - `apps/{mobile,desktop}/__tests__/db/search-content-text.test.ts` — on a real LokiJS database, structural tokens don't match and body text does.
+  - `apps/{mobile,desktop}/__tests__/db/content-text.test.ts`, `backfill-content-text.test.ts`.
 - Files that must change together:
-  - Changing the JSONB content shape (see Editor brief) → update `extract_text_from_jsonb` in a new migration and the shared `extractTextFromContent`.
+  - Changing the JSONB content shape (see Editor brief) → update `extract_text_from_jsonb` in a new migration and the shared `extractTextFromContent` (native `content_text` follows it on the next write; existing rows keep the old extraction until rewritten).
   - Adding a new searchable field (e.g., tags) → new migration for `search_notes`, new column in WatermelonDB schema, updated `use-search.ts` on mobile + desktop, updated API route response typing.
   - Switching to `tsvector`/GIN (per ADR 0012's revisit conditions) → new migration, updated RPC, update ADR with a superseding entry.
 
