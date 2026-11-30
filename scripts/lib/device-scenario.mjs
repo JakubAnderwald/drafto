@@ -718,7 +718,11 @@ export function sanitizeSummary(text, secrets = {}) {
  * itself was stopped), res.scenarioSummary and the final pass's rows into
  * res.flows. Never fails phase (a); an Interrupt still stops the run.
  */
-export async function runScenario(ctx, platform, { deviceId, account, root, res }) {
+export async function runScenario(
+  ctx,
+  platform,
+  { deviceId, account, root, res, photoSeeded = false },
+) {
   const { deps, meta } = ctx;
   const sections = scenarioSectionsFor(meta.scenario?.sections, platform);
   if (!meta.knobs.scenario || sections.length === 0) return;
@@ -728,7 +732,14 @@ export async function runScenario(ctx, platform, { deviceId, account, root, res 
   let summary = null;
   try {
     const dirs = prepareScenarioDir(ctx, platform, root);
-    const session = await runSession(ctx, platform, { dirs, sections, deviceId, account, root });
+    const session = await runSession(ctx, platform, {
+      dirs,
+      sections,
+      deviceId,
+      account,
+      root,
+      photoSeeded,
+    });
     state = session.state;
     summary = session.summary;
     if (session.finalPass) {
@@ -774,7 +785,11 @@ function willRun(ctx, p) {
   return deps.fs.existsSync(meta.knobs.keystore) && avdExists(meta.knobs, deps.fs);
 }
 
-async function runSession(ctx, platform, { dirs, sections, deviceId, account, root }) {
+async function runSession(
+  ctx,
+  platform,
+  { dirs, sections, deviceId, account, root, photoSeeded = false },
+) {
   const { deps, meta } = ctx;
   const fs = deps.fs;
   const log = (line) => ctx.log(`scenario: ${platform}: ${line}`);
@@ -833,6 +848,10 @@ async function runSession(ctx, platform, { dirs, sections, deviceId, account, ro
       minutes: Math.floor(capMs / MINUTE_MS),
       examples: dirs.exampleNames.map((n) => `examples/${n}`),
       signIn: `../${SIGN_IN_WRAPPER}`,
+      // Whether the supervisor put a photo in the device's library
+      // (device-lane.mjs seedMedia): false when FACTORY_DEVICE_SEED_MEDIA=0
+      // or the seeding failed, and the prompt says what to do then.
+      galleryPhoto: photoSeeded === true,
     },
   });
 

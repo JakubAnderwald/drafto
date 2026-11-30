@@ -64,6 +64,10 @@
 //                             → stdin: the issue's comments. Writes the
 //                               scenario's iOS / Android / mobile sections for
 //                               S to F (mode 600), only when there are any.
+//   cleanup --stale [--dry-run]
+//                             → lists (dry run) or removes the dev device
+//                               account's stale test data (device-cleanup.mjs):
+//                               names and counts, never a secret.
 //   device-run --dir D --timeout-sec N -- <flows/x.yaml | --wait n>
 //                             (internal; a scenario session's bin/device-run)
 //   _supervise --run-dir D    (internal)
@@ -171,7 +175,7 @@ const REFUNDED_STOPS = new Set([
   "conflict",
 ]);
 const RETRY_STOPS = new Set(["beta-build", "memory"]);
-const BOOLEAN_FLAGS = new Set(["force-attempt", "build", "json"]);
+const BOOLEAN_FLAGS = new Set(["force-attempt", "build", "json", "stale"]);
 
 // ── knobs and paths ─────────────────────────────────────────────────────────
 
@@ -212,6 +216,11 @@ export function readDeviceKnobs(env = process.env) {
     scenario: env.FACTORY_DEVICE_SCENARIO === "1",
     scenarioRuns: positiveInt(env.FACTORY_DEVICE_SCENARIO_RUNS, 6),
     scenarioMin: positiveInt(env.FACTORY_DEVICE_SCENARIO_MIN, 30),
+    // On unless exactly "0": one photo in the device's library before the
+    // flows (seedMedia), and the dev device account cleaned after the run
+    // (device-cleanup.mjs).
+    seedMedia: env.FACTORY_DEVICE_SEED_MEDIA !== "0",
+    cleanup: env.FACTORY_DEVICE_CLEANUP !== "0",
     jdkPaths: (env.FACTORY_DEVICE_JDK_PATHS || "")
       .split(",")
       .map((p) => p.trim())
@@ -1596,6 +1605,95 @@ async function installApp(ctx, platform, artifact) {
   await quick(ctx, bins.xcrun, ["simctl", "ui", udid, "appearance", "light"]);
 }
 
+// ── media ───────────────────────────────────────────────────────────────────
+//
+// A flow that attaches a photo finds the picker empty on a fresh device ("No
+// photos or videos"), and a flow may not seed one itself: the validator
+// denies Maestro's addMedia (device-flow-validate.mjs). So the supervisor puts
+// one photo in the library after the install and before the flows: the repo's
+// own fixture, from the build root (the PR head), never a file from the run.
+
+export const MEDIA_FIXTURE = `${E2E_DIR}/fixtures/attachment-photo.jpg`;
+export const ANDROID_MEDIA_PATH = "/sdcard/Pictures/drafto-fixture.jpg";
+const SEED_MS = 2 * MINUTE_MS;
+
+function exitText(r) {
+  return r.timedOut ? "timed out" : `exited ${r.code}`;
+}
+
+/**
+ * One photo into the booted device's library. iOS: `simctl addmedia` (the
+ * simulator is erased at every boot, so seeded photos never pile up across
+ * runs). Android: `adb push` into Pictures, then a MediaStore scan, with the
+ * old scan broadcast as the fallback. Returns null when seeded, else why not,
+ * as a note for the platform's result: a missing photo is never a failure.
+ * Never throws.
+ */
+export async function seedMedia(ctx, platform, root) {
+  const { bins, deps } = ctx;
+  const file = path.join(root, MEDIA_FIXTURE);
+  try {
+    let st = null;
+    try {
+      st = deps.fs.statSync(file);
+    } catch {
+      st = null;
+    }
+    if (!st?.isFile() || st.size === 0) return "photo not seeded: the PR head has no fixture photo";
+    const opts = { timeoutMs: SEED_MS };
+    if (platform === "ios") {
+      const udid = ctx.devices.simUdid;
+      const r = await quick(ctx, bins.xcrun, ["simctl", "addmedia", udid, file], opts);
+      return r.code === 0 && !r.timedOut
+        ? null
+        : `photo not seeded: simctl addmedia ${exitText(r)}`;
+    }
+    const adb = (args) => quick(ctx, bins.adb, ["-s", EMULATOR_SERIAL, ...args], opts);
+    const push = await adb(["push", file, ANDROID_MEDIA_PATH]);
+    if (push.code !== 0 || push.timedOut) return `photo not seeded: adb push ${exitText(push)}`;
+    // `content call` catches the provider's exception, prints "Error while
+    // accessing provider" and its stack trace to stderr and still exits 0.
+    // quick() captures stdout only (stderr goes to steps.log), so the device's
+    // shell folds stderr into stdout: `2>&1` is one more word of the command
+    // line adb hands to the device's sh, not a redirect on this host.
+    const scan = await adb([
+      "shell",
+      "content",
+      "call",
+      "--uri",
+      "content://media",
+      "--method",
+      "scan_volume",
+      "--arg",
+      "external_primary",
+      "2>&1",
+    ]);
+    const printedError = /exception|error/i.test(scan.stdout ?? "");
+    if (scan.code === 0 && !scan.timedOut && !printedError) return null;
+    const why = scan.code === 0 && !scan.timedOut ? "it printed an error" : exitText(scan);
+    ctx.log(`${platform}: the MediaStore scan failed (${why}); trying the scan broadcast`);
+    const cast = await adb([
+      "shell",
+      "am",
+      "broadcast",
+      "-a",
+      "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+      "-d",
+      `file://${ANDROID_MEDIA_PATH}`,
+    ]);
+    return cast.code === 0 && !cast.timedOut
+      ? null
+      : `photo pushed but not scanned into the gallery: the broadcast ${exitText(cast)}`;
+  } catch {
+    return "photo not seeded: the seeding step failed";
+  }
+}
+
+/** A short note on a platform's device-output.json entry (rendered with its row). */
+function addNote(res, note) {
+  res.notes = [...(Array.isArray(res.notes) ? res.notes : []), note];
+}
+
 // ── Maestro ─────────────────────────────────────────────────────────────────
 
 function decodeXml(s) {
@@ -1841,11 +1939,21 @@ export function makeMaestro(
 /**
  * The run's next RUN_ID: an epoch timestamp (the E2E clean-up patterns match
  * those), from one counter kept on the run's context and started at the
- * first call's clock, so every flow of a run gets its own.
+ * first call's clock, so every flow of a run gets its own. The first and
+ * last handed out are kept (runEpochRange): the clean-up after the run
+ * removes what was named with them.
  */
 export function nextRunEpoch(ctx) {
   ctx.epochNext ??= Math.floor(ctx.deps.nowMs() / 1000);
+  ctx.epochFirst ??= ctx.epochNext;
+  ctx.epochLast = ctx.epochNext;
   return ctx.epochNext++;
+}
+
+/** {first, last}: the RUN_IDs this run handed out, or null when it handed out none. */
+export function runEpochRange(ctx) {
+  if (!Number.isInteger(ctx.epochFirst) || !Number.isInteger(ctx.epochLast)) return null;
+  return { first: ctx.epochFirst, last: ctx.epochLast };
 }
 
 /**
@@ -2107,6 +2215,8 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     await ctx.checkpoint();
     ctx.stage = `${platform}:boot`;
     deviceUp = true;
+    // From here a flow may have written to the dev account: the run cleans it.
+    ctx.devicesRan = true;
     let deviceId;
     if (platform === "android") {
       await bootEmulator(ctx);
@@ -2117,6 +2227,21 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     }
     ctx.stage = `${platform}:install`;
     await installApp(ctx, platform, artifact);
+    // A meta.json from before the knob existed has none: seeding is on.
+    // Whether the library got its photo goes to the scenario session as a
+    // run-time fact (galleryPhoto), so it never counts on a photo that isn't there.
+    let photoSeeded = false;
+    if (meta.knobs.seedMedia !== false) {
+      ctx.stage = `${platform}:media`;
+      const why = await seedMedia(ctx, platform, root);
+      if (why) {
+        addNote(res, why);
+        ctx.save();
+      }
+      photoSeeded = why === null;
+      ctx.log(`${platform}: ${why ?? "one photo seeded into the library"}`);
+      await ctx.checkpoint();
+    }
     ctx.stage = `${platform}:flows`;
     ctx.onFlow = (rows) => {
       res.flows = [...rows];
@@ -2131,7 +2256,7 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
     // device (device-scenario.mjs). Its failures never undo phase (a)'s rows.
     if (meta.knobs.scenario && meta.scenario?.sections?.length) {
       const { runScenario } = await import("./device-scenario.mjs");
-      await runScenario(ctx, platform, { deviceId, account, root, res });
+      await runScenario(ctx, platform, { deviceId, account, root, res, photoSeeded });
     }
   } catch (err) {
     if (!(err instanceof PlatformError)) throw err;
@@ -2219,9 +2344,61 @@ function makeCtx({ deps, meta, runDir, status, output, save, account, log }) {
   });
 }
 
+// The clean-up's own cap, on top of device-cleanup.mjs's internal one, so a
+// fetch that ignores its abort signal can't hold exit.json back.
+const CLEANUP_MS = 2 * MINUTE_MS;
+const CLEANUP_GRACE_MS = 15_000;
+
+/**
+ * After the devices are down: remove what this run (and, past 24 h, any
+ * earlier run) left in the dev device account (device-cleanup.mjs). Returns
+ * device-output.json's `cleanup`: counts and error lines, or {skipped}. Never
+ * throws, and nothing it returns changes the run's verdict.
+ */
+export async function cleanUpRunData(ctx, account) {
+  const { deps, meta } = ctx;
+  if (meta.knobs.cleanup === false) return { skipped: "off" };
+  if (!ctx.devicesRan) return { skipped: "nothing-ran" };
+  if (!account) return { skipped: "no-account" };
+  let timer = null;
+  try {
+    const { cleanDeviceAccount } = await import("./device-cleanup.mjs");
+    const work = cleanDeviceAccount(
+      {
+        account,
+        envText: readText(deps.fs, meta.paths.envSource),
+        range: runEpochRange(ctx),
+        stale: true,
+        timeoutMs: CLEANUP_MS,
+      },
+      { fetch: deps.fetch, nowMs: deps.nowMs, log: (line) => ctx.log(`cleanup: ${line}`) },
+    );
+    const cap = new Promise((resolve) => {
+      timer = setTimeout(
+        () => resolve({ notebooks: 0, notes: 0, files: 0, left: 0, errors: ["timed out"] }),
+        CLEANUP_MS + CLEANUP_GRACE_MS,
+      );
+      timer.unref?.();
+    });
+    const r = await Promise.race([work, cap]);
+    return {
+      notebooks: r.notebooks,
+      notes: r.notes,
+      files: r.files ?? 0,
+      left: r.left ?? 0,
+      errors: Array.isArray(r.errors) ? r.errors : [],
+    };
+  } catch {
+    return { notebooks: 0, notes: 0, files: 0, left: 0, errors: ["the clean-up failed"] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The detached supervisor: platforms one after another, devices down on every
- * exit path, device-output.json and exit.json written, the device lock released.
+ * exit path, the dev account cleaned, device-output.json and exit.json
+ * written, the device lock released.
  */
 export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {}) {
   const fs = deps.fs;
@@ -2297,6 +2474,18 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
     // Only groups confirmed gone are forgotten; housekeeping retries the rest.
     pruneGroups(runDir, deps);
     if (!meta.knobs.keepRaw) rmQuiet(fs, path.join(runDir, "private"));
+    // With the devices down, so no app can sync back what is removed. Before
+    // exit.json: housekeeping collects the run only once that exists.
+    output.runEpochs = runEpochRange(ctx);
+    output.cleanup = await cleanUpRunData(ctx, account);
+    if (output.cleanup.skipped) log(`cleanup skipped (${output.cleanup.skipped})`);
+    else {
+      log(
+        `cleanup: removed ${output.cleanup.notebooks} notebooks, ${output.cleanup.notes} notes` +
+          ` and ${output.cleanup.files} attachment files, ${output.cleanup.left} left,` +
+          ` ${output.cleanup.errors.length} errors`,
+      );
+    }
     output.finishedAt = isoSeconds(deps.now());
     save();
     writeJsonAtomic(fs, path.join(runDir, "exit.json"), {
@@ -2398,6 +2587,8 @@ export function createDeviceDeps() {
     freeDiskGb: (dir) => freeDiskGb(dir),
     expoFingerprint: realExpoFingerprint,
     cardColumn: realCardColumn,
+    // The dev account's clean-up only (device-cleanup.mjs).
+    fetch: (url, init) => globalThis.fetch(url, init),
     pid: process.pid,
   };
 }
@@ -3347,6 +3538,76 @@ export async function runSelftestBuild({ repoRoot, platform, runRoot }, deps) {
   }
 }
 
+// ── cleanup (operator one-off) ──────────────────────────────────────────────
+
+/**
+ * `cleanup --stale [--dry-run]`: the stale half of the supervisor's clean-up,
+ * by hand, with the same account file (FACTORY_DEVICE_ACCOUNT_FILE) and dev
+ * env (the checkout's apps/mobile/.env) as `start`. Lists (dry run) or
+ * removes notebooks and notes named with a 10–13 digit timestamp that nothing
+ * touched for 24 h, and their notes' attachment files. Prints names and
+ * counts, never the password or a token.
+ */
+export async function runCleanupCommand({ repoRoot, dryRun }, deps) {
+  const knobs = readDeviceKnobs(deps.env);
+  const problem = deviceAccountProblem(knobs.accountFile, deps.fs);
+  if (problem) return { text: `device account file: ${problem}\n`, exitCode: 2 };
+  const account = readDeviceAccount(knobs.accountFile, deps.fs);
+  // A real clean-up holds the device lock, as a run does through its own
+  // clean-up: a flow mustn't touch a note whose files are being removed. A
+  // dry run deletes nothing and needs no lock.
+  const lockFile = deviceLockPath(knobs);
+  if (!dryRun) {
+    if (!volumeMounted(deps.fs, knobs.volume)) {
+      return { text: `device lock: ${knobs.volume} isn't mounted\n`, exitCode: 2 };
+    }
+    let took;
+    try {
+      took = takePidLock(lockFile, deps.pid, deps);
+    } catch (err) {
+      return { text: `device lock: ${err.message}\n`, exitCode: 2 };
+    }
+    if (!took.ok) {
+      return {
+        text: `device lock: a device run holds it (pid ${took.holder ?? "?"}); try again when it ends\n`,
+        exitCode: 2,
+      };
+    }
+  }
+  let r;
+  try {
+    const { cleanDeviceAccount } = await import("./device-cleanup.mjs");
+    r = await cleanDeviceAccount(
+      {
+        account,
+        envText: readText(deps.fs, path.join(repoRoot, "apps", "mobile", ".env")),
+        range: null,
+        stale: true,
+        dryRun,
+        names: true,
+      },
+      { fetch: deps.fetch, nowMs: deps.nowMs },
+    );
+  } finally {
+    if (!dryRun) releasePidLock(lockFile, deps.pid, deps);
+  }
+  const secrets = { password: account.password };
+  const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const what =
+    `${count(r.notebooks, "notebook")}, ${count(r.notes, "note")}` +
+    ` and ${count(r.files ?? 0, "attachment file")}`;
+  const lines = [
+    dryRun
+      ? `Dry run: ${what} would be removed from the dev device account (stale: untouched for 24 h).`
+      : `Removed ${what} from the dev device account (stale: untouched for 24 h).`,
+  ];
+  for (const n of r.names?.notebooks ?? []) lines.push(`notebook  ${sanitizeLine(n, secrets)}`);
+  for (const n of r.names?.notes ?? []) lines.push(`note      ${sanitizeLine(n, secrets)}`);
+  if (r.left) lines.push(`${r.left} more left for the next run (the per-run cap).`);
+  for (const e of r.errors) lines.push(`error: ${sanitizeLine(e, secrets)}`);
+  return { text: `${lines.join("\n")}\n`, exitCode: r.errors.length ? 2 : 0 };
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 async function readStdin() {
@@ -3359,7 +3620,8 @@ const USAGE =
   "usage: device-lane.mjs <start --issue N --pr P --sha S [--platforms ios,android] [--mode smoke] " +
   "[--trigger testing|on-demand] [--force-attempt]|status|stop --issue N [--reason R]|housekeeping|" +
   "selftest [--platform android|ios] [--build]|render --run-dir D [--images F]|" +
-  "scenario-file --sha S --out F (comments on stdin)|_supervise --run-dir D> " +
+  "scenario-file --sha S --out F (comments on stdin)|cleanup --stale [--dry-run]|" +
+  "_supervise --run-dir D> " +
   "[--repo-root R] [--run-root D] [--dry-run 1] [--now ISO]";
 
 class UsageError extends Error {}
@@ -3368,10 +3630,13 @@ class UsageError extends Error {}
 export function parseArgv(argv) {
   const switches = {};
   const rest = [];
-  for (const a of argv) {
+  for (const [i, a] of argv.entries()) {
     const name = a.startsWith("--") ? a.slice(2) : null;
     if (name && BOOLEAN_FLAGS.has(name)) switches[name] = true;
-    else rest.push(a);
+    // `--dry-run` with no value (`cleanup --stale --dry-run`); `--dry-run 1` as before.
+    else if (name === "dry-run" && (i + 1 >= argv.length || argv[i + 1].startsWith("--"))) {
+      switches[name] = true;
+    } else rest.push(a);
   }
   const { flags } = parseFlags(rest);
   return { ...flags, ...switches };
@@ -3389,7 +3654,7 @@ export async function main(argv, deps = createDeviceDeps()) {
   const common = {
     repoRoot,
     runRoot: flags["run-root"] ? path.resolve(flags["run-root"]) : undefined,
-    dryRun: flags["dry-run"] === "1" || flags["dry-run"] === "true",
+    dryRun: flags["dry-run"] === true || flags["dry-run"] === "1" || flags["dry-run"] === "true",
     now: flags.now,
   };
   switch (sub) {
@@ -3483,6 +3748,10 @@ export async function main(argv, deps = createDeviceDeps()) {
         fs: deps.fs,
       });
     }
+    case "cleanup":
+      // Only the stale set by hand: a run's own range is the supervisor's.
+      if (!flags.stale) throw new UsageError("cleanup needs --stale");
+      return runCleanupCommand(common, deps);
     case "_supervise":
       if (!flags["run-dir"]) throw new UsageError("missing --run-dir");
       await runSupervise({ runDir: flags["run-dir"] }, { deps });
