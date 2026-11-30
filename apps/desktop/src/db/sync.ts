@@ -4,7 +4,12 @@ import { synchronize } from "@nozbe/watermelondb/sync";
 import type { Database as WMDatabase } from "@nozbe/watermelondb";
 import type { SyncPullResult, SyncPushResult } from "@nozbe/watermelondb/sync";
 
-import { contentUsageFromError, isContentQuotaError, isVisibleRemoteChange } from "@drafto/shared";
+import {
+  contentUsageFromError,
+  extractTextFromContent,
+  isContentQuotaError,
+  isVisibleRemoteChange,
+} from "@drafto/shared";
 import type { Database, StorageUsage } from "@drafto/shared";
 
 import { flushActivityDays, invalidateActivityDays, markAppOpened } from "@/db/activity-days";
@@ -51,6 +56,8 @@ function mapNoteRow(row: NoteRow): SyncRecord {
     user_id: row.user_id,
     title: row.title,
     content: row.content ? JSON.stringify(row.content) : null,
+    // Local-only search text (ADR-0110); pushNoteChanges never sends it.
+    content_text: row.content ? extractTextFromContent(row.content) : null,
     is_trashed: row.is_trashed,
     trashed_at: row.trashed_at ? toTimestamp(row.trashed_at) : null,
     created_at: toTimestamp(row.created_at),

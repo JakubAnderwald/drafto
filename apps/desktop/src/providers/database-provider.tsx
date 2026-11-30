@@ -9,6 +9,7 @@ import type { StorageUsage } from "@drafto/shared";
 
 import { database } from "@/db";
 import { markAppOpened } from "@/db/activity-days";
+import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { syncDatabase, SyncNetworkError } from "@/db/sync";
 import {
   processPendingUploads,
@@ -479,6 +480,13 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [sync, userId, isApproved]);
+
+  // Fill notes.content_text for notes that predate it (ADR-0110). Idempotent and
+  // cheap once every row is filled, so it runs on every launch, and it never
+  // rejects.
+  useEffect(() => {
+    void backfillNoteContentText(database);
+  }, []);
 
   // Sync when window comes to foreground
   // On macOS, AppState "active" fires when the app window gains focus
