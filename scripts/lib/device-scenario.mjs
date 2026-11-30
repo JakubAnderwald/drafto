@@ -1640,6 +1640,7 @@ export async function finalPass(
         status: "ERROR",
         durationS: 0,
         failure: `not run: ${APP_MISSING}`,
+        scenario: true,
       };
       rows.push(row);
       onRow?.(row);
@@ -1701,7 +1702,9 @@ export async function finalPass(
 /**
  * One sequence in the final pass: one row, with a line per step. Its probe
  * outputs (filtered, as the session saw them) are on the row: captured by
- * the supervisor in this pass, with no session alive.
+ * the supervisor in this pass, with no session alive. Like every final-pass
+ * row it has scenario: true, so verify-report.mjs holds it (and its step
+ * lines) back while the session runs and drops it for a cut-off session.
  */
 async function finalSequenceRow(
   ctx,
@@ -1715,6 +1718,7 @@ async function finalSequenceRow(
       status: "ERROR",
       durationS: 0,
       failure: sanitizeLine(`rejected by the validator: ${seq.errors[0] ?? "invalid"}`),
+      scenario: true,
     };
   }
   const out = await runSequence(ctx, {
@@ -1733,6 +1737,7 @@ async function finalSequenceRow(
     durationS: out.durationS ?? 0,
     failure: out.failure ?? null,
     dispatched: true,
+    scenario: true,
     steps: stepsForResult(out.steps),
   };
 }

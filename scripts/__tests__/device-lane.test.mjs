@@ -3235,6 +3235,9 @@ describe("scenario sessions", () => {
       const row = ios.flows[1];
       assert.equal(row.status, "PASS");
       assert.equal(row.dispatched, true);
+      // A final-pass row like any other: verify-report.mjs tells it by this.
+      assert.equal(row.scenario, true);
+      assert.equal(ios.flows[0].scenario, undefined);
       assert.deepEqual(
         row.steps.map((x) => [x.kind, x.label, x.status]),
         [
@@ -3328,6 +3331,9 @@ describe("scenario sessions", () => {
       const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
       assert.equal(row.status, "ERROR");
       assert.match(row.failure, /rejected by the validator/);
+      // The final pass's row, never run: the session's, not dispatched.
+      assert.equal(row.scenario, true);
+      assert.equal(row.dispatched, undefined);
     });
 
     it("a sequence's flow step may not restart the app, even in a flow it runFlows", async () => {
@@ -3671,7 +3677,11 @@ describe("scenario sessions", () => {
         rows.map((r) => r.status),
         ["ERROR", "ERROR"],
       );
-      for (const r of rows) assert.match(r.failure, /^not run: the app is no longer installed/);
+      for (const r of rows) {
+        assert.match(r.failure, /^not run: the app is no longer installed/);
+        assert.equal(r.scenario, true);
+        assert.equal(r.dispatched, undefined);
+      }
       // Probe install + recovery, then the final pass's two tries.
       assert.equal(installs, 1 + 2 + 2);
       assert.ok(!callsOf("maestro").some((c) => /final/.test(String(c.args[3]))));
