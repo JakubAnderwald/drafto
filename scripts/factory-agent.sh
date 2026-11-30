@@ -5223,11 +5223,15 @@ recover_cancelled_ci() {
 # again or compares it by id later), or the bare name for a check with no Actions job, a job no runner
 # picked up ("never": a re-run that gets a runner stops in a real step, and
 # that is no new red), a deleted one ("gone"), or one with no unfinished step.
+# With "record" as the second argument (record_ci_noop), a job no runner took
+# or a deleted one is written like an unread job instead: the no-op pass never
+# saw that check fail in a step, so a later failure in a known step must not
+# match it on the name alone.
 # Nothing when the head or the failing set is unknown. Newline, not comma: a
 # matrix job's name ("test (web, mobile)") can hold a comma, and splitting on
 # it would match the halves of a name.
 pr_ci_noop_key() {
-  local pr_view="$1" sha checks name job step entries=""
+  local pr_view="$1" mode="${2:-}" sha checks name job step entries=""
   sha=$(echo "$pr_view" | jq -r '.headRefOid // ""' 2>/dev/null || echo "")
   [[ -n "$sha" ]] || return 0
   checks=$(pr_failing_required_checks "$pr_view" | jq -r '
@@ -5238,7 +5242,8 @@ pr_ci_noop_key() {
     [[ -n "$name" ]] || continue
     step=""
     if [[ "$job" =~ ^[0-9]+$ ]]; then
-      if ! step=$(job_stopped_step "$job" 2>/dev/null); then
+      if ! step=$(job_stopped_step "$job" 2>/dev/null) \
+          || { [[ "$mode" == "record" ]] && [[ "$step" == "never" || "$step" == "gone" ]]; }; then
         entries+="$name"$'\t\t'"$job"$'\n'
         continue
       fi
@@ -5258,10 +5263,10 @@ pr_ci_noop_key() {
 # record_ci_noop <issue> <pr-view-json> — called by the noop arm on red CI.
 record_ci_noop() {
   local issue_num="$1" key
-  # A job that couldn't be read keeps its id ("<name><TAB><TAB><job id>"):
-  # ci_noop_repeat reads its step later, and never takes it for a step-less
-  # check.
-  key=$(pr_ci_noop_key "$2")
+  # A job that couldn't be read, never got a runner or was deleted keeps its id
+  # ("<name><TAB><TAB><job id>"): ci_noop_repeat reads its step later, and
+  # never takes it for a step-less check.
+  key=$(pr_ci_noop_key "$2" record)
   [[ -n "$key" ]] || return 0
   if [[ "${DRY_RUN:-0}" -eq 1 ]]; then
     log "DRY-RUN: would record ciNoop for #$issue_num ($key)"
@@ -5278,8 +5283,9 @@ record_ci_noop() {
 # some of the checks leaves red the agent already judged. Both go to
 # rerun_infra_failures, which waits while the run is in progress.
 # Per failing check, against the record's entries of the same name:
-#   - no step on either side (a check with no Actions job, a job no runner
-#     took or one deleted, a record written before ADR-0111): the same red
+#   - no step on either side (a check with no Actions job, a record written
+#     before ADR-0111; now, also a job no runner took or one deleted): the
+#     same red
 #   - a step on both sides: the same red only in the same step (ADR-0111)
 #   - a job the record couldn't read (its id in a third field) is read again now; still
 #     unreadable, it matches only the same job unread now too, and a step seen
@@ -5315,9 +5321,9 @@ ci_noop_repeat() {
       fi
     fi
     if [[ -z "$step" && "$uid" =~ ^[0-9]+$ ]]; then
-      if step=$(job_stopped_step "$uid" 2>/dev/null); then
-        [[ "$step" == "never" || "$step" == "gone" ]] && step=""
-      else
+      # Still no step for it (unreadable, no runner, deleted): it stays an
+      # unread job, which a step seen now never matches.
+      if ! step=$(job_stopped_step "$uid" 2>/dev/null) || [[ "$step" == "never" || "$step" == "gone" || -z "$step" ]]; then
         seen+="$name"$'\t\t'"$uid"$'\n'
         continue
       fi
@@ -5456,8 +5462,20 @@ clear_ci_noop() {
 # run, no fix attempt), or, the re-run budget spent too, comment once and park
 # the card in Blocked.
 recover_noop_red_ci() {
-  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5" behind
+  local issue_num="$1" item_id="$2" pr_num="$3" head_sha="$4" pr_view="$5" behind from
   behind=$(pr_behind_main "$head_sha")
+  # The compare failed on a head an update was already accepted from: the
+  # snapshot may be lagging behind the merge, and a re-run or a park would act
+  # on the head it replaced. Wait for a tick that can tell; with no update from
+  # this head, a failed compare goes on to the re-runs as before.
+  if [[ -z "$behind" ]]; then
+    from=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
+      --state-file "$STATE_FILE" 2>>"$LOG_FILE" | jq -r '.branchUpdatedFrom // ""' 2>/dev/null || echo "")
+    if [[ -n "$from" && "$from" == "$head_sha" ]]; then
+      log "Issue #$issue_num: couldn't compare PR #$pr_num with main, and an update from ${head_sha:0:12} was accepted; waiting for a tick that can tell before any re-run"
+      return 0
+    fi
+  fi
   if [[ -n "$behind" && "$behind" -gt 0 ]]; then
     log "Issue #$issue_num: PR #$pr_num is red on ${head_sha:0:12} with the checks a no-op fix pass already looked at, and $behind commit(s) behind main; updating the branch before any re-run (ADR-0111)"
     update_behind_pr "$issue_num" "$pr_num" "$head_sha" "$behind" "instead of re-running a no-op red" 1

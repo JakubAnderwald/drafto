@@ -1418,6 +1418,24 @@ EOF`,
         assert.match(repeat(SONAR(9), `${SHA_915}:SonarCloud\t${SCAN}`), /RC=2/);
       });
 
+      // CodeRabbit CLI on #956: the no-op pass never saw a check fail in a step
+      // when its job had no runner or was deleted, so the record keeps the job
+      // id, and a later failure in a known step is new to the fix agent.
+      it("record_ci_noop keeps a runnerless job's id; a later known step doesn't match it", () => {
+        const out = runBash(
+          ["pr_failing_required_checks", "job_stopped_step", "pr_ci_noop_key", "record_ci_noop"],
+          `record_ci_noop 899 ${q(SONAR(10))}`,
+          { pre: `${STEPS}\nnode() { echo "NODE $*"; }` },
+        ).stdout;
+        assert.match(
+          out,
+          new RegExp(`factory:set-issue-field 899 ciNoop ${SHA_915}:SonarCloud\t\t10 --state-file`),
+        );
+        assert.match(repeat(SONAR(8), `${SHA_915}:SonarCloud\t\t10`), /RC=1/);
+        // Still runnerless now: the same red.
+        assert.match(repeat(SONAR(10), `${SHA_915}:SonarCloud\t\t10`), /RC=0/);
+      });
+
       // CodeRabbit on #956: a record written while the job couldn't be read
       // must not turn into a name-only match for whatever fails next.
       describe("a record whose job couldn't be read when it was written", () => {
@@ -1594,6 +1612,17 @@ esac; }`,
           assert.match(out, /re-running them in bash, no Claude run \(ADR-0102\)/);
           assert.match(out, /GH run rerun 37371041547 --failed --repo JakubAnderwald\/drafto/);
         }
+      });
+
+      // CodeRabbit CLI on #956: a failed compare on a head an update was
+      // accepted from must not re-run or park that head.
+      it("waits when the compare fails on a head an update was accepted from", () => {
+        const out = recover({ behind: "", from: SHA_915 }).stdout;
+        assert.match(
+          out,
+          /couldn't compare PR #915 with main, and an update from 9b9d1c2e3f4a was accepted; waiting/,
+        );
+        assert.doesNotMatch(out, /GH run rerun|GH issue comment|TRANSITION|update-branch/);
       });
 
       // The update before In Test (ADR-0070) needs one left, or a busy main
