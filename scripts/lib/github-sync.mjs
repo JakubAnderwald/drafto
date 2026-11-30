@@ -346,20 +346,34 @@ export function resolveReleaseTrainStatePath(options = {}) {
 
 // Pure (bar `exists`): the file resolveReleaseTrainStatePath picks, plus
 // `missingMeansOff`: whether a missing file there proves the train never ran.
-// It does for an explicit or env path, and for a factory checkout that is
-// there (mounted) without the file. It doesn't when the factory checkout
-// itself is missing: the build volume is locked or unmounted (ADR-0060), so
-// the file the factory keeps can't be read, and the train may well have
-// drafto.eu staged. The local fallback is then read only if it exists.
+// It does for an explicit or env path only when that path's directory
+// exists: a pin into the factory checkout on a locked or unmounted build
+// volume can't be read either. It does for a factory checkout that is there
+// (mounted) without the file. It doesn't when the factory checkout itself is
+// missing: the build volume is locked or unmounted (ADR-0060), so the file
+// the factory keeps can't be read, and the train may well have drafto.eu
+// staged. The local fallback is then read only if it exists.
 export function resolveReleaseTrainStateSource({
   file,
   env = process.env,
   exists = existsSync,
 } = {}) {
   const explicit = nonEmptyString(file);
-  if (explicit) return { path: explicit, source: "explicit", missingMeansOff: true };
+  if (explicit) {
+    return {
+      path: explicit,
+      source: "explicit",
+      missingMeansOff: Boolean(exists(path.dirname(explicit))),
+    };
+  }
   const fromEnv = nonEmptyString(env?.DRAFTO_RELEASE_TRAIN_STATE_FILE);
-  if (fromEnv) return { path: fromEnv, source: "env", missingMeansOff: true };
+  if (fromEnv) {
+    return {
+      path: fromEnv,
+      source: "env",
+      missingMeansOff: Boolean(exists(path.dirname(fromEnv))),
+    };
+  }
   const volume = nonEmptyString(env?.DRAFTO_BUILDS_VOLUME_DIR);
   const checkout =
     nonEmptyString(env?.DRAFTO_FACTORY_CHECKOUT) ??

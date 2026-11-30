@@ -1591,7 +1591,7 @@ The store-lanes PR (`feat(release): store promote, rollout and status lanes for 
 
 7. **Go live.** Remove `FACTORY_TRAIN_DRY_RUN` from the plist (or set it to `0`) and reload. The dry-run train re-cuts with real candidates ("🔁 **The dry run is over.**") and needs a fresh Approved drag.
 
-The support agent finds the factory checkout's state file by itself while the build volume is mounted. To pin it, set `DRAFTO_RELEASE_TRAIN_STATE_FILE` in the support agent's plist. `node scripts/lib/github-sync.mjs release-train-enabled` shows which file it reads and what it decided.
+The support agent finds the factory checkout's state file by itself while the build volume is mounted. To pin it, set `DRAFTO_RELEASE_TRAIN_STATE_FILE` in the support agent's plist. The pin keeps the locked-volume protection: while the file's directory is missing, the state reads as unverifiable, not off. `node scripts/lib/github-sync.mjs release-train-enabled` shows which file it reads and what it decided.
 
 ### Cut-over checklist
 

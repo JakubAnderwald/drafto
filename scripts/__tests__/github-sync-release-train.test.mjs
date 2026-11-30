@@ -115,18 +115,25 @@ describe("resolveReleaseTrainStatePath (pure)", () => {
 
   it("says whether a missing file proves the train is off", () => {
     const checkout = "/Volumes/DraftoFactory/drafto-factory";
-    assert.deepEqual(lib.resolveReleaseTrainStateSource({ file: "/x/f.json", exists: never }), {
-      path: "/x/f.json",
-      source: "explicit",
-      missingMeansOff: true,
-    });
-    assert.deepEqual(
-      lib.resolveReleaseTrainStateSource({
-        env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/x/e.json" },
-        exists: never,
-      }),
-      { path: "/x/e.json", source: "env", missingMeansOff: true },
-    );
+    // A named file proves "off" by its absence only when its directory is
+    // there: a pin onto a locked build volume can't be read.
+    for (const [exists, missingMeansOff] of [
+      [never, false],
+      [(p) => p === "/x", true],
+    ]) {
+      assert.deepEqual(lib.resolveReleaseTrainStateSource({ file: "/x/f.json", exists }), {
+        path: "/x/f.json",
+        source: "explicit",
+        missingMeansOff,
+      });
+      assert.deepEqual(
+        lib.resolveReleaseTrainStateSource({
+          env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/x/e.json" },
+          exists,
+        }),
+        { path: "/x/e.json", source: "env", missingMeansOff },
+      );
+    }
     assert.deepEqual(
       lib.resolveReleaseTrainStateSource({ env: {}, exists: (p) => p === checkout }),
       {
@@ -303,6 +310,18 @@ describe("getReleaseTrainStatus", () => {
     }
   });
 
+  it("pinned path on an unreachable volume: unverifiable, never ships", async () => {
+    const file = path.join(tmpDir, "locked-volume", "drafto-factory", "logs", "release-train.json");
+    const out = await lib.getReleaseTrainStatus({ env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: file } });
+    assert.deepEqual(out, {
+      enabled: true,
+      webStaged: true,
+      webShipsOnMerge: false,
+      path: file,
+      unverifiable: true,
+    });
+  });
+
   it("resolves the factory checkout's file through env", async () => {
     const checkout = path.join(tmpDir, "drafto-factory");
     await fsp.mkdir(path.join(checkout, "logs"), { recursive: true });
@@ -450,6 +469,19 @@ describe("github-sync CLI — release train", () => {
       webStaged: false,
       webShipsOnMerge: true,
       path: file,
+    });
+  });
+
+  it("release-train-enabled with a file on an unreachable volume is unverifiable", () => {
+    const file = path.join(tmpDir, "locked-volume", "drafto-factory", "logs", "release-train.json");
+    const r = run(["release-train-enabled", "--train-state-file", file]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), {
+      enabled: true,
+      webStaged: true,
+      webShipsOnMerge: false,
+      path: file,
+      unverifiable: true,
     });
   });
 

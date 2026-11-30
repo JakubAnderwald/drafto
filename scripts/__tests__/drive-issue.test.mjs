@@ -443,6 +443,51 @@ describe("claim", () => {
   it("refuses a closed issue", async () => {
     await assert.rejects(world({ state: "CLOSED" }).driver.claim(42), /not OPEN/);
   });
+
+  // Once the Release issue is approved the train's card list is fixed, and the
+  // train closes each card and moves it to Released whatever its labels say.
+  const approvedTrain = (over = {}) => ({
+    enabled: true,
+    train: { issue: 900, state: "releasing", approval: { at: "t" }, cards: [42], ...over },
+  });
+
+  it("refuses an On Beta card an approved train ships, even forced or with the train paused", async () => {
+    for (const enabled of [true, false]) {
+      for (const force of [false, true]) {
+        const w = world({
+          status: "On Beta",
+          factoryTrainState: { ...approvedTrain(), enabled },
+        });
+        await assert.rejects(w.driver.claim(42, { force }), /approved release train #900/);
+        assert.ok(
+          !w.calls.some((c) => c.includes(`--add-label ${DRIVER_LABEL}`)),
+          "no label on a refusal",
+        );
+        assert.equal(w.comments.length, 0);
+      }
+    }
+  });
+
+  it("claims an On Beta card before approval, in a dry run, or outside the train", async () => {
+    for (const train of [{ approval: null }, { simulated: true }, { cards: [7] }]) {
+      const w = world({ status: "On Beta", factoryTrainState: approvedTrain(train) });
+      const r = await w.driver.claim(42);
+      assert.equal(r.already, false, JSON.stringify(train));
+      assert.ok(w.issue.labels.includes(DRIVER_LABEL));
+    }
+  });
+
+  it("lets --force past an approved train only in this checkout's fallback copy", async () => {
+    const refused = world({ status: "On Beta", trainState: approvedTrain() });
+    await assert.rejects(
+      refused.driver.claim(42),
+      /approved release train #900 \(\/repo\/logs\/release-train\.json\).*--force overrides it/,
+    );
+    const forced = world({ status: "On Beta", trainState: approvedTrain() });
+    const r = await forced.driver.claim(42, { force: true });
+    assert.equal(r.already, false);
+    assert.ok(forced.issue.labels.includes(DRIVER_LABEL));
+  });
 });
 
 describe("move and log", () => {
@@ -823,6 +868,8 @@ describe("the production release train (FACTORY_TRAIN)", () => {
       path: null,
       paths: [FACTORY_FILE, LOCAL_FILE],
       releaseIssue: null,
+      approvedTrainCards: [],
+      authoritative: false,
     });
     // Only this checkout's file (a checkout off the Mac mini): it counts.
     files[LOCAL_FILE] = JSON.stringify(ON);
@@ -843,6 +890,36 @@ describe("the production release train (FACTORY_TRAIN)", () => {
       { known: true, enabled: false, path: FACTORY_FILE, releaseIssue: null },
       "only a real true is on",
     );
+  });
+
+  it("lists an approved train's cards, and says whether the factory's file was read", () => {
+    const files = {};
+    const read = (p) => {
+      if (!(p in files)) throw new Error("ENOENT");
+      return files[p];
+    };
+    const at = () => readTrainState({ repoRoot: "/repo", readFile: read });
+    const train = (over) => ({
+      enabled: true,
+      train: { issue: 900, cards: [42, "x", 7], ...over },
+    });
+    files[FACTORY_FILE] = JSON.stringify(train({}));
+    assert.deepEqual(at().approvedTrainCards, [], "not approved yet");
+    assert.equal(at().authoritative, true);
+    files[FACTORY_FILE] = JSON.stringify(train({ approval: { at: "t" }, simulated: true }));
+    assert.deepEqual(at().approvedTrainCards, [], "a dry run never closes a card");
+    files[FACTORY_FILE] = JSON.stringify(train({ approval: { at: "t" } }));
+    assert.deepEqual(at().approvedTrainCards, [42, 7]);
+    delete files[FACTORY_FILE];
+    files[LOCAL_FILE] = JSON.stringify(train({ approval: { at: "t" } }));
+    assert.deepEqual(at().approvedTrainCards, [42, 7]);
+    assert.equal(at().authoritative, false, "only this checkout's fallback copy");
+    const override = readTrainState({
+      repoRoot: "/repo",
+      env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: "/o.json" },
+      readFile: () => JSON.stringify(train({ approval: { at: "t" } })),
+    });
+    assert.equal(override.authoritative, true);
   });
 
   it("never lets a stale copy in this checkout outvote the factory's file", () => {

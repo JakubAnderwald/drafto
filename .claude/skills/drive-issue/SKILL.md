@@ -54,6 +54,8 @@ Write bodies to files in the scratchpad and pass `--body-file`.
 
    Use `claim --force` only after they say so. A CodeRabbit CLI review the factory started earlier can still post threads on the PR after the claim. Answer them like any other review thread.
 
+   `claim` refuses an On Beta card that an approved release train ships, even with `--force`: the train will close it and move it to Released, so follow-up work goes on a new card. Only when the refusal names this checkout's copy of the train state (a checkout off the Mac mini, which can be stale) does `--force` override it. Before approval, a claim just drops the card from the train.
+
    A Release issue (the `release-train` label) is not a card: every `drive-issue.mjs` command that writes (`claim`, `move`, `log`, `release` and the rest) refuses it, even with `--force`. The release train drives it, and the operator approves production by dragging it to **Approved** on the board.
 
 2. Make the worktree from the primary checkout on branch **`factory/issue-<n>`**. It must be this name, or the factory can't take the card back.

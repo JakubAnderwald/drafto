@@ -493,9 +493,12 @@ export function trainStatePaths({ repoRoot, env = {} } = {}) {
 }
 
 // The release train's state as a session can see it: {known, enabled, path,
-// paths, releaseIssue}, from the first of trainStatePaths() that parses as a
-// JSON object. `known` is false when none does; then `enabled` is false too,
-// and the caller says so rather than guess.
+// paths, releaseIssue, approvedTrainCards, authoritative}, from the first of
+// trainStatePaths() that parses as a JSON object. `known` is false when none
+// does; then `enabled` is false too, and the caller says so rather than guess.
+// `approvedTrainCards` lists the cards an approved (not simulated) train
+// ships; `authoritative` is false when only this checkout's fallback copy
+// was read.
 
 export function readTrainState({
   repoRoot,
@@ -518,9 +521,22 @@ export function readTrainState({
       path,
       paths,
       releaseIssue: Number.isInteger(issue) && issue > 0 ? issue : null,
+      approvedTrainCards:
+        data.train?.approval && !data.train?.simulated && Array.isArray(data.train?.cards)
+          ? data.train.cards.filter((n) => Number.isInteger(n))
+          : [],
+      authoritative: path === paths[0],
     };
   }
-  return { known: false, enabled: false, path: null, paths, releaseIssue: null };
+  return {
+    known: false,
+    enabled: false,
+    path: null,
+    paths,
+    releaseIssue: null,
+    approvedTrainCards: [],
+    authoritative: false,
+  };
 }
 
 // Handing a card forward past a human gate needs that gate's approval in the
@@ -788,6 +804,23 @@ export function createDriver({
           `\`node scripts/lib/implement-lane.mjs status --issue ${issue}\` lists no run, ` +
           "then re-run with --force. A detached run that ends while the card is claimed is held, not collected.",
       );
+    }
+    // Before approval a claim just drops an On Beta card from the train. Once
+    // the train is approved its card list is fixed, and the train will close
+    // the card and move it to Released whatever its labels say, so a claim
+    // then is refused (paused train or not). Only this checkout's fallback
+    // copy, which can be stale, yields to --force.
+    if (c.status === "On Beta") {
+      const t = train();
+      if (t.known && t.approvedTrainCards.includes(issue) && (t.authoritative || !force)) {
+        throw new DriveError(
+          `#${issue} ships with approved release train #${t.releaseIssue} (${t.path}): the train will post its "Now live", close it and move it to Released. ` +
+            "Its change is already in the approved builds; open a new card for follow-up work, or wait until the train finishes." +
+            (t.authoritative
+              ? ""
+              : " This is this checkout's copy of the train state, not the factory's; --force overrides it if that copy is stale."),
+        );
+      }
     }
     // Label first, so the factory never sees the card on the board unclaimed.
     await gh(["issue", "edit", String(issue), "--repo", REPO, "--add-label", DRIVER_LABEL]);

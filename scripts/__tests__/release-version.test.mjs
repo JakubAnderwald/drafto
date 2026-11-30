@@ -1,4 +1,4 @@
-import { describe, it, afterEach, beforeEach } from "node:test";
+import { describe, it, after, afterEach, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -454,14 +454,95 @@ describe("openBumpPr", () => {
   let dir;
   let origin;
   let repo;
-  let savedGlobalConfig;
+  // Git plumbing variables that a hook (pre-commit, pre-push, a worktree) sets.
+  // The fixture's git, sh() and the code under test (through fakeExec's real
+  // git) all inherit process.env. Left in place, `git init` / `config` /
+  // `commit` / `push` would act on the real repository, as
+  // comment-released-issues.test.mjs notes.
+  const PLUMBING = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+  ];
+  const scrubbedEnv = () => {
+    const env = { ...process.env };
+    for (const k of PLUMBING) delete env[k];
+    return env;
+  };
+  let savedEnv;
+
+  // A decoy repository that the planted GIT_DIR / GIT_INDEX_FILE point at, as
+  // a hook would. Every test in this block runs with them set; if the scrub
+  // below missed a git call, the decoy would get the fixture's config, commits
+  // or branches, and `after` would fail.
+  let decoy;
+  let decoyHead;
+  const planted = {};
+  before(() => {
+    decoy = mkdtempSync(path.join(tmpdir(), "release-version-decoy-"));
+    const env = scrubbedEnv();
+    const g = (...args) =>
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=D",
+          "-c",
+          "user.email=d@example.com",
+          "-c",
+          "commit.gpgsign=false",
+          "-c",
+          "core.hooksPath=/dev/null",
+          ...args,
+        ],
+        { cwd: decoy, env, encoding: "utf8" },
+      ).trim();
+    g("init", "-q", "-b", "main");
+    writeFileSync(path.join(decoy, "decoy.txt"), "decoy\n");
+    g("add", "decoy.txt");
+    g("commit", "-q", "-m", "decoy");
+    decoyHead = g("rev-parse", "HEAD");
+    for (const k of ["GIT_DIR", "GIT_INDEX_FILE"]) planted[k] = process.env[k];
+    process.env.GIT_DIR = path.join(decoy, ".git");
+    process.env.GIT_INDEX_FILE = path.join(decoy, ".git", "index");
+  });
+  after(() => {
+    for (const [k, v] of Object.entries(planted)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    const env = scrubbedEnv();
+    const g = (...args) =>
+      execFileSync("git", ["-C", decoy, ...args], { env, encoding: "utf8" }).trim();
+    try {
+      assert.equal(g("rev-parse", "HEAD"), decoyHead);
+      // --local: the developer's own GIT_CONFIG_GLOBAL is back by now.
+      assert.throws(() => g("config", "--local", "--get", "user.name"));
+      assert.equal(g("branch", "--list", "release/*"), "");
+      assert.equal(
+        g("worktree", "list", "--porcelain")
+          .split("\n")
+          .filter((l) => l.startsWith("worktree ")).length,
+        1,
+      );
+    } finally {
+      rmSync(decoy, { recursive: true, force: true });
+    }
+  });
+
   beforeEach(() => {
+    savedEnv = Object.fromEntries(
+      ["GIT_CONFIG_GLOBAL", ...PLUMBING].map((k) => [k, process.env[k]]),
+    );
+    for (const k of PLUMBING) delete process.env[k];
     dir = mkdtempSync(path.join(tmpdir(), "release-version-test-"));
     // A stand-in for a developer's global git config that signs every commit,
     // with a signer that always fails: a fixture checkout that commits without
     // its own `commit.gpgsign false` fails here on every machine, not only on
     // one that signs.
-    savedGlobalConfig = process.env.GIT_CONFIG_GLOBAL;
     const globalConfig = path.join(dir, "global.gitconfig");
     writeFileSync(globalConfig, "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n");
     process.env.GIT_CONFIG_GLOBAL = globalConfig;
@@ -486,8 +567,10 @@ describe("openBumpPr", () => {
     sh(repo, "push", "--quiet", "origin", "main");
   });
   afterEach(() => {
-    if (savedGlobalConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = savedGlobalConfig;
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     rmSync(dir, { recursive: true, force: true });
   });
 
