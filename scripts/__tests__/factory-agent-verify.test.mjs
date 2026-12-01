@@ -3436,6 +3436,49 @@ describe("verify_device_stop: only for reasons that leave the run without a read
     });
   });
 
+  it("leaves an on-demand run going at a promotion, stops it on a hand-back (ADR-0106 decision 7)", () => {
+    const withRun = (trigger, issue = "7") =>
+      "mkdir -p \"$REPO_ROOT/logs/factory/device\" && printf '%s\\n' " +
+      `'{"inFlight":{"runId":"r","issue":"${issue}","sha":"'"$HEAD"'","trigger":"${trigger}"}}' ` +
+      '> "$REPO_ROOT/logs/factory/device/ledger.json"';
+    for (const reason of ["hold-cap", "decide-error"]) {
+      // The operator's run carries on into In Test and posts its follow-up.
+      withBash(
+        `${withRun("on-demand")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => {
+          assert.doesNotMatch(r.calls, /^device stop /m);
+          assert.match(
+            r.log,
+            new RegExp(
+              `the run in flight is on-demand; promotion \\(${reason}\\) leaves it running`,
+            ),
+          );
+        },
+      );
+      // The round's own run is stopped.
+      withBash(
+        `${withRun("testing")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
+      // Another card's on-demand run doesn't exempt this card's stop.
+      withBash(
+        `${withRun("on-demand", "8")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
+    }
+    // A hand-back or feedback still stops an on-demand run.
+    for (const reason of ["threads", "feedback"]) {
+      withBash(
+        `${withRun("on-demand")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
+    }
+  });
+
   it("reads a run stopped at the ceiling as terminal (skipped:hold-cap)", () => {
     withBash(
       "verify_device_outcome_state stopped:hold-cap; verify_device_outcome_state stopped:decide-error",

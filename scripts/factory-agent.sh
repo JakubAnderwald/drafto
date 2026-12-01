@@ -9348,17 +9348,28 @@ verify_device_work() {
 # a card moved some other way (left-column) isn't. A promotion at the device
 # lane's ceiling (hold-cap) or after a broken decision (decide-error) stops it
 # too: no run carries on into In Test (ADR-0113), and the report says the lane
-# didn't finish. Housekeeping also stops a
-# run whose head moved or whose card left Testing and In Test, so this is the
-# prompt path. A no-op until the lane has ever run (no ledger).
+# didn't finish. Those two stop only the round's run: an on-demand run (the
+# factory-device-run label, ADR-0106 decision 7) the promotion leaves alone,
+# so it carries on into In Test and posts its follow-up. Housekeeping also
+# stops a run whose head moved or whose card left Testing and In Test, so this
+# is the prompt path. A no-op until the lane has ever run (no ledger).
 verify_device_stop() {
-  local issue_num="$1" reason="${3:-stop}" out state
+  local issue_num="$1" reason="${3:-stop}" out state trigger
   case "$reason" in
     head-moved|ci-red|not-reviewed|threads|feedback|verification-off|conflict|hold-cap|decide-error) ;;
     *) return 0 ;;
   esac
   [[ "$DRY_RUN" -eq 0 ]] || return 0
   [[ -f "$(verify_device_ledger)" ]] || return 0
+  if [[ "$reason" == "hold-cap" || "$reason" == "decide-error" ]]; then
+    trigger=$(jq -r --arg i "$issue_num" \
+      '.inFlight // {} | select((.issue|tostring) == $i) | .trigger // ""' \
+      "$(verify_device_ledger)" 2>>"$LOG_FILE" || echo "")
+    if [[ "$trigger" == "on-demand" ]]; then
+      log "Issue #$issue_num: device lane: the run in flight is on-demand; promotion ($reason) leaves it running, its follow-up posts when it ends"
+      return 0
+    fi
+  fi
   if ! out=$(node "$SCRIPT_DIR/lib/device-lane.mjs" stop --issue "$issue_num" --reason "$reason" \
       --repo-root "$REPO_ROOT" 2>>"$LOG_FILE"); then
     log "WARNING: issue #$issue_num: stopping the device lane failed; housekeeping stops it"
