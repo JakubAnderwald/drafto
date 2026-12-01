@@ -160,9 +160,10 @@ const FAILURE_MAX = 300;
 // A run stopped for one of these wasn't the card's doing: the attempt is given back.
 // The factory's own stops (factory-agent.sh verify_device_stop) are among them:
 // a hand-back to In Review (ci-red, not-reviewed, threads, or conflict from In
-// Test), feedback, verification switched off, or the card reaching the device
-// lane's ceiling in Testing (hold-cap, FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN). A
-// card back on the same commit runs again.
+// Test), feedback, verification switched off, the card reaching the device
+// lane's ceiling in Testing (hold-cap, FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN), or a
+// fail-open promotion after a broken decision (decide-error). A card back on
+// the same commit runs again.
 const REFUNDED_STOPS = new Set([
   "head-moved",
   "pr-closed",
@@ -176,6 +177,7 @@ const REFUNDED_STOPS = new Set([
   "verification-off",
   "conflict",
   "hold-cap",
+  "decide-error",
 ]);
 const RETRY_STOPS = new Set(["beta-build", "memory"]);
 const BOOLEAN_FLAGS = new Set(["force-attempt", "build", "json", "stale"]);

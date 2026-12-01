@@ -1113,6 +1113,11 @@ describe("classifyDeviceRun", () => {
       state: "stopped:hold-cap",
       refund: "attempt",
     });
+    // Nor is a fail-open promotion after a broken decision (decide-error).
+    assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:decide-error" } }), {
+      state: "stopped:decide-error",
+      refund: "attempt",
+    });
     assert.equal(
       classifyDeviceRun({
         exit: {},

@@ -3411,7 +3411,8 @@ build_intest_bundle() {
   repo_head_ref=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
   # The Testing scenario says how long the card waits (ADR-0113): the device
   # lane holds it until its emulator / simulator runs finish.
-  device_lane=$(verify_device_lane_applies "${INTEST_STAGE:-intest}" "$platforms")
+  device_lane=$(verify_device_lane_applies "${INTEST_STAGE:-intest}" "$platforms" 2>/dev/null) || true
+  [[ "$device_lane" == "true" ]] || device_lane=false
   jq -n \
     --argjson issue "$issue_entry" \
     --argjson plan "$approved_plan" \
@@ -6359,7 +6360,7 @@ intest_fallback_comment() {
     stage_note=" The factory is running its own checks on it first; the card moves to \
 **In Test** with a verification report when they finish (evidence, not a gate)."
     # The device lane holds the card until its runs are over (ADR-0113).
-    if [[ "$(verify_device_lane_applies testing "$platforms")" == "true" ]]; then
+    if [[ "$(verify_device_lane_applies testing "$platforms" 2>/dev/null)" == "true" ]]; then
       stage_note=" The factory is running its own checks on it first, including the \
 Android emulator and iOS simulator runs; the card moves to **In Test** with a verification \
 report only after those runs finish, which takes about 1–2 hours for a mobile change \
