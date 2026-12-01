@@ -25,7 +25,7 @@ Before any push, run every row of the matrix above (all nine suites) plus `pnpm 
 - **A person runs the two manual E2E rows, Mobile E2E and Desktop E2E, in an interactive session.** Unattended sessions, the factory included, never run them. ¹ The one exception is the factory's opt-in device lane ([ADR-0106](../adr/0106-factory-device-lane.md)). It runs selected Maestro flows on its own dedicated emulator and simulator, against dev-backed builds of a PR head, as evidence for the Testing stage. It doesn't replace this row before a push. Each manual row needs a device or app set up first: see [Maestro](#maestro-mobile-e2e) and [Desktop E2E](#desktop-e2e).
 - **Desktop E2E can write to production.** It drives the Drafto app that is running, and launches one if none is. On the Mac mini, `/Applications/Drafto.app` is the TestFlight build, which runs against production. Start the debug build first, as [Desktop E2E](#desktop-e2e) describes.
 
-Never skip a suite because "it's unrelated". CI runs every suite not marked manual above, and a failure blocks the merge.
+Never skip a suite because "it's unrelated". CI runs every suite not marked manual above, and a failure blocks the merge. The one exception is web E2E, which a pull request skips when it can't affect the web app ([below](#playwright-web-e2e), [ADR-0112](../adr/0112-ci-skips-web-e2e-for-non-web-prs.md)). That never makes a suite you changed "unrelated".
 
 ## Prerequisites
 

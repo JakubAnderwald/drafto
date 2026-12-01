@@ -8,7 +8,8 @@
 //
 // The list below is of paths that can't change what the web suite tests. A
 // change runs E2E unless every file it touches is on that list, so a new or
-// unknown path always runs it. Pushes to main and manual runs always run it.
+// unknown path always runs it, and so does a change to this script. Pushes to
+// main and manual runs always run it.
 //
 // Usage (the E2E Scope job in .github/workflows/ci.yml):
 //   EVENT_NAME=pull_request node scripts/ci-e2e-needed.mjs >> "$GITHUB_OUTPUT"
@@ -20,14 +21,21 @@
 import { execFileSync } from "node:child_process";
 import { isMainModule } from "./lib/is-main.mjs";
 
-// The E2E job's wiring: a change to it runs the job, so the PR shows it works.
-// The scripts the job runs (this one, and the report scan) are tested by the
-// required Scripts Tests job, so they skip E2E like every other script.
-const CI_WORKFLOW = ".github/workflows/ci.yml";
+// Changes that always run E2E although their directory is skipped:
+// - the E2E job's wiring, so the PR shows it still works;
+// - this script and its one import. The scope job runs the PR's own copy, so a
+//   PR that widened the skip list would otherwise judge itself by the wider list.
+// The report scan the job runs after a failure is tested by the required
+// Scripts Tests job, so it skips E2E like every other script.
+const ALWAYS_RUN = new Set([
+  ".github/workflows/ci.yml",
+  "scripts/ci-e2e-needed.mjs",
+  "scripts/lib/is-main.mjs",
+]);
 
 /** True when a change to `file` can't affect what the web E2E suite tests. */
 export function isOutsideWebE2e(file) {
-  if (file === CI_WORKFLOW) return false;
+  if (ALWAYS_RUN.has(file)) return false;
   if (/^(docs|\.claude|apps\/mobile|apps\/desktop|scripts|\.github\/ISSUE_TEMPLATE)\//.test(file)) {
     return true;
   }
@@ -75,7 +83,9 @@ export function decide(eventName, run = git) {
   let files;
   try {
     run(["rev-parse", "--verify", "--quiet", "HEAD^2"]);
-    files = run(["diff", "--name-only", "HEAD^1", "HEAD"]).split("\n");
+    // --no-renames lists both ends of a move: with rename detection on, a file
+    // moved out of apps/web into a skipped directory would show only its new path.
+    files = run(["diff", "--no-renames", "--name-only", "HEAD^1", "HEAD"]).split("\n");
   } catch {
     return {
       needed: true,

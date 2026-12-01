@@ -11,7 +11,10 @@ describe("e2eNeeded", () => {
   const skips = {
     "factory scripts": ["scripts/factory-agent.sh", "scripts/lib/implement-lane.mjs"],
     "scripts tests": ["scripts/__tests__/factory-agent-required-checks.test.mjs"],
-    "the scripts CI runs": ["scripts/ci-e2e-needed.mjs", "scripts/scan-playwright-report.mjs"],
+    "the report scan CI runs": [
+      "scripts/scan-playwright-report.mjs",
+      "scripts/lib/browser-report.mjs",
+    ],
     "an ADR and its index": ["docs/adr/0112-x.md", "docs/adr/README.md"],
     "mobile only": ["apps/mobile/src/db/schema.ts", "apps/mobile/app/(app)/index.tsx"],
     "desktop only": ["apps/desktop/src/components/note-editor.tsx"],
@@ -39,6 +42,8 @@ describe("e2eNeeded", () => {
     "the root package.json": ["package.json"],
     "a pnpm patch": ["patches/react-native-macos.patch"],
     "the CI workflow": [".github/workflows/ci.yml"],
+    "this script, so a PR can't widen its own skip list": ["scripts/ci-e2e-needed.mjs"],
+    "the helper this script imports": ["scripts/lib/is-main.mjs"],
     "an unknown new root file": ["vercel.json"],
     "scripts plus one web file": ["scripts/factory-agent.sh", "apps/web/src/env.ts"],
     "a markdown file in packages": ["packages/shared/README.md"],
@@ -91,6 +96,17 @@ describe("decide", () => {
   it("runs E2E for a PR that touches the web app", () => {
     const result = decide("pull_request", fakeGit({ diff: "scripts/a.sh\napps/web/b.ts\n" }));
     assert.equal(result.needed, true);
+  });
+
+  it("lists both ends of a move, so moving a file out of the web app runs E2E", () => {
+    const calls = [];
+    const run = (args) => {
+      calls.push(args);
+      if (args[0] === "rev-parse") return "abc\n";
+      return args.includes("--no-renames") ? "apps/web/src/a.ts\ndocs/a.ts\n" : "docs/a.ts\n";
+    };
+    assert.equal(decide("pull_request", run).needed, true);
+    assert.ok(calls.some((a) => a[0] === "diff" && a.includes("--no-renames")));
   });
 
   it("runs E2E when HEAD isn't the two-parent test merge", () => {
