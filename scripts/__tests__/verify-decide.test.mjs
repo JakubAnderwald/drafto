@@ -351,7 +351,7 @@ describe("verify-decide: the rules, in order", () => {
       assert.deepEqual(run({ lanes: undefined, now: at(90) }).lanes, {
         shell: "skipped:hold-cap",
         browser: "skipped:hold-cap",
-        device: "skipped:hold-cap",
+        device: "skipped:not-started",
       });
     });
   });
@@ -449,10 +449,14 @@ describe("verify-decide: the device lane holds the card (ADR-0113)", () => {
     const r = dev("none", { now: at(60) });
     assert.equal(r.action, "promote");
     assert.equal(r.reason, "hold-cap");
-    assert.equal(r.lanes.device, "skipped:hold-cap");
+    // It never started, and the cap was the 60-minute one, not its ceiling.
+    assert.equal(r.lanes.device, "skipped:not-started");
     // CI pending with the device lane not started is capped at 60 too.
     assert.equal(dev("none", { requiredCi: "pending", now: at(59) }).reason, "ci-pending");
-    assert.equal(dev("none", { requiredCi: "pending", now: at(60) }).reason, "hold-cap");
+    const ci = dev("none", { requiredCi: "pending", now: at(60) });
+    assert.equal(ci.reason, "hold-cap");
+    assert.equal(ci.lanes.device, "skipped:not-started");
+    assert.equal(dev("", { openThreads: null, now: at(60) }).lanes.device, "skipped:not-started");
   });
 
   it("a web card (device not applicable) keeps the 60-minute cap", () => {
@@ -498,6 +502,40 @@ describe("verify-decide: the device lane holds the card (ADR-0113)", () => {
     });
     assert.deepEqual(before.pending, ["shell", "device"]);
     assert.equal(before.released, undefined);
+  });
+
+  it("releases them on the CI-pending and threads-unknown waits too", () => {
+    const lanes = { shell: "running", browser: "deferred:memory", device: "running" };
+    for (const [over, reason] of [
+      [{ requiredCi: "pending" }, "ci-pending"],
+      [{ openThreads: null }, "threads-unknown"],
+    ]) {
+      assert.deepEqual(run({ lanes, now: at(61), ...over }), {
+        action: "wait",
+        reason,
+        released: { shell: "skipped:hold-cap", browser: "skipped:memory" },
+      });
+      // Before the cap, or with them done, the wait carries nothing.
+      assert.deepEqual(run({ lanes, now: at(59), ...over }), { action: "wait", reason });
+      const done = { shell: "reported:pass", browser: "skipped:not-web", device: "running" };
+      assert.deepEqual(run({ lanes: done, now: at(61), ...over }), { action: "wait", reason });
+      // The device run still holds the card to its ceiling.
+      assert.equal(run({ lanes, now: at(300), ...over }).reason, "hold-cap");
+    }
+    // The head-unknown wait releases nothing: bash has no head to record against.
+    assert.deepEqual(run({ lanes, headSha: "", now: at(61) }), {
+      action: "wait",
+      reason: "head-unknown",
+    });
+    // Feedback and a head move keep their priority over the waits.
+    assert.equal(
+      run({ lanes, requiredCi: "pending", newFeedback: true, now: at(61) }).reason,
+      "feedback",
+    );
+    assert.equal(
+      run({ lanes, requiredCi: "pending", verifySha: "f".repeat(40), now: at(61) }).reason,
+      "head-moved",
+    );
   });
 
   it("a too-small or bad ceiling never shortens the other lanes' cap", () => {

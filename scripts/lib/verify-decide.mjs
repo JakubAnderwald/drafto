@@ -50,7 +50,9 @@
 // and a device lane the card's platforms don't need as
 // `skipped:not-applicable`, so all three count as done. At a cap a
 // `deferred:<why>` lane is reported as `skipped:<why>`, a `retry:<why>` one
-// as `skipped:after-<why>`, anything else as `skipped:hold-cap`.
+// as `skipped:after-<why>`, anything else as `skipped:hold-cap`, except a
+// device lane still at `none`: it never started, and only the 60-minute cap
+// can promote it (it doesn't hold the card), so it reads `skipped:not-started`.
 //
 // The device lane holds the card (ADR-0113, superseding ADR-0106 decision 6):
 // a run takes 45–90 minutes and starts only once the pre-merge betas have
@@ -64,11 +66,12 @@
 // card whose lanes haven't started (CI still pending), keeps the 60-minute
 // cap, and a transient GitHub failure (head or threads unknown) never cuts a
 // device run short. The shell and browser lanes keep their own rule: one
-// still pending at holdMaxMin is released, work-lanes lists it in `released`
-// with the state the hold cap gives it, and bash stops it and records that
-// state, so it is terminal from then on. At the device ceiling the card is
-// promoted with `hold-cap`, which stops the run too (bash's
-// verify_device_stop): no promotion ever reports a lane as `running`.
+// still pending at holdMaxMin is released, work-lanes (or the ci-pending and
+// threads-unknown waits, which a held card can sit in past holdMaxMin) lists
+// it in `released` with the state the hold cap gives it, and bash stops it
+// and records that state, so it is terminal from then on. At the device
+// ceiling the card is promoted with `hold-cap`, which stops the run too
+// (bash's verify_device_stop): no promotion ever reports a lane as `running`.
 //
 // Rules, first match wins:
 //   1. PR not open                              → skip (pr-merged|pr-closed|pr-unknown)
@@ -82,6 +85,8 @@
 //   9. no round for this head                   → init (no-round|new-round)
 //  10. required CI pending                      → wait (ci-pending), or promote (hold-cap)
 //  11. thread list unreadable                   → wait (threads-unknown), or promote (hold-cap)
+//                                                 (both waits list the shell / browser lanes
+//                                                 past holdMaxMin in `released`, as in 14)
 //  12. every lane terminal                      → promote (lanes-done)
 //  13. the card's cap reached                   → promote (hold-cap)
 //  14. otherwise                                → work-lanes (lanes-pending), with the
@@ -123,7 +128,8 @@
 //     states the report should show (still-pending lanes become
 //     `skipped:<reason>`); work-lanes adds `pending`, the lanes still to work,
 //     and, when a shell or browser lane hit the hold cap while the device lane
-//     holds the card, `released`: { <lane>: "<state to record>" }.
+//     holds the card, `released`: { <lane>: "<state to record>" }, which the
+//     ci-pending and threads-unknown waits add too.
 //     Exit 0; 2 on a usage error or facts that aren't a JSON object.
 
 import { isMainModule } from "./is-main.mjs";
@@ -227,6 +233,8 @@ export function cappedLaneState(state) {
 
 // The lanes as the report should show them: terminal ones as they are, still-
 // pending ones as `skipped:<reason>`, or, at a cap, as cappedLaneState says.
+// A device lane still at `none` at a cap never started: it doesn't hold the
+// card, so the cap was holdMaxMin, not its ceiling (`skipped:not-started`).
 // Nothing is ever reported `running`: every promotion either waited for the
 // lanes or stopped them.
 function reportLanes(lanes, reason) {
@@ -234,7 +242,9 @@ function reportLanes(lanes, reason) {
   for (const lane of LANES) {
     const state = str(lanes?.[lane]) || "none";
     if (isTerminalLaneState(state)) out[lane] = state;
-    else if (reason === "hold-cap") out[lane] = cappedLaneState(state);
+    else if (reason === "hold-cap" && lane === DEVICE_LANE && laneKind(state) === "none") {
+      out[lane] = "skipped:not-started";
+    } else if (reason === "hold-cap") out[lane] = cappedLaneState(state);
     else out[lane] = `skipped:${reason}`;
   }
   return out;
@@ -242,6 +252,24 @@ function reportLanes(lanes, reason) {
 
 function promote(facts, reason) {
   return { action: "promote", reason, lanes: reportLanes(facts.lanes, reason) };
+}
+
+// The shell and browser lanes still pending once holdMaxMin has passed while
+// the device lane holds the card: { <lane>: <the state the cap gives it> }.
+// Empty before holdMaxMin, or when the device lane doesn't hold the card (the
+// card itself is promoted at holdMaxMin then).
+function releasedLanes(lanes, laneCapExpired) {
+  const released = {};
+  if (!laneCapExpired || !deviceHolds(lanes)) return released;
+  for (const lane of HOLD_CAP_LANES) {
+    if (!isTerminalLaneState(lanes?.[lane])) released[lane] = cappedLaneState(lanes?.[lane]);
+  }
+  return released;
+}
+
+// <out> with `released` added when there is any.
+function withReleased(out, released) {
+  return Object.keys(released).length > 0 ? { ...out, released } : out;
 }
 
 /**
@@ -262,6 +290,10 @@ export function decide(facts = {}) {
   // doesn't hold it.
   const laneCapExpired = holdExpired(f);
   const expired = deviceHolds(f.lanes) ? deviceHoldExpired(f) : laneCapExpired;
+  // The shell / browser lanes past their cap while the device lane holds the
+  // card: released on a wait as on work-lanes, so they keep their 60 minutes
+  // while the card waits on CI or its threads.
+  const released = releasedLanes(f.lanes, laneCapExpired);
 
   if (prState !== "OPEN") {
     const reason =
@@ -282,27 +314,24 @@ export function decide(facts = {}) {
   if (verifySha === "") return { action: "init", reason: "no-round" };
   if (verifySha !== head) return { action: "init", reason: "new-round" };
 
-  if (ci !== "green")
-    return expired ? promote(f, "hold-cap") : { action: "wait", reason: "ci-pending" };
+  if (ci !== "green") {
+    return expired
+      ? promote(f, "hold-cap")
+      : withReleased({ action: "wait", reason: "ci-pending" }, released);
+  }
   if (threads == null) {
-    return expired ? promote(f, "hold-cap") : { action: "wait", reason: "threads-unknown" };
+    return expired
+      ? promote(f, "hold-cap")
+      : withReleased({ action: "wait", reason: "threads-unknown" }, released);
   }
 
   const pending = LANES.filter((lane) => !isTerminalLaneState(f.lanes?.[lane]));
   if (pending.length === 0) return promote(f, "lanes-done");
   if (expired) return promote(f, "hold-cap");
-  // Only reached while the device lane holds the card past holdMaxMin: the
-  // shell and browser lanes still go at their own cap.
-  const released = {};
-  if (laneCapExpired) {
-    for (const lane of HOLD_CAP_LANES) {
-      if (pending.includes(lane)) released[lane] = cappedLaneState(f.lanes?.[lane]);
-    }
-  }
+  // Past holdMaxMin only while the device lane holds the card: the shell and
+  // browser lanes still go at their own cap.
   const still = pending.filter((lane) => !(lane in released));
-  const out = { action: "work-lanes", reason: "lanes-pending", pending: still };
-  if (Object.keys(released).length > 0) out.released = released;
-  return out;
+  return withReleased({ action: "work-lanes", reason: "lanes-pending", pending: still }, released);
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────

@@ -801,10 +801,14 @@ function deviceEndText(token) {
 // for the device run until it ends or reaches the lane's ceiling
 // (FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN, verify-decide). There the factory stops
 // it (skipped:hold-cap), and reports a lane that was waiting as skipped:<why>
-// and one that had to run again as skipped:after-<why>. Nothing runs from In
-// Test afterwards, so no note promises results in another comment.
+// and one that had to run again as skipped:after-<why>. A lane that never
+// started (still `none`) doesn't hold the card, so it can only reach the
+// ordinary hold cap (skipped:not-started). Nothing runs from In Test
+// afterwards, so no note promises results in another comment.
 const DEVICE_CEILING = "its ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)";
 export const DEVICE_HOLD_CAP_NOTE = `the device lane didn't finish before ${DEVICE_CEILING} and was stopped`;
+export const DEVICE_NOT_STARTED_NOTE =
+  "the device lane hadn't started when the card reached its hold cap (`FACTORY_VERIFY_HOLD_MAX_MIN`)";
 const DEVICE_IN_FOLLOWUP =
   "the device run's results are already on this issue, in the device lane's own comment";
 
@@ -846,6 +850,8 @@ export function deviceStateNote(token) {
   if (detail === "in-followup") return DEVICE_IN_FOLLOWUP;
   // The card reached the lane's ceiling: a run in flight was stopped there.
   if (detail === "hold-cap") return DEVICE_HOLD_CAP_NOTE;
+  // The lane never started before the card's ordinary hold cap.
+  if (detail === "not-started") return DEVICE_NOT_STARTED_NOTE;
   if (own(DEVICE_WAITS, detail)) return deviceNotStartedNote(detail);
   if (detail === "attempts")
     return "the device lane didn't run: its attempts for this commit were spent";
@@ -1910,9 +1916,12 @@ export function composeVerifyReport({
   });
 
   // The card leaves Testing only once the device run has ended or was
-  // stopped at its ceiling (verify-decide's hold-cap), so the run is over
-  // whatever --device-state says: a platform still running in its output
-  // was cut off, and no results follow in another comment.
+  // stopped at its ceiling (verify-decide's hold-cap). Bash passes a run's
+  // output (--device-out) only for a state that run's finished ledger record
+  // produced (reported, timeout, unavailable: verify_device_state_from_run),
+  // never for a run it has only asked to stop (skipped:hold-cap and the other
+  // stops carry no output), so the supervisor is gone by now: a platform
+  // still running in its output was cut off.
   const device = deviceInput
     ? buildDeviceLane({ ...deviceInput, ended: true }, secrets, sha)
     : null;

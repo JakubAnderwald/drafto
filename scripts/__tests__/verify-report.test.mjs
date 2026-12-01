@@ -10,6 +10,7 @@ import {
   COMMENT_MAX_CHARS,
   DEVICE_REPORT_MARKER,
   DEVICE_HOLD_CAP_NOTE,
+  DEVICE_NOT_STARTED_NOTE,
   EARLIER_RUN_STEP,
   MANUAL_MAX,
   VERIFY_REPORT_MARKER,
@@ -2853,14 +2854,21 @@ describe("device lane: --device-state when there is no output for the commit", (
 
   it("the device ceiling: a run stopped there, a wait that never started, a retry that never ran", () => {
     // verify-decide holds the card for the device lane until its ceiling
-    // (FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN) and stops it there: running or none
+    // (FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN) and stops it there: running
     // reads skipped:hold-cap, deferred:<why> skipped:<why>, retry:<why>
-    // skipped:after-<why>.
+    // skipped:after-<why>. A lane still at none doesn't hold the card, so it
+    // reaches only the ordinary hold cap: skipped:not-started.
     assert.equal(
       deviceStateNote("skipped:hold-cap"),
       "the device lane didn't finish before its ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`) and was stopped",
     );
     assert.equal(deviceStateNote("skipped:hold-cap"), DEVICE_HOLD_CAP_NOTE);
+    assert.equal(
+      deviceStateNote("skipped:not-started"),
+      "the device lane hadn't started when the card reached its hold cap (`FACTORY_VERIFY_HOLD_MAX_MIN`)",
+    );
+    assert.equal(deviceStateNote("skipped:not-started"), DEVICE_NOT_STARTED_NOTE);
+    assert.doesNotMatch(DEVICE_NOT_STARTED_NOTE, /DEVICE_HOLD_MAX_MIN/);
     assert.equal(
       deviceStateNote("skipped:busy"),
       "the device lane didn't start before its ceiling (another card's device run held the lane)",

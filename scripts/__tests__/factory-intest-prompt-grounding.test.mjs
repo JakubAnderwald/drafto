@@ -246,9 +246,18 @@ describe("In Test prompt — Testing stage wording (ADR-0053)", () => {
       flat,
       /When `bundle\.deviceLane` is true, that sentence says instead that the card moves to In Test only after the Android emulator and iOS simulator runs finish, which takes about 1–2 hours/,
     );
+    // ...or at the device ceiling, where the factory stops them.
+    assert.match(
+      flat,
+      /or once the factory's device time limit is reached \(5 hours by default\), where it stops runs that haven't finished/,
+    );
     const agent = readFileSync(resolve(HERE, "..", "factory-agent.sh"), "utf8");
     assert.match(agent, /--argjson deviceLane "\$device_lane"/);
     assert.match(agent, /report only after those runs finish, which takes about 1–2 hours/);
+    assert.match(
+      agent,
+      /or once the factory's device time limit is reached \\\n\(5 hours by default\)/,
+    );
   });
 
   it("matches the bash fallback's Testing title, so both read the same", () => {

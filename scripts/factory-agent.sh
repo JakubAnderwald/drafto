@@ -6364,7 +6364,8 @@ intest_fallback_comment() {
       stage_note=" The factory is running its own checks on it first, including the \
 Android emulator and iOS simulator runs; the card moves to **In Test** with a verification \
 report only after those runs finish, which takes about 1–2 hours for a mobile change \
-because the beta builds come first (evidence, not a gate)."
+because the beta builds come first, or once the factory's device time limit is reached \
+(5 hours by default), where it stops runs that haven't finished (evidence, not a gate)."
     fi
   fi
   web=$(echo "$platforms" | jq -r '.web // false' 2>/dev/null || echo "false")
@@ -8435,8 +8436,8 @@ cr_coverage_note() {
 # so it never holds a Testing card. The shell lane runs detached
 # (verify_shell_*); the browser lane (verify_browser_*) queues a candidate for
 # --browser, where browser_run's verify kind records its result; the device
-# lane (verify_device_*, ADR-0106) runs detached too, but holds the card only
-# FACTORY_VERIFY_DEVICE_WAIT_MIN and reports a late result as a follow-up.
+# lane (verify_device_*, ADR-0106) runs detached too, and holds the card until
+# its run is over, up to FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN (ADR-0113).
 VERIFY_DIR="$LOG_DIR/verify"
 VERIFY_BUILT_LANES="shell,browser,device"
 VERIFY_COLUMN_READY=""  # per-tick cache: "" unknown, 1 ready, 0 not ready
@@ -8543,7 +8544,9 @@ verify_device_lane_applies() {
 # verify-report.mjs renders). A lane's own record for this head wins; without
 # one it is skipped:verification-off when verification is off,
 # skipped:lane-off when FACTORY_VERIFY_LANES leaves it out, skipped:not-built
-# until its wave lands, and `none` (still to run) otherwise. Stdout is the value.
+# until its wave lands, and `none` (still to run) otherwise. A device record
+# still waiting (deferred:<why>, retry:<why>) reads skipped:lane-off while the
+# device lane is switched off. Stdout is the value.
 verify_lane_states() {
   local state_json="$1" head_sha="$2" enabled="$3" lane field rec state out='{}'
   for lane in shell browser device; do
@@ -8558,6 +8561,16 @@ verify_lane_states() {
     # is re-derived from the settings, as for the other lanes.
     if [[ "$lane" == "device" && ( "$state" == "skipped:lane-off" || "$state" == "skipped:not-built" ) ]]; then
       state=""
+    fi
+    # The device lane switched off mid-round (FACTORY_VERIFY_DEVICE=0, or
+    # device left out of FACTORY_VERIFY_LANES): verify_device_work returns at
+    # once, so nothing works a deferred:<why> or retry:<why> record any more,
+    # and kept as it is it would hold the card to the device ceiling. It
+    # reads skipped:lane-off instead. A run already going (`running`) still
+    # holds the card until housekeeping records how it ended.
+    if [[ "$lane" == "device" && "$enabled" == "1" && -n "$state" && "$state" != "running" ]] \
+        && ! verify_state_terminal "$state" && ! verify_lane_enabled device; then
+      state="skipped:lane-off"
     fi
     if [[ -z "$state" ]]; then
       if [[ "$enabled" != "1" ]]; then
@@ -8689,19 +8702,25 @@ verify_work_lanes() {
 
 # verify_release_lanes <issue> <head-sha> <lanes-json> <released-json> — the
 # shell and browser lanes verify-decide.mjs released at the hold cap while the
-# device lane holds the card (work-lanes' `released`, ADR-0113): stop each one
-# and record the state the cap gives it, so it is terminal from now on, as it
-# would be had the card been promoted then. Stdout is <lanes-json> with those
-# states, for verify_work_lanes. Commentary like the rest of the stage: never
-# fails the tick.
+# device lane holds the card (`released`, on work-lanes or on a ci-pending or
+# threads-unknown wait, ADR-0113): stop each one and record the state the cap
+# gives it, so it is terminal from now on, as it would be had the card been
+# promoted then. Sets VERIFY_RELEASED_LANES to <lanes-json> with those states,
+# for verify_work_lanes. A global, not stdout: a command substitution would
+# run verify_browser_stop in a subshell, where its edit to
+# VERIFY_BROWSER_CANDIDATES is lost. It logs with logerr all the same, so
+# nothing it writes can end up in a caller's captured value. Commentary like
+# the rest of the stage: never fails the tick.
+VERIFY_RELEASED_LANES=""
 verify_release_lanes() {
   local issue_num="$1" head_sha="$2" lanes="$3" released="${4:-}" lane st
-  [[ -n "$released" && "$released" != "{}" && "$released" != "null" ]] || { echo "$lanes"; return 0; }
+  VERIFY_RELEASED_LANES="$lanes"
+  [[ -n "$released" && "$released" != "{}" && "$released" != "null" ]] || return 0
   for lane in shell browser; do
     st=$(echo "$released" | jq -r --arg l "$lane" '.[$l] // ""' 2>/dev/null || echo "")
     [[ "$st" == skipped:* ]] || continue
     if [[ "$DRY_RUN" -eq 1 ]]; then
-      log "DRY-RUN: would release #$issue_num's $lane lane at the hold cap ($st)"
+      logerr "DRY-RUN: would release #$issue_num's $lane lane at the hold cap ($st)"
       continue
     fi
     case "$lane" in
@@ -8715,10 +8734,11 @@ verify_release_lanes() {
         verify_browser_record "$issue_num" "$head_sha" "$st" >/dev/null 2>&1 || true
         ;;
     esac
-    log "Issue #$issue_num: $lane lane released at the hold cap ($st); the device lane still holds the card"
+    logerr "Issue #$issue_num: $lane lane released at the hold cap ($st); the device lane still holds the card"
     lanes=$(echo "$lanes" | jq -c --arg l "$lane" --arg s "$st" '.[$l] = $s' 2>/dev/null || echo "$lanes")
   done
-  echo "$lanes"
+  VERIFY_RELEASED_LANES="$lanes"
+  return 0
 }
 
 # Seam: stop whatever lane is still running for <issue> because its card is
@@ -9243,7 +9263,8 @@ verify_device_work() {
       return 0
       ;;
     *)
-      # Recorded, so the In Test pass picks it up if the card moves on first.
+      # Recorded: a pending state, so the lane holds the card until the
+      # platforms can be read (or the ceiling), and the report says why.
       if [[ "$state" != "deferred:platforms-unknown" && "$state" != retry:* ]]; then
         log "Issue #$issue_num: PR #$pr_num's platforms are unknown this tick; the device lane waits"
         verify_device_record "$issue_num" "$head_sha" "deferred:platforms-unknown" || true
@@ -10536,7 +10557,13 @@ verify_sweep_card() {
     skip)
       log "Issue #$issue_num: PR #$pr_num is ${pr_state:-unreadable}; leaving the card in Testing for the operator"
       ;;
-    wait) ;;
+    wait)
+      # Shell / browser lanes past the hold cap while the device lane holds a
+      # card that waits on CI or its threads (ADR-0113): released here too,
+      # so they keep their 60 minutes whatever the card waits on.
+      verify_release_lanes "$issue_num" "$head_sha" "$lanes" \
+        "$(echo "$out" | jq -c '.released // {}' 2>/dev/null || echo '{}')"
+      ;;
     init|work-lanes)
       if [[ "$DRY_RUN" -eq 1 ]]; then
         log "DRY-RUN: would $action #$issue_num's verification round for ${head_sha:0:12}"
@@ -10561,8 +10588,9 @@ verify_sweep_card() {
         # Shell / browser lanes past the hold cap while the device lane still
         # holds the card (ADR-0113): stopped and recorded, so they are
         # terminal from now on and never started again this round.
-        lanes=$(verify_release_lanes "$issue_num" "$head_sha" "$lanes" \
-          "$(echo "$out" | jq -c '.released // {}' 2>/dev/null || echo '{}')")
+        verify_release_lanes "$issue_num" "$head_sha" "$lanes" \
+          "$(echo "$out" | jq -c '.released // {}' 2>/dev/null || echo '{}')"
+        lanes="$VERIFY_RELEASED_LANES"
         verify_work_lanes "$issue_num" "$pr_num" "$head_sha" "$VERIFY_LANE_PLATFORMS" "$lanes" || true
       fi
       ;;
