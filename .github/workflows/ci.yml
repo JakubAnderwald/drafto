@@ -105,10 +105,39 @@ jobs:
           name: coverage
           path: apps/web/coverage/lcov.info
 
+  # Whether this change needs web E2E (ADR-0112). Each E2E run adds about 4 MB to
+  # the dev project's Supabase logs, which count against the org's 1 GB log-ingest
+  # quota that prod shares, so a PR that only touches scripts, docs, or the mobile
+  # and desktop apps skips the suite. Pushes to main always run it. This runs on
+  # the runner, not in the Playwright image, so the diff never depends on that
+  # image having git.
+  e2e-scope:
+    name: E2E Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.scope.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The PR's test merge commit and its first parent, the base.
+          fetch-depth: 2
+      - name: Decide whether the change needs E2E
+        id: scope
+        run: node scripts/ci-e2e-needed.mjs >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+
   e2e-tests:
     name: E2E Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # E2E Tests is a required check, so it always runs and reports success when
+    # it skips: a skipped job, or one that needs a failed E2E Scope, would read
+    # differently to the factory's required-check helpers. A failed or missing
+    # scope runs the suite.
+    needs: e2e-scope
+    if: ${{ !cancelled() }}
     # Playwright's own image already has the browsers and the system libraries
     # they need. Installing them per run (`playwright install --with-deps`)
     # fetched those libraries from Ubuntu's mirror, which on a slow day took 15+
@@ -128,25 +157,39 @@ jobs:
           else
             echo "has_secrets=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check whether this change needs E2E
+        id: gate
+        env:
+          HAS_SECRETS: ${{ steps.check-secrets.outputs.has_secrets }}
+          E2E_NEEDED: ${{ needs.e2e-scope.outputs.needed }}
+        run: |
+          if [ "$HAS_SECRETS" != "true" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$E2E_NEEDED" = "false" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "⏭️ No web-affecting changes — skipping E2E tests (see the E2E Scope job and scripts/ci-e2e-needed.mjs)"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
       - uses: pnpm/action-setup@v4
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-node@v4
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
         with:
           node-version-file: ".nvmrc"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
       - run: cd apps/web && pnpm build
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
         env:
           SENTRY_AUTH_TOKEN: ""
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
       - run: cd apps/web && pnpm test:e2e
-        if: steps.check-secrets.outputs.has_secrets == 'true'
+        if: steps.gate.outputs.run == 'true'
         env:
           CI: true
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
@@ -164,7 +207,7 @@ jobs:
       # The report is a public artifact. Withhold it if a credential got in.
       - name: Scan Playwright report for credentials
         id: report-scan
-        if: failure() && steps.check-secrets.outputs.has_secrets == 'true'
+        if: failure() && steps.gate.outputs.run == 'true'
         run: node scripts/scan-playwright-report.mjs apps/web/playwright-report
         env:
           E2E_TEST_PASSWORD: ${{ secrets.E2E_TEST_PASSWORD }}

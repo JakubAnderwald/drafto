@@ -141,3 +141,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0108](./0108-factory-tick-watchdog.md)                                        | A Separate Watchdog Alerts on a Stuck Factory Tick, and Never Kills It          | Accepted           | 2026-11-28 |
 | [0109](./0109-production-release-train.md)                                     | Production Release Train                                                        | Accepted           | 2026-11-28 |
 | [0111](./0111-factory-noop-red-ci-updates-stale-base.md)                       | No-op Red on a Stale PR Gets Main Merged In; a New Failing Step a New Fix Pass  | Accepted           | 2026-11-30 |
+| [0112](./0112-ci-skips-web-e2e-for-non-web-prs.md)                             | CI Skips Web E2E for PRs That Can't Affect the Web App                          | Accepted           | 2026-12-01 |
