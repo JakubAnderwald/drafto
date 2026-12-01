@@ -24,7 +24,6 @@ describe("e2eNeeded", () => {
     "GitHub config": [".github/dependabot.yml", ".github/ISSUE_TEMPLATE/feature.yml"],
     "Claude Code config": [".claude/skills/drive-issue/SKILL.md"],
     "CodeRabbit config": [".coderabbit.yaml"],
-    "ignore rules": [".gitignore", "apps/web/.gitignore"],
   };
   for (const [label, files] of Object.entries(skips)) {
     it(`skips E2E for ${label}`, () => {
@@ -45,6 +44,8 @@ describe("e2eNeeded", () => {
     "this script, so a PR can't widen its own skip list": ["scripts/ci-e2e-needed.mjs"],
     "the helper this script imports": ["scripts/lib/is-main.mjs"],
     "an unknown new root file": ["vercel.json"],
+    // Tailwind 4 leaves gitignored paths out of its automatic source detection.
+    "an ignore rule, which can change the web CSS": [".gitignore"],
     "scripts plus one web file": ["scripts/factory-agent.sh", "apps/web/src/env.ts"],
     "a markdown file in packages": ["packages/shared/README.md"],
   };

@@ -41,8 +41,6 @@ export function isOutsideWebE2e(file) {
   }
   if (/^\.github\/workflows\/[^/]+$/.test(file)) return true;
   if (file === ".github/dependabot.yml" || file === ".coderabbit.yaml") return true;
-  // CI checks out tracked files only, so an ignore rule changes nothing it runs.
-  if (file === ".gitignore" || file.endsWith("/.gitignore")) return true;
   // Markdown is documentation everywhere but the web app and the packages it
   // imports, where a file may be read at build or test time.
   if (file.endsWith(".md") && !/^(apps\/web|packages)\//.test(file)) return true;
