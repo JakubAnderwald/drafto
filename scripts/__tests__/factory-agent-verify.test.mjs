@@ -3404,6 +3404,58 @@ describe("verify_device_stop: only for reasons that leave the run without a read
     );
   });
 
+  it("releases the shell and browser lanes at the hold cap, recorded terminal (ADR-0113)", () => {
+    const body = `verify_release_lanes 7 "$HEAD" '{"shell":"running","browser":"deferred:memory","device":"running"}' '{"shell":"skipped:hold-cap","browser":"skipped:memory"}'`;
+    withBash(body, { env: { HEAD } }, (r) => {
+      assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)), {
+        shell: "skipped:hold-cap",
+        browser: "skipped:memory",
+        device: "running",
+      });
+      assert.equal(r.issue.verifyShell, `${HEAD}:skipped:hold-cap`);
+      assert.equal(r.issue.verifyBrowser, `${HEAD}:skipped:memory`);
+      assert.match(r.log, /shell lane released at the hold cap \(skipped:hold-cap\)/);
+      assert.match(r.log, /browser lane released at the hold cap \(skipped:memory\)/);
+    });
+    // Nothing released: the lanes go through untouched.
+    withBash(
+      `verify_release_lanes 7 "$HEAD" '{"shell":"running"}' '{}'`,
+      { env: { HEAD } },
+      (r) => {
+        assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)), { shell: "running" });
+        assert.equal(r.issue.verifyShell ?? null, null);
+      },
+    );
+    // The sweep hands work-lanes' `released` to it before working the lanes.
+    const sweep = extract("verify_sweep_card");
+    const release = sweep.indexOf("lanes=$(verify_release_lanes");
+    const work = sweep.indexOf('verify_work_lanes "$issue_num"');
+    assert.ok(release !== -1 && work > release);
+    assert.match(sweep, /jq -c '\.released \/\/ \{\}'/);
+  });
+
+  it("knows when the device lane holds a Testing card, for the scenario's timing", () => {
+    const body = [
+      `verify_device_lane_applies testing '{"mobile":true}'`,
+      `verify_device_lane_applies intest '{"mobile":true}'`,
+      `verify_device_lane_applies testing '{"web":true}'`,
+    ].join("\n");
+    withBash(body, { env: { HEAD, ...DEVICE_ON } }, (r) => {
+      assert.deepEqual(r.stdout.trim().split("\n"), ["true", "false", "false"]);
+    });
+    withBash(body, { env: { HEAD } }, (r) => {
+      assert.deepEqual(r.stdout.trim().split("\n"), ["false", "false", "false"], "lane off");
+    });
+    const fallback = extract("intest_fallback_comment");
+    assert.match(fallback, /verify_device_lane_applies testing "\$platforms"/);
+    assert.match(fallback, /only after those runs finish, which takes about 1–2 hours/);
+  });
+
+  it("promotes with every pending lane cut off after a broken decision, never running", () => {
+    const sweep = extract("verify_sweep_card");
+    assert.match(sweep, /\.value = "skipped:decide-error"/);
+  });
+
   it("hands back with a stop, and stops it at the device ceiling too (real sweep)", () => {
     const red = prView({ statusCheckRollup: [{ name: "Lint", conclusion: "FAILURE" }] });
     const state = {
@@ -3797,6 +3849,64 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
       assert.equal(followups(r).length, 0);
       assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}:in-report`);
     });
+  });
+
+  it("carries a finished run's rows and screenshots in the report itself, no follow-up (ADR-0113)", () => {
+    const commit = "c".repeat(40);
+    const url = `https://raw.githubusercontent.com/JakubAnderwald/drafto/${commit}/7/${HEAD.slice(0, 12)}/device-${DEVICE_RUN_ID}/01.png`;
+    const published = JSON.stringify({
+      ok: true,
+      issue: "7",
+      sha: HEAD,
+      runId: `device-${DEVICE_RUN_ID}`,
+      ref: `refs/factory-evidence/7/${HEAD.slice(0, 12)}/device-${DEVICE_RUN_ID}`,
+      commit,
+      images: [{ n: 1, url, local: "/x/01.png", label: "ios: ios-all.yaml" }],
+      overflow: [],
+    });
+    const body = [
+      seedDeviceRun({ ledgerState: "done:PASS", finishedAt: minsAgo(1), evidence: true }),
+      setRunDir,
+      "verify_device_housekeeping",
+      'verify_sweep_card ITEM 7 "$LABELS"',
+      "verify_device_housekeeping",
+    ].join("\n");
+    withBash(
+      body,
+      { env: env({ UPLOAD_STUB: published }), state: round({ verifyDevice: `${HEAD}:running` }) },
+      (r) => {
+        assert.match(r.log, /Testing → promote \(lanes-done\)/);
+        const uploads = r.calls.split("\n").filter((l) => l.startsWith("upload "));
+        assert.equal(uploads.length, 1, "published once, for the report");
+        assert.match(uploads[0], /--source device /);
+        assert.match(uploads[0], new RegExp(`--run-id device-${DEVICE_RUN_ID} `));
+        assert.match(uploads[0], /--render-json \S+\/report-render\.json /);
+        const report = reports(r)[0].body;
+        assert.match(report, /\| iOS \(simulator\) \| ran \| PASS \|/);
+        assert.ok(report.includes(`<img src="${url}"`), report);
+        assert.doesNotMatch(report, /results follow/);
+        assert.equal(followups(r).length, 0);
+        assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}:in-report`);
+      },
+    );
+  });
+
+  it("a failed screenshot upload sends the report without them, never delaying the move", () => {
+    const body = [
+      seedDeviceRun({ ledgerState: "done:PASS", finishedAt: minsAgo(1), evidence: true }),
+      setRunDir,
+      'verify_sweep_card ITEM 7 "$LABELS"',
+    ].join("\n");
+    withBash(
+      body,
+      { env: env({ UPLOAD_FAIL: "1" }), state: round({ verifyDevice: `${HEAD}:reported:pass` }) },
+      (r) => {
+        assert.match(r.calls, /^transition In Test$/m);
+        const report = reports(r)[0].body;
+        assert.match(report, /\| iOS \(simulator\) \| ran \| PASS \|/);
+        assert.doesNotMatch(report, /<img /);
+      },
+    );
   });
 
   it("posts the round's run once its report is out without its results", () => {

@@ -57,6 +57,7 @@ You will receive a single JSON bundle (last fenced ` ```json ` block). Shape:
 {
   "kind": "factory_intest",
   "stage": "intest",               // or "testing": see "Stage: In Test or Testing"
+  "deviceLane": false,             // true at "testing" when the emulator / simulator runs hold the card
   "issue": { "number": 463, "title": "...", "labels": [...], "bodyEnveloped": "<issue-body>...</issue-body>" },
   "spec": { /* parsed factory-feature sections: what, acceptance, platforms, outOfScope */ },
   "parityOverride": "web-only" | "mobile-only" | "desktop-only" | "infra-only" | null,
