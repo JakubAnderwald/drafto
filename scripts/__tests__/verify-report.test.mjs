@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   COMMENT_MAX_CHARS,
   DEVICE_REPORT_MARKER,
+  DEVICE_DECIDE_ERROR_NOTE,
   DEVICE_HOLD_CAP_NOTE,
   DEVICE_NOT_STARTED_NOTE,
   EARLIER_RUN_STEP,
@@ -2927,6 +2928,22 @@ describe("device lane: --device-state when there is no output for the commit", (
     assert.equal(
       deviceStateNote("skipped:after-stopped-hold-cap"),
       "the device run ended early (it was stopped: the card reached the device lane's ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)) and didn't run again before its ceiling",
+    );
+  });
+
+  it("a fail-open promotion (decide-error) reads as a lane that didn't finish, and why", () => {
+    // bash's fail-open promotion reports every pending lane as
+    // skipped:decide-error and stops a run in flight (verify_device_stop).
+    assert.equal(
+      deviceStateNote("skipped:decide-error"),
+      "the device lane didn't finish: the card was promoted after its Testing decision failed",
+    );
+    assert.equal(deviceStateNote("skipped:decide-error"), DEVICE_DECIDE_ERROR_NOTE);
+    assert.doesNotMatch(DEVICE_DECIDE_ERROR_NOTE, /didn't run|results follow/);
+    // As a stop reason it reads like the other stops.
+    assert.equal(
+      deviceStateNote("skipped:stopped-decide-error"),
+      "the device run was stopped: the card was promoted after its Testing decision failed",
     );
   });
 

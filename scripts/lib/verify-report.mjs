@@ -758,6 +758,7 @@ const DEVICE_REASONS = {
   "start-error": "starting the run failed",
   signal: "it was stopped",
   "hold-cap": "the card reached the device lane's ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)",
+  "decide-error": "the card was promoted after its Testing decision failed",
   // shapeDevicePlatform: a platform still running when the run ended.
   "cut-off": "the run ended before this platform finished",
 };
@@ -786,6 +787,7 @@ const DEVICE_STOPS = {
   "verification-off": "verification was switched off",
   conflict: "the card went back to In Review to resolve a merge conflict",
   "hold-cap": "the card reached the device lane's ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)",
+  "decide-error": "the card was promoted after its Testing decision failed",
 };
 
 function deviceEndText(token) {
@@ -809,6 +811,10 @@ const DEVICE_CEILING = "its ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)";
 export const DEVICE_HOLD_CAP_NOTE = `the device lane didn't finish before ${DEVICE_CEILING} and was stopped`;
 export const DEVICE_NOT_STARTED_NOTE =
   "the device lane hadn't started when the card reached its hold cap (`FACTORY_VERIFY_HOLD_MAX_MIN`)";
+// The fail-open promotion after a broken decision (bash's verify_sweep_card)
+// reports every pending lane as skipped:decide-error and stops a run in
+// flight, so the note fits a run it stopped and a lane that never started.
+export const DEVICE_DECIDE_ERROR_NOTE = `the device lane didn't finish: ${DEVICE_STOPS["decide-error"]}`;
 const DEVICE_IN_FOLLOWUP =
   "the device run's results are already on this issue, in the device lane's own comment";
 
@@ -852,6 +858,8 @@ export function deviceStateNote(token) {
   if (detail === "hold-cap") return DEVICE_HOLD_CAP_NOTE;
   // The lane never started before the card's ordinary hold cap.
   if (detail === "not-started") return DEVICE_NOT_STARTED_NOTE;
+  // The card was promoted after its Testing decision failed.
+  if (detail === "decide-error") return DEVICE_DECIDE_ERROR_NOTE;
   if (own(DEVICE_WAITS, detail)) return deviceNotStartedNote(detail);
   if (detail === "attempts")
     return "the device lane didn't run: its attempts for this commit were spent";
