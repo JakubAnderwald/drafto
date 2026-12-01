@@ -437,7 +437,8 @@ test.describe("touch row actions", () => {
         };
         const index = buttons.findIndex((el) => el.getAttribute("aria-label") === ownLabel);
         const own = buttons[index];
-        const nameSpan = own?.previousElementSibling;
+        // The note count sits between the name and the button, so find the name by test id.
+        const nameSpan = own?.parentElement?.querySelector('[data-testid="notebook-name"]');
         return {
           target: rectOf(own),
           neighbour: rectOf(buttons[index + 1] ?? buttons[index - 1]),
