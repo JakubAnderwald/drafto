@@ -5,10 +5,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  ASYNC_LANES,
+  DEVICE_LANE,
+  HOLD_CAP_LANES,
   LANES,
-  asyncWaitExpired,
+  cappedLaneState,
   decide,
+  deviceCeilingMin,
+  deviceHoldExpired,
+  deviceHolds,
   holdExpired,
   isTerminalLaneState,
   laneKind,
@@ -29,7 +33,8 @@ const T0 = "2026-10-20T10:00:00Z";
 const at = (min) => new Date(Date.parse(T0) + min * 60_000).toISOString();
 
 // A card mid-round that should simply keep working its lanes. The device lane
-// (an async lane, ADR-0106) is switched off unless a row says otherwise.
+// (ADR-0106, holding the card per ADR-0113) is switched off unless a row says
+// otherwise.
 const base = () => ({
   enabled: true,
   prState: "OPEN",
@@ -46,7 +51,7 @@ const base = () => ({
   startedAt: T0,
   now: at(5),
   holdMaxMin: 60,
-  deviceWaitMin: 30,
+  deviceHoldMaxMin: 300,
 });
 
 const run = (over) => decide({ ...base(), ...over });
@@ -358,82 +363,215 @@ describe("verify-decide: the rules, in order", () => {
   });
 });
 
-describe("verify-decide: the device lane, an async lane (ADR-0106 decision 6)", () => {
+describe("verify-decide: the device lane holds the card (ADR-0113)", () => {
   const dev = (device, over = {}) =>
     run({ lanes: { shell: "reported:pass", browser: "skipped:not-web", device }, ...over });
+  // Every pending device state, the scenario phase included (it records
+  // `running` too).
+  const PENDING = [
+    "none",
+    "running",
+    "deferred:beta-build",
+    "deferred:busy",
+    "retry:beta-build",
+    "retry:stopped-ci-red",
+  ];
+  // Pending and worked: every pending state but `none`.
+  const WORKED = PENDING.filter((s) => s !== "none");
 
-  it("is a lane, and the only async one", () => {
+  it("is a lane, the only one with its own ceiling", () => {
     assert.deepEqual(LANES, ["shell", "browser", "device"]);
-    assert.deepEqual(ASYNC_LANES, ["device"]);
+    assert.equal(DEVICE_LANE, "device");
+    assert.deepEqual(HOLD_CAP_LANES, ["shell", "browser"]);
     assert.equal(isTerminalLaneState("running"), false, "running is not terminal");
   });
 
-  it("holds the card while its run is going, until deviceWaitMin", () => {
-    for (const device of ["none", "running", "deferred:beta-build", "retry:lost"]) {
-      const r = dev(device, { now: at(29) });
+  it("holds the card in every pending state, well past the old 30-minute wait", () => {
+    for (const device of PENDING) {
+      const r = dev(device, { now: at(30) });
       assert.equal(r.action, "work-lanes", device);
       assert.deepEqual(r.pending, ["device"], device);
+      assert.equal(r.released, undefined, device);
+    }
+    for (const device of WORKED) {
+      for (const min of [61, 120, 299]) {
+        const r = dev(device, { now: at(min) });
+        assert.equal(r.action, "work-lanes", `${device} at ${min}`);
+        assert.deepEqual(r.pending, ["device"], `${device} at ${min}`);
+      }
     }
   });
 
-  it("stops holding it after deviceWaitMin: a running run reads running", () => {
-    assert.deepEqual(dev("running", { now: at(30) }), {
+  it("ignores FACTORY_VERIFY_DEVICE_WAIT_MIN, whatever it says", () => {
+    for (const deviceWaitMin of [1, 30, "x", undefined]) {
+      assert.equal(dev("running", { now: at(45), deviceWaitMin }).action, "work-lanes");
+    }
+  });
+
+  it("promotes at the device ceiling and stops the run: nothing reads running", () => {
+    assert.deepEqual(dev("running", { now: at(300) }), {
       action: "promote",
-      reason: "lanes-done",
-      lanes: { shell: "reported:pass", browser: "skipped:not-web", device: "running" },
+      reason: "hold-cap",
+      lanes: { shell: "reported:pass", browser: "skipped:not-web", device: "skipped:hold-cap" },
     });
+    assert.equal(dev("deferred:busy", { now: at(300) }).lanes.device, "skipped:busy");
+    assert.equal(dev("deferred:beta-build", { now: at(300) }).lanes.device, "skipped:beta-build");
+    assert.equal(
+      dev("retry:beta-build", { now: at(300) }).lanes.device,
+      "skipped:after-beta-build",
+    );
+    assert.equal(
+      dev("retry:stopped-ci-red", { now: at(301) }).lanes.device,
+      "skipped:after-stopped-ci-red",
+    );
   });
 
-  it("reports a run that never started like a lane at the hold cap", () => {
-    assert.equal(dev("deferred:beta-build", { now: at(30) }).lanes.device, "skipped:beta-build");
-    assert.equal(dev("retry:lost", { now: at(30) }).lanes.device, "skipped:after-lost");
-    assert.equal(dev("none", { now: at(30) }).lanes.device, "skipped:async-wait");
+  it("never reports a lane as running, for any promotion", () => {
+    const lanes = { shell: "running", browser: "running", device: "running" };
+    for (const over of [
+      { now: at(300) },
+      { now: at(60), lanes: { ...lanes, device: "none" } },
+      { newFeedback: true },
+      { enabled: false },
+      { headSha: "", now: at(300) },
+      { requiredCi: "pending", now: at(300) },
+      { openThreads: null, now: at(300) },
+    ]) {
+      const r = run({ lanes, ...over });
+      assert.equal(r.action, "promote", JSON.stringify(over));
+      for (const [lane, st] of Object.entries(r.lanes)) {
+        assert.notEqual(laneKind(st), "running", `${lane} in ${JSON.stringify(over)}`);
+      }
+    }
   });
 
-  it("doesn't hold up the other lanes, which still decide", () => {
+  it("a device lane not yet worked (none) keeps the 60-minute cap", () => {
+    const r = dev("none", { now: at(60) });
+    assert.equal(r.action, "promote");
+    assert.equal(r.reason, "hold-cap");
+    assert.equal(r.lanes.device, "skipped:hold-cap");
+    // CI pending with the device lane not started is capped at 60 too.
+    assert.equal(dev("none", { requiredCi: "pending", now: at(59) }).reason, "ci-pending");
+    assert.equal(dev("none", { requiredCi: "pending", now: at(60) }).reason, "hold-cap");
+  });
+
+  it("a web card (device not applicable) keeps the 60-minute cap", () => {
+    const lanes = { shell: "reported:pass", browser: "running", device: "skipped:not-applicable" };
+    assert.equal(run({ lanes, now: at(59) }).action, "work-lanes");
+    const r = run({ lanes, now: at(60) });
+    assert.equal(r.reason, "hold-cap");
+    assert.equal(r.lanes.browser, "skipped:hold-cap");
+    assert.equal(r.lanes.device, "skipped:not-applicable");
+    for (const device of ["skipped:lane-off", "skipped:not-built"]) {
+      assert.equal(run({ lanes: { ...lanes, device }, now: at(60) }).reason, "hold-cap", device);
+    }
+  });
+
+  it("a worked device lane stretches the card's cap for a transient GitHub failure", () => {
+    // Threads unreadable or the head unknown past 60 keep waiting while it runs.
+    assert.equal(dev("running", { openThreads: null, now: at(61) }).reason, "threads-unknown");
+    assert.equal(dev("running", { headSha: "", now: at(61) }).reason, "head-unknown");
+    assert.equal(dev("running", { requiredCi: "pending", now: at(61) }).reason, "ci-pending");
+    // ...and are promoted at its ceiling.
+    assert.equal(dev("running", { openThreads: null, now: at(300) }).reason, "hold-cap");
+    assert.equal(dev("running", { headSha: "", now: at(300) }).reason, "hold-cap");
+  });
+
+  it("releases a shell or browser lane still pending at the 60-minute cap", () => {
     const r = run({
+      now: at(60),
+      lanes: { shell: "running", browser: "deferred:memory", device: "running" },
+    });
+    assert.equal(r.action, "work-lanes");
+    assert.deepEqual(r.pending, ["device"]);
+    assert.deepEqual(r.released, { shell: "skipped:hold-cap", browser: "skipped:memory" });
+    const retry = run({
+      now: at(90),
+      lanes: { shell: "retry:error", browser: "reported:pass", device: "deferred:busy" },
+    });
+    assert.deepEqual(retry.released, { shell: "skipped:after-error" });
+    assert.deepEqual(retry.pending, ["device"]);
+    // Before the cap the other lanes are worked as usual, beside the device.
+    const before = run({
       now: at(45),
       lanes: { shell: "running", browser: "reported:pass", device: "running" },
     });
-    assert.equal(r.action, "work-lanes");
-    assert.deepEqual(r.pending, ["shell"]);
+    assert.deepEqual(before.pending, ["shell", "device"]);
+    assert.equal(before.released, undefined);
   });
 
-  it("never outlasts the hold cap: a shorter cap wins over deviceWaitMin", () => {
-    const r = dev("running", { holdMaxMin: 20, now: at(20) });
-    assert.equal(r.action, "promote");
-    assert.equal(r.lanes.device, "running", "the run carries on past the cap");
-    assert.equal(dev("running", { holdMaxMin: 20, now: at(19) }).action, "work-lanes");
-    // A longer wait than the cap is cut to the cap.
-    assert.equal(
-      asyncWaitExpired({ startedAt: T0, now: at(60), holdMaxMin: 60, deviceWaitMin: 90 }),
-      true,
-    );
-    assert.equal(
-      asyncWaitExpired({ startedAt: T0, now: at(59), holdMaxMin: 60, deviceWaitMin: 90 }),
-      false,
-    );
-    // The hold cap, with the other lanes still running, reports it running too.
-    assert.equal(
-      run({ now: at(60), lanes: { shell: "running", browser: "none", device: "running" } }).lanes
-        .device,
-      "running",
-    );
+  it("a too-small or bad ceiling never shortens the other lanes' cap", () => {
+    // Smaller than the hold cap: the hold cap.
+    assert.equal(deviceCeilingMin({ holdMaxMin: 60, deviceHoldMaxMin: 20 }), 60);
+    assert.equal(dev("running", { deviceHoldMaxMin: 20, now: at(59) }).action, "work-lanes");
+    assert.equal(dev("running", { deviceHoldMaxMin: 20, now: at(60) }).reason, "hold-cap");
+    // Missing or garbage: falls back to the hold cap (doubt toward promotion).
+    for (const deviceHoldMaxMin of [undefined, null, "", "x", -5, true]) {
+      assert.equal(
+        deviceCeilingMin({ holdMaxMin: 60, deviceHoldMaxMin }),
+        60,
+        String(deviceHoldMaxMin),
+      );
+      assert.equal(
+        dev("running", { deviceHoldMaxMin, now: at(60) }).reason,
+        "hold-cap",
+        String(deviceHoldMaxMin),
+      );
+    }
+    assert.equal(deviceCeilingMin({ holdMaxMin: 60, deviceHoldMaxMin: "300" }), 300);
+    assert.equal(deviceCeilingMin({ holdMaxMin: 60, deviceHoldMaxMin: 300 }), 300);
   });
 
-  it("a promotion that stops the run never reads it as running", () => {
+  it("measures the ceiling from the round's start, and expires on doubt", () => {
+    const f = { startedAt: T0, holdMaxMin: 60, deviceHoldMaxMin: 300 };
+    assert.equal(deviceHoldExpired({ ...f, now: at(299) }), false);
+    assert.equal(deviceHoldExpired({ ...f, now: at(300) }), true);
+    assert.equal(deviceHoldExpired({ ...f, startedAt: "", now: at(1) }), true);
+    assert.equal(deviceHoldExpired({ ...f, now: "nope" }), true);
+    assert.equal(deviceHoldExpired(), true);
+  });
+
+  it("holds only while pending and worked", () => {
+    for (const s of WORKED) assert.equal(deviceHolds({ device: s }), true, s);
+    for (const s of ["none", "", undefined, "reported:pass", "skipped:hold-cap"]) {
+      assert.equal(deviceHolds({ device: s }), false, String(s));
+    }
+    assert.equal(deviceHolds(undefined), false);
+  });
+
+  it("maps a pending lane at a cap by why it didn't finish", () => {
+    assert.equal(cappedLaneState("deferred:busy"), "skipped:busy");
+    assert.equal(cappedLaneState("retry:lost"), "skipped:after-lost");
+    assert.equal(cappedLaneState("running"), "skipped:hold-cap");
+    assert.equal(cappedLaneState("none"), "skipped:hold-cap");
+    assert.equal(cappedLaneState(""), "skipped:hold-cap");
+  });
+
+  it("a promotion that stops the run reports it by the promotion's reason", () => {
     assert.equal(dev("running", { newFeedback: true }).lanes.device, "skipped:feedback");
     assert.equal(dev("running", { enabled: false }).lanes.device, "skipped:verification-off");
+    assert.equal(
+      dev("deferred:busy", { newFeedback: true, now: at(120) }).lanes.device,
+      "skipped:feedback",
+    );
   });
 
-  it("a missing or bad wait counts as over (doubt resolves toward promotion)", () => {
-    assert.equal(dev("running", { deviceWaitMin: undefined }).reason, "lanes-done");
-    assert.equal(dev("running", { deviceWaitMin: "x" }).reason, "lanes-done");
+  it("a head move still hands back, and the new round holds the card again", () => {
+    assert.equal(
+      dev("running", { headSha: OLD, verifySha: HEAD, now: at(120) }).reason,
+      "head-moved",
+    );
+    assert.equal(dev("none", { verifySha: "" }).reason, "no-round");
   });
 
   it("a finished run is terminal like any lane", () => {
     assert.deepEqual(dev("reported:fail", { now: at(1) }).lanes.device, "reported:fail");
     assert.equal(dev("skipped:not-applicable", { now: at(1) }).reason, "lanes-done");
+    assert.deepEqual(dev("reported:pass", { now: at(200) }), {
+      action: "promote",
+      reason: "lanes-done",
+      lanes: { shell: "reported:pass", browser: "skipped:not-web", device: "reported:pass" },
+    });
   });
 });
 

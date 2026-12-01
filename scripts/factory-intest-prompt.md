@@ -260,7 +260,10 @@ Compose it in Markdown from the bundle's facts. Structure:
 - A one-sentence statement of what changed and what the tester is verifying.
   At the `"testing"` stage, follow it with the one sentence that the factory is
   verifying the change now and the card moves to In Test with a verification
-  report.
+  report. When `bundle.deviceLane` is true, that sentence says instead that the
+  card moves to In Test only after the Android emulator and iOS simulator runs
+  finish, which takes about 1–2 hours for a mobile change because the beta
+  builds come first.
 - **How to get a build**, per platform, using ONLY bundle facts:
   - `platforms.web` true → the Vercel preview at `previewUrl`. If `platforms.web`
     is false, **do not mention the preview at all** — it exercises nothing here.

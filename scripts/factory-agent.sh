@@ -838,9 +838,11 @@ unset _vk
 # The device lane (ADR-0106, scripts/lib/device-lane.mjs): a dev build of the
 # PR head on a headless Android emulator and an iOS simulator, as evidence.
 # Off unless FACTORY_VERIFY_DEVICE is exactly 1 AND `device` is in
-# FACTORY_VERIFY_LANES. It never holds a Testing card longer than
-# FACTORY_VERIFY_DEVICE_WAIT_MIN (the hold cap still wins): a run still going
-# then carries on into In Test and posts its results as one follow-up comment.
+# FACTORY_VERIFY_LANES. A run holds its Testing card until it is over, so the
+# verification report carries its results (ADR-0113): never longer than
+# FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN from the start of the round (never shorter
+# than FACTORY_VERIFY_HOLD_MAX_MIN), when the card is promoted and the run
+# stopped. FACTORY_VERIFY_DEVICE_WAIT_MIN (ADR-0106 decision 6) is ignored.
 # FACTORY_DEVICE_ACCOUNT_FILE is the lane's own dev account (mode 600, read by
 # device-lane.mjs); bash only hands its path to the report's secret scan. The
 # lane's other knobs (FACTORY_DEVICE_*) are read by device-lane.mjs itself.
@@ -849,17 +851,20 @@ if [[ "$FACTORY_VERIFY_DEVICE" != "0" && "$FACTORY_VERIFY_DEVICE" != "1" ]]; the
   echo "WARNING: invalid FACTORY_VERIFY_DEVICE='$FACTORY_VERIFY_DEVICE'; defaulting to 0" >&2
   FACTORY_VERIFY_DEVICE=0
 fi
-FACTORY_VERIFY_DEVICE_WAIT_MIN="${FACTORY_VERIFY_DEVICE_WAIT_MIN:-30}"
-if ! [[ "$FACTORY_VERIFY_DEVICE_WAIT_MIN" =~ ^[1-9][0-9]*$ ]]; then
-  echo "WARNING: invalid FACTORY_VERIFY_DEVICE_WAIT_MIN='$FACTORY_VERIFY_DEVICE_WAIT_MIN'; defaulting to 30" >&2
-  FACTORY_VERIFY_DEVICE_WAIT_MIN=30
+FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN="${FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN:-300}"
+if ! [[ "$FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN" =~ ^[1-9][0-9]*$ ]]; then
+  echo "WARNING: invalid FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN='$FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN'; defaulting to 300" >&2
+  FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN=300
+fi
+if [[ -n "${FACTORY_VERIFY_DEVICE_WAIT_MIN:-}" ]]; then
+  echo "WARNING: FACTORY_VERIFY_DEVICE_WAIT_MIN is deprecated and ignored; the device lane holds a Testing card until its run is over, up to FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN (ADR-0113)" >&2
 fi
 FACTORY_DEVICE_ACCOUNT_FILE="${FACTORY_DEVICE_ACCOUNT_FILE:-}"
 case "$FACTORY_DEVICE_ACCOUNT_FILE" in "~/"*) FACTORY_DEVICE_ACCOUNT_FILE="$HOME/${FACTORY_DEVICE_ACCOUNT_FILE#\~/}" ;; esac
 # Exported for the lane modules (verify-lane.mjs reads the switch as its kill
 # switch, like coderabbit-cli.mjs reads FACTORY_CR_CLI).
 export FACTORY_VERIFY FACTORY_VERIFY_LANES FACTORY_VERIFY_ONLY_LABEL FACTORY_VERIFY_HOLD_MAX_MIN \
-  FACTORY_VERIFY_SHELL_TIMEOUT_MIN FACTORY_VERIFY_MAX_ATTEMPTS FACTORY_VERIFY_BOUNCE_MAX \
+  FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN FACTORY_VERIFY_SHELL_TIMEOUT_MIN FACTORY_VERIFY_MAX_ATTEMPTS FACTORY_VERIFY_BOUNCE_MAX \
   FACTORY_VERIFY_PREVIEW_WAIT_MIN FACTORY_VERIFY_BYPASS_FILE FACTORY_DEV_INSPECT \
   FACTORY_VERIFY_LIVE_TESTS
 # Failed attempts to post one commit's verification report: the promotion's own
@@ -3402,8 +3407,11 @@ build_intest_bundle() {
   # maxLines, fullEvery, diffDir}; factory-bundle.mjs decides the mode from
   # them. "null" (the default) is the full mode.
   local scenario="${13:-null}"
-  local repo_head_ref
+  local repo_head_ref device_lane
   repo_head_ref=$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+  # The Testing scenario says how long the card waits (ADR-0113): the device
+  # lane holds it until its emulator / simulator runs finish.
+  device_lane=$(verify_device_lane_applies "${INTEST_STAGE:-intest}" "$platforms")
   jq -n \
     --argjson issue "$issue_entry" \
     --argjson plan "$approved_plan" \
@@ -3419,6 +3427,7 @@ build_intest_bundle() {
     --argjson comments "$comments" \
     --argjson scenario "$scenario" \
     --arg stage "${INTEST_STAGE:-intest}" \
+    --argjson deviceLane "$device_lane" \
     --arg allowlist "$SUPPORT_ALLOWLIST" \
     --arg oauthUserEmail "$OAUTH_USER_EMAIL" \
     --arg phase "$PHASE" \
@@ -3427,6 +3436,7 @@ build_intest_bundle() {
     '{
        kind: "factory_intest",
        stage: $stage,
+       deviceLane: $deviceLane,
        issue: $issue,
        approvedPlan: (if $plan == null then null else {
          commentId: ($plan.id),
@@ -6348,6 +6358,13 @@ intest_fallback_comment() {
     title="🏭 **Test scenario — verifying now (Testing).**"
     stage_note=" The factory is running its own checks on it first; the card moves to \
 **In Test** with a verification report when they finish (evidence, not a gate)."
+    # The device lane holds the card until its runs are over (ADR-0113).
+    if [[ "$(verify_device_lane_applies testing "$platforms")" == "true" ]]; then
+      stage_note=" The factory is running its own checks on it first, including the \
+Android emulator and iOS simulator runs; the card moves to **In Test** with a verification \
+report only after those runs finish, which takes about 1–2 hours for a mobile change \
+because the beta builds come first (evidence, not a gate)."
+    fi
   fi
   web=$(echo "$platforms" | jq -r '.web // false' 2>/dev/null || echo "false")
   mobile=$(echo "$platforms" | jq -r '.mobile // false' 2>/dev/null || echo "false")
@@ -8505,6 +8522,21 @@ verify_sha_count() {
   echo "$n"
 }
 
+# verify_device_lane_applies <stage> <platforms-json> — "true" when a Testing
+# card's device lane will run and so hold it (ADR-0113): the stage is
+# `testing`, the lane is on and built, and the platforms include mobile.
+# "false" otherwise. For the scenario's timing sentence only; the lane itself
+# decides (device-lane.mjs's applicability check). Stdout is the value.
+verify_device_lane_applies() {
+  if [[ "$1" == "testing" ]] && verify_lane_enabled device \
+      && [[ ",${VERIFY_BUILT_LANES:-}," == *",device,"* ]] \
+      && [[ "$(echo "${2:-}" | jq -r '.mobile // false' 2>/dev/null)" == "true" ]]; then
+    echo true
+  else
+    echo false
+  fi
+}
+
 # verify_lane_states <state-json> <head-sha> <enabled 0|1> — the lanes' states
 # for <head-sha> as {"shell":…,"browser":…,"device":…}, the SHA stripped (the tokens
 # verify-report.mjs renders). A lane's own record for this head wins; without
@@ -8521,8 +8553,8 @@ verify_lane_states() {
     esac
     rec=$(echo "$state_json" | jq -r --arg f "$field" '.[$f] // ""' 2>/dev/null || echo "")
     state=$(verify_sha_value "$rec" "$head_sha")
-    # The device lane's lane-off / not-built records (verify_begin_round) are
-    # for the In Test pass: in Testing, they are re-derived from the settings.
+    # A lane-off / not-built device record (written by rounds before ADR-0113)
+    # is re-derived from the settings, as for the other lanes.
     if [[ "$lane" == "device" && ( "$state" == "skipped:lane-off" || "$state" == "skipped:not-built" ) ]]; then
       state=""
     fi
@@ -8568,7 +8600,7 @@ verify_cr_note() {
 # here but at the promotion to In Test, so a card that keeps bouncing between
 # Testing and In Review still spends its fix budget and ends in Blocked (#463).
 verify_begin_round() {
-  local issue_num="$1" head_sha="$2" cr_note="$3" state_json="$4" now hwm dev_rec
+  local issue_num="$1" head_sha="$2" cr_note="$3" state_json="$4" now hwm
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifySha "$head_sha" \
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
@@ -8576,26 +8608,6 @@ verify_begin_round() {
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyCrNote "$head_sha:$cr_note" \
     --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-  # The device lane (ADR-0106) says so for the round when it is off or not
-  # built, so the In Test pass (verify_device_intest_work) can tell a round
-  # that started without the lane from one whose lane recorded nothing yet,
-  # and switching the lane on later starts nothing for this round from In
-  # Test. Only when the head has no device record: a result already there
-  # (a card back in Testing on the same commit) is kept. With the lane on, an
-  # earlier round's lane-off / not-built record for this head is cleared. In
-  # Testing itself verify_lane_states re-derives those two values live.
-  dev_rec=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
-  if ! verify_lane_enabled device || [[ ",$VERIFY_BUILT_LANES," != *",device,"* ]]; then
-    if [[ -z "$dev_rec" ]]; then
-      dev_rec="skipped:lane-off"
-      verify_lane_enabled device && dev_rec="skipped:not-built"
-      node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyDevice \
-        "$head_sha:$dev_rec" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-    fi
-  elif [[ "$dev_rec" == "skipped:lane-off" || "$dev_rec" == "skipped:not-built" ]]; then
-    node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyDevice "" \
-      --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
-  fi
   hwm=$(echo "$state_json" | jq -r '.lastFeedbackAt // ""' 2>/dev/null || echo "")
   if [[ -z "$hwm" || "$hwm" == "null" ]]; then
     node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastFeedbackAt "$now" \
@@ -8674,6 +8686,40 @@ verify_work_lanes() {
   return 0
 }
 
+# verify_release_lanes <issue> <head-sha> <lanes-json> <released-json> — the
+# shell and browser lanes verify-decide.mjs released at the hold cap while the
+# device lane holds the card (work-lanes' `released`, ADR-0113): stop each one
+# and record the state the cap gives it, so it is terminal from now on, as it
+# would be had the card been promoted then. Stdout is <lanes-json> with those
+# states, for verify_work_lanes. Commentary like the rest of the stage: never
+# fails the tick.
+verify_release_lanes() {
+  local issue_num="$1" head_sha="$2" lanes="$3" released="${4:-}" lane st
+  [[ -n "$released" && "$released" != "{}" && "$released" != "null" ]] || { echo "$lanes"; return 0; }
+  for lane in shell browser; do
+    st=$(echo "$released" | jq -r --arg l "$lane" '.[$l] // ""' 2>/dev/null || echo "")
+    [[ "$st" == skipped:* ]] || continue
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      log "DRY-RUN: would release #$issue_num's $lane lane at the hold cap ($st)"
+      continue
+    fi
+    case "$lane" in
+      shell)
+        verify_shell_stop "$issue_num" "$head_sha" hold-cap >/dev/null 2>&1 || true
+        node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyShell "$head_sha:$st" \
+          --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+        ;;
+      browser)
+        verify_browser_stop "$issue_num" "$head_sha" hold-cap || true
+        verify_browser_record "$issue_num" "$head_sha" "$st" >/dev/null 2>&1 || true
+        ;;
+    esac
+    log "Issue #$issue_num: $lane lane released at the hold cap ($st); the device lane still holds the card"
+    lanes=$(echo "$lanes" | jq -c --arg l "$lane" --arg s "$st" '.[$l] = $s' 2>/dev/null || echo "$lanes")
+  done
+  echo "$lanes"
+}
+
 # Seam: stop whatever lane is still running for <issue> because its card is
 # leaving Testing: a hand-back, or a promotion that didn't wait for every lane
 # (hold cap, feedback, verification off). Called on every exit, so a no-op when
@@ -8681,10 +8727,9 @@ verify_work_lanes() {
 # kills a run whose card left Testing, so this is the prompt path, not the only
 # one. verify_browser_stop drops the card's browser candidate (a browser run is
 # never in flight while --watch runs). verify_device_stop stops a device run
-# only for the reasons that leave its results without a reader (a hand-back,
-# feedback, verification off); a promotion at the hold cap or with the other
-# lanes done lets it run on into In Test (ADR-0106 decision 6). Args: <issue>
-# <head-sha> <reason>.
+# for a hand-back, feedback, verification off or the device lane's ceiling
+# (hold-cap); a promotion with every lane done has no run left to stop. No run
+# carries on into In Test (ADR-0113). Args: <issue> <head-sha> <reason>.
 verify_stop_lanes() {
   verify_shell_stop "$@" || true
   verify_browser_stop "$@" || true
@@ -9029,13 +9074,14 @@ verify_browser_preflight_reason() {
 # the PR head and runs the repo's Maestro flows on a headless Android emulator
 # and an iOS simulator, one at a time. No claude session touches a device.
 # Like the shell lane it never blocks the tick: verify_device_work starts it,
-# verify_device_housekeeping (top of --watch) collects it and posts its
-# follow-up comment, verify_device_stop stops it. Unlike the other lanes it
-# holds a Testing card only FACTORY_VERIFY_DEVICE_WAIT_MIN (verify-decide.mjs's
-# async lanes): a run still going then carries on into In Test, the report's
-# device rows read "running — results follow", and the run's results arrive as
-# one follow-up comment (device_post_followup). Nothing here moves a card, and
-# nothing is posted for a commit that is no longer the PR head.
+# verify_device_housekeeping (top of --watch) collects it, verify_device_stop
+# stops it. A run holds its Testing card until it is over, up to
+# FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN (ADR-0113): the verification report then
+# carries its results and screenshots, and a promotion at that ceiling stops
+# it. Only an on-demand run (the factory-device-run label on an In Test card,
+# or a card dragged out of Testing by hand) posts its results as a follow-up
+# comment (device_post_followup). Nothing here moves a card, and nothing is
+# posted for a commit that is no longer the PR head.
 
 # The device lane's ledger (device-lane.mjs ledgerPath): {inFlight, attempts,
 # last: {<issue>: {sha, runId, runDir, state, finishedAt}}}. It exists once the
@@ -9246,7 +9292,7 @@ verify_device_work() {
     *-missing) rec="unavailable:$reason" ;;
     # Anything else (head-moved, pr-unreadable, fetch-failed, start-failed,
     # error, a non-zero exit) is tried again next tick, and recorded as a
-    # deferral so a card promoted meanwhile is picked up from In Test.
+    # deferral, which holds a Testing card like any pending state.
     *)
       if [[ "$reason" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]]; then
         rec="deferred:$reason"
@@ -9277,15 +9323,16 @@ verify_device_work() {
 # Testing or In Test), an In Test conflict hand-back (conflict) or
 # verification switched off. Such a stop is retried if the card comes back on
 # the same commit (verify_device_outcome_state); a run housekeeping stops for
-# a card moved some other way (left-column) isn't. A
-# promotion at the hold cap or with the other lanes done keeps it running: its
-# results follow as a comment (ADR-0106 decision 6). Housekeeping also stops a
+# a card moved some other way (left-column) isn't. A promotion at the device
+# lane's ceiling (hold-cap) or after a broken decision (decide-error) stops it
+# too: no run carries on into In Test (ADR-0113), and the report says the lane
+# didn't finish. Housekeeping also stops a
 # run whose head moved or whose card left Testing and In Test, so this is the
 # prompt path. A no-op until the lane has ever run (no ledger).
 verify_device_stop() {
   local issue_num="$1" reason="${3:-stop}" out state
   case "$reason" in
-    head-moved|ci-red|not-reviewed|threads|feedback|verification-off|conflict) ;;
+    head-moved|ci-red|not-reviewed|threads|feedback|verification-off|conflict|hold-cap|decide-error) ;;
     *) return 0 ;;
   esac
   [[ "$DRY_RUN" -eq 0 ]] || return 0
@@ -9333,6 +9380,9 @@ verify_device_outcome_state() {
     stopped:head-moved|stopped:ci-red|stopped:not-reviewed|stopped:threads|stopped:feedback|stopped:verification-off|stopped:conflict)
       printf 'retry:stopped-%s\n' "${st#stopped:}"
       ;;
+    # The card was promoted at the device lane's ceiling (ADR-0113): the
+    # report already says the run didn't finish, so it is terminal.
+    stopped:hold-cap|stopped:decide-error) printf 'skipped:%s\n' "${st#stopped:}" ;;
     stopped:*) printf 'skipped:stopped-%s\n' "${st#stopped:}" ;;
   esac
   return 0
@@ -9507,103 +9557,6 @@ verify_device_housekeeping() {
   return 0
 }
 
-# verify_device_intest_work — the device lane after promotion (ADR-0106
-# decision 6). Betas are dispatched at Testing entry and come first, so on most
-# mobile cards the device run can't start while the card is in Testing
-# (deferred:beta-build), and the card is promoted once the lane's wait is over.
-# This keeps starting it, every --watch tick, for cards in In Test that came
-# through Testing for their PR head (verifySha = the head, and verify_promote
-# recorded verifyPromotedSha for it, or its report was posted) and whose
-# device state for that head isn't terminal: deferred:*, retry:*, or
-# no record at all, which since verify_begin_round records skipped:lane-off /
-# not-built for a round that started without the lane means the lane was on
-# but nothing ran yet. So switching the lane on starts nothing for cards that
-# reached In Test without it. A running run is left to
-# housekeeping, which records how it ended and posts its follow-up comment
-# (verify_device_collect). A card whose head moved, that left In Test, or whose
-# lane is terminal is not looked at again. It runs after the In Test feedback
-# sweep, so a card rolled back for feedback this tick has already left In Test.
-# Per card it honours the kill switches and the verification switch and canary
-# like the Testing sweep, and starts nothing for a card with actionable
-# feedback pending (has_actionable_feedback, as the feedback sweep reads it).
-# It never moves a card and touches nothing else the In Test sweep does.
-# Never fails the tick.
-verify_device_intest_work() {
-  local items count idx item issue_num item_labels state_json head_sha st pr_obj pr_num view platforms
-  local comments hwm
-  verify_lane_enabled device || return 0
-  [[ ",$VERIFY_BUILT_LANES," == *",device,"* ]] || return 0
-  if ! items=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items --status "In Test" \
-      2>>"$LOG_FILE"); then
-    log "WARNING: query-status-items 'In Test' failed (transient?); the device lane's In Test pass waits"
-    return 0
-  fi
-  count=$(echo "$items" | jq 'length' 2>/dev/null || echo "0")
-  [[ "$count" =~ ^[0-9]+$ ]] || count=0
-  for ((idx=0; idx<count; idx++)); do
-    if node "$SCRIPT_DIR/lib/state-cli.mjs" factory:paused? --state-file "$STATE_FILE" 2>/dev/null; then
-      return 0
-    fi
-    item=$(echo "$items" | jq -c ".[${idx}]")
-    issue_num=$(echo "$item" | jq -r '.issueNumber')
-    item_labels=$(echo "$item" | jq -r '.labels // [] | join(",")')
-    [[ "$issue_num" =~ ^[0-9]+$ ]] || continue
-    if CARD_OPT_OUT=$(card_opted_out "$item_labels"); then
-      log "Issue #$issue_num: device lane in In Test: skipping ($CARD_OPT_OUT)"; continue
-    fi
-    if [[ ",$item_labels," == *",support,"* ]]; then
-      log "Issue #$issue_num: device lane in In Test: skipping (support label — nightly-support.sh owns these)"; continue
-    fi
-    verify_switched_on "$item_labels" || continue
-    state_json=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
-      --state-file "$STATE_FILE" 2>>"$LOG_FILE") || continue
-    head_sha=$(echo "$state_json" | jq -r '.verifySha // ""' 2>/dev/null || echo "")
-    [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || continue
-    # Promoted from Testing for this head: the handoff's own record, so a
-    # report that could never be posted doesn't strand the run. A posted
-    # report for the head says the same.
-    [[ "$(echo "$state_json" | jq -r '.verifyPromotedSha // ""' 2>/dev/null)" == "$head_sha" \
-      || "$(echo "$state_json" | jq -r '.verifyReportSha // ""' 2>/dev/null)" == "$head_sha" ]] || continue
-    st=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
-    # A round that started with the lane off recorded skipped:lane-off (or
-    # not-built), so no record means the lane was on but nothing ran yet.
-    case "$st" in
-      deferred:*|retry:*) ;;
-      "") st="none" ;;
-      *) continue ;;
-    esac
-    pr_obj=$(find_prior_pr "$issue_num" || echo "")
-    pr_num=$(echo "$pr_obj" | jq -r '.number // ""' 2>/dev/null || echo "")
-    [[ "$pr_num" =~ ^[0-9]+$ ]] || continue
-    # Only the head the round was for: after a push the card is the In Test
-    # sweep's, and a new round (Testing again) starts the lane afresh.
-    view=$(gh pr view "$pr_num" --repo JakubAnderwald/drafto --json state,headRefOid 2>>"$LOG_FILE") || continue
-    [[ "$(echo "$view" | jq -r '.state // ""' 2>/dev/null)" == "OPEN" \
-      && "$(echo "$view" | jq -r '.headRefOid // ""' 2>/dev/null)" == "$head_sha" ]] || continue
-    # A card about to roll back for feedback gets no run: the feedback sweep
-    # may not have seen it this tick (its board query or the card's comments
-    # failed). The same rule as that sweep (has_actionable_feedback since
-    # lastFeedbackAt); comments that can't be read skip the card this tick.
-    if ! comments=$(fetch_issue_comments "$issue_num" 2>>"$LOG_FILE") || [[ -z "$comments" ]]; then
-      log "Issue #$issue_num: device lane in In Test: couldn't read the comments; trying again next tick"
-      continue
-    fi
-    hwm=$(echo "$state_json" | jq -r '.lastFeedbackAt // ""' 2>/dev/null || echo "")
-    if has_actionable_feedback "$comments" "$hwm" "$issue_num"; then
-      log "Issue #$issue_num: device lane in In Test: actionable feedback pending; not starting a run for a commit about to be superseded"
-      continue
-    fi
-    # A deferral or retry already passed the mobile check in Testing.
-    platforms='{"mobile":true}'
-    if [[ "$st" == "none" ]]; then
-      verify_pr_platforms "$pr_num" || continue
-      platforms="$VERIFY_LANE_PLATFORMS"
-    fi
-    verify_device_work "$issue_num" "$pr_num" "$head_sha" "$platforms" "{\"device\":\"$st\"}" || true
-  done
-  return 0
-}
-
 # device_card_column <issue> — the card's column on the board (Testing, In
 # Review, In Test, or other for any other column, no column, or no card), read
 # from the board itself (factory-project.mjs item-status): a drag by hand moves
@@ -9760,13 +9713,14 @@ verify_device_ondemand_work() {
         continue
       fi
       # A Testing card whose round runs the device lane for this head anyway:
-      # one run, whose results come with the report or as its follow-up.
+      # one run, which holds the card and whose results come with the
+      # verification report (ADR-0113).
       if [[ "$status" == "Testing" ]] && verify_lane_enabled device \
           && verify_switched_on "$item_labels" \
           && [[ "$(echo "$state_json" | jq -r '.verifySha // ""' 2>/dev/null)" == "$head_sha" ]]; then
         st=$(verify_sha_value "$(echo "$state_json" | jq -r '.verifyDevice // ""' 2>/dev/null)" "$head_sha")
         if [[ -z "$st" ]] || ! verify_state_terminal "$st"; then
-          log "Issue #$issue_num: on-demand device run: the verification round runs the device lane for ${head_sha:0:12}; its results follow"
+          log "Issue #$issue_num: on-demand device run: the verification round runs the device lane for ${head_sha:0:12}; its results come with the verification report"
           device_ondemand_request "$issue_num" "$head_sha:round"
           device_run_label_remove "$issue_num" || true
           continue
@@ -10107,15 +10061,17 @@ verify_scenario_file() {
 # of skipping a literal the lane did hold. The shell run's own facts also add
 # their coverage gaps (no bypass secret, no preview, no session). When the
 # device lane (ADR-0106) has a run for this commit, its device-output.json goes
-# in with the device account file (finished or still running: a platform
-# still running reads "running — results follow"); its screenshots never do,
-# they go out with the follow-up comment. Returns 1 when the composer fails.
+# in with the device account file. The promotion waited for the run or stopped
+# it (ADR-0113), so the report carries its final results, and, for a run that
+# finished and whose text wasn't withheld, its screenshots
+# (verify_device_report_images), so no follow-up comment is posted for it.
+# Returns 1 when the composer fails.
 verify_compose_report() {
   local issue_num="$1" pr_num="$2" head_sha="$3" platforms="$4" lanes="$5" cr_note="$6"
   local comments_json="$7" state_json="$8" gaps="$9" body_file="${10}"
   local scenario_file beta_lanes="" bypass="" account="" signin_key="" shell_dir="" browser_dir="" out
   local lane_facts merged beta_reused="[]" device_dir="" device_state device_done=0
-  local render_state device_run
+  local render_state device_run dev_out
   mkdir -p "$VERIFY_DIR" 2>>"$LOG_FILE" || return 1
   scenario_file="$VERIFY_DIR/report-$issue_num-$head_sha.scenario.md"
   verify_scenario_file "$comments_json" "$head_sha" "$scenario_file" || scenario_file=""
@@ -10224,11 +10180,58 @@ verify_compose_report() {
     if [[ "$device_done" -eq 1 ]] \
         && [[ "$(printf '%s\n' "$out" | tail -1 | jq -r '.withheld.device == false' 2>/dev/null)" == "true" ]]; then
       printf '%s\n' "$head_sha" >"$device_dir/report-composed.pending" 2>>"$LOG_FILE" || true
+      # The round's run is over, so the report carries its screenshots too
+      # (ADR-0113), and no follow-up comment is posted for it. Composed again
+      # with them before the Web lane's, which re-renders with these args.
+      if verify_device_report_images "$issue_num" "$head_sha" "$device_dir" "$out"; then
+        rm -f "$body_file.images"
+        if dev_out=$(node "$SCRIPT_DIR/lib/verify-report.mjs" "${render_args[@]}" \
+            --device-images "$device_dir/upload.json" --out "$body_file.images" 2>>"$LOG_FILE") \
+            && [[ -s "$body_file.images" ]] && mv "$body_file.images" "$body_file" 2>>"$LOG_FILE"; then
+          render_args+=(--device-images "$device_dir/upload.json")
+          log "Issue #$issue_num: verification report for ${head_sha:0:12} composed with the device lane's screenshots: $(printf '%s\n' "$dev_out" | tail -1)"
+        else
+          rm -f "$body_file.images"
+          log "WARNING: composing #$issue_num's verification report with the device lane's screenshots failed; it goes out without them, and they stay on the Mac mini"
+        fi
+      fi
     fi
   fi
   log "Issue #$issue_num: verification report for ${head_sha:0:12} composed: $(printf '%s\n' "$out" | tail -1)"
   verify_publish_screenshots "$issue_num" "$head_sha" "$lanes" "$browser_dir" \
     "$bypass" "$signin_key" "$out" "$body_file" "${render_args[@]}"
+  return 0
+}
+
+# verify_device_report_images <issue> <head-sha> <device-dir> <render-json-line>
+# The round's device screenshots for the verification report (ADR-0113), under
+# the follow-up comment's rules (ADR-0106 decision 8, ADR-0096): only when the
+# render withheld neither the device lane's text nor the body, published by
+# evidence_upload, which scans them for the run's device account and never
+# compiles the OCR helper in --watch (--no-compile). Returns 0 when
+# <device-dir>/upload.json is ready for --device-images, 1 otherwise (the
+# report goes out without them, and they stay on the Mac mini). Never fails
+# the tick.
+verify_device_report_images() {
+  local issue_num="$1" head_sha="$2" device_dir="$3" dry="$4" withheld run_id render_json
+  [[ -n "$device_dir" && -d "$device_dir/evidence" ]] || return 1
+  dry=$(printf '%s\n' "$dry" | tail -1)
+  # Anything but a clean "false" (jq failed, odd JSON) keeps them local.
+  withheld=$(echo "$dry" | jq -r '(.withheld.device == true) or any(.secretHits[]?; startswith("body:"))' \
+    2>/dev/null || echo unknown)
+  if [[ "$withheld" != "false" ]]; then
+    log "Issue #$issue_num: the verification report withheld the device lane's text (or its body), so its screenshots stay on the Mac mini"
+    return 1
+  fi
+  run_id=$(jq -r '.runId // "" | strings' "$device_dir/device-output.json" 2>/dev/null || echo "")
+  [[ "$run_id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 1
+  render_json="$device_dir/report-render.json"
+  printf '%s\n' "$dry" >"$render_json" 2>>"$LOG_FILE" || return 1
+  if ! evidence_upload "$issue_num" "$head_sha" "device-$run_id" "$device_dir/evidence" "" "$render_json" \
+      "$(verify_device_account_file "$device_dir")" "$device_dir/upload.json" "" "" --no-compile device; then
+    log "WARNING: issue #$issue_num: publishing the device lane's screenshots failed; the verification report goes out without them, and they stay on the Mac mini"
+    return 1
+  fi
   return 0
 }
 
@@ -10348,9 +10351,10 @@ verify_promote() {
     log "DRY-RUN: would promote #$issue_num Testing → In Test ($reason) and post the verification report for ${head_sha:0:12}"
     return 0
   fi
-  # A lane still running at the hold cap, or cut short by feedback, has nothing
-  # left to contribute: stop it before composing, so its slot (and Chrome) is
-  # free and the report shows it as cut off rather than racing its output.
+  # A lane still running at a cap (the hold cap, or the device lane's ceiling),
+  # or cut short by feedback, has nothing left to contribute: stop it before
+  # composing, so its slot (and Chrome) is free and the report shows it as cut
+  # off rather than racing its output. No run carries on into In Test (ADR-0113).
   verify_stop_lanes "$issue_num" "$head_sha" "$reason" || true
   if ! verify_pr_platforms "$pr_num"; then
     log "WARNING: couldn't read PR #$pr_num's changed files; the report's platform rows may be wrong"
@@ -10379,11 +10383,6 @@ verify_promote() {
     return 1
   fi
   log "Issue #$issue_num: Testing → In Test ($reason)"
-  # The handoff itself, apart from the report's receipt (verifyReportSha): the
-  # device lane's In Test pass continues a round promoted for this head even
-  # when its report could never be posted (verify_device_intest_work).
-  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" verifyPromotedSha "$head_sha" \
-    --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
   # The minimal notice carries no browser result: the In Test run reports.
   [[ "$minimal" -eq 0 ]] || verify_browser_unclaim "$issue_num" "$head_sha" "$state_json"
   verify_post_report "$issue_num" "$head_sha" "$body_file" || true
@@ -10503,13 +10502,13 @@ verify_sweep_card() {
     --argjson bounceMax "$FACTORY_VERIFY_BOUNCE_MAX" --argjson newFeedback "$feedback" \
     --argjson lanes "$lanes" \
     --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson holdMaxMin "$FACTORY_VERIFY_HOLD_MAX_MIN" \
-    --argjson deviceWaitMin "${FACTORY_VERIFY_DEVICE_WAIT_MIN:-30}" \
+    --argjson deviceHoldMaxMin "${FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN:-300}" \
     '{enabled: $enabled, prState: $prState, headSha: $headSha,
       verifySha: (.verifySha // ""), verifyReportSha: (.verifyReportSha // ""),
       requiredCi: $requiredCi, lastReviewSha: (.lastReviewSha // ""),
       openThreads: $openThreads, bounces: $bounces, bounceMax: $bounceMax,
       newFeedback: $newFeedback, lanes: $lanes, startedAt: (.verifyStartedAt // ""),
-      now: $now, holdMaxMin: $holdMaxMin, deviceWaitMin: $deviceWaitMin}' 2>>"$LOG_FILE" || echo "")
+      now: $now, holdMaxMin: $holdMaxMin, deviceHoldMaxMin: $deviceHoldMaxMin}' 2>>"$LOG_FILE" || echo "")
   out=""
   if [[ -n "$facts" ]]; then
     out=$(node "$SCRIPT_DIR/lib/verify-decide.mjs" decide --facts "$facts" 2>>"$LOG_FILE" | tail -1 || true)
@@ -10524,7 +10523,11 @@ verify_sweep_card() {
     else
       log "WARNING: verify-decide gave no usable decision for #$issue_num; promoting it (fail open)"
       action="promote"; reason="decide-error"
-      out=$(jq -nc --argjson lanes "$lanes" '{lanes: $lanes}' 2>/dev/null || echo '{}')
+      # Every lane still pending is stopped (verify_stop_lanes) and reported as
+      # cut off, never as running: no promotion carries a run into In Test.
+      out=$(jq -nc --argjson lanes "$lanes" '{lanes: ($lanes | with_entries(
+        if (.value | test("^(reported|timeout|unavailable|stale-branch|no-preview|skipped)(:|$)"; "i"))
+        then . else .value = "skipped:decide-error" end))}' 2>/dev/null || echo '{}')
     fi
   fi
   log "Issue #$issue_num: Testing → $action ($reason)"
@@ -10554,6 +10557,11 @@ verify_sweep_card() {
       # The lanes get the verification variant: a packages/shared/ change
       # reaches the web app too (ADR-0053, 5C). The betas above keep the plain one.
       if [[ "$action" == "work-lanes" ]]; then
+        # Shell / browser lanes past the hold cap while the device lane still
+        # holds the card (ADR-0113): stopped and recorded, so they are
+        # terminal from now on and never started again this round.
+        lanes=$(verify_release_lanes "$issue_num" "$head_sha" "$lanes" \
+          "$(echo "$out" | jq -c '.released // {}' 2>/dev/null || echo '{}')")
         verify_work_lanes "$issue_num" "$pr_num" "$head_sha" "$VERIFY_LANE_PLATFORMS" "$lanes" || true
       fi
       ;;
@@ -13133,9 +13141,8 @@ A human should take a look. Reset with \
   # is treated as noise here — never a ship signal.
   if ! INTEST_JSON=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items \
       --status "In Test" 2>>"$LOG_FILE"); then
-    # The device lane's In Test pass and its factory-device-run label pass
-    # run their own queries, so they still run.
-    verify_device_intest_work
+    # The device lane's factory-device-run label pass runs its own queries, so
+    # it still runs.
     verify_device_ondemand_work
     log "WARNING: query-status-items 'In Test' failed (transient?); skipping feedback sweep this tick"
     # The Testing sweep's verify candidates still go to --browser.
@@ -13338,13 +13345,11 @@ instead, drag the card to **Approved**.)
 <!-- drafto-factory-revising -->" >>"$LOG_FILE" 2>&1 || true
   done
 
-  # ── The device lane on In Test cards (ADR-0106 decision 6) ──
-  # After the feedback sweep, so a card it just rolled back has left In Test. A
-  # card promoted while its device run waited for the betas: start that run now
-  # (never moves a card). A no-op while the device lane is off.
-  verify_device_intest_work
+  # ── The device lane on In Test cards (ADR-0106 decision 7) ──
+  # After the feedback sweep, so a card it just rolled back has left In Test.
   # The factory-device-run label on a Testing or In Test card: run the device
-  # lane on its head now (never moves a card).
+  # lane on its head now (never moves a card). A Testing round's own run never
+  # carries on into In Test (ADR-0113), so this is the only In Test start.
   verify_device_ondemand_work
 
   browser_write_candidates

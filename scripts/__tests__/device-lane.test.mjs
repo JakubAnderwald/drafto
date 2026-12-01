@@ -1059,6 +1059,15 @@ describe("housekeeping and stop", () => {
     assert.equal(done.state, "stopped");
     assert.equal((await loadLedger(ledgerPath(h.repoRoot))).inFlight, null);
   });
+
+  it("a stop at the device lane's ceiling (hold-cap) gives the attempt back", async () => {
+    await start();
+    h.alive.add(SUP_PID);
+    const out = await runStop({ repoRoot: h.repoRoot, issue: "874", reason: "hold-cap" }, h.deps);
+    assert.equal(out.state, "stopping");
+    assert.equal(out.refund, "attempt");
+    h.alive.delete(SUP_PID);
+  });
 });
 
 describe("classifyDeviceRun", () => {
@@ -1097,6 +1106,13 @@ describe("classifyDeviceRun", () => {
         refund: "attempt",
       });
     }
+    // The card reaching the device lane's ceiling in Testing (hold-cap,
+    // FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN) isn't the card's doing either: the
+    // attempt is given back, and the stop sticks (no retry state).
+    assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:hold-cap" } }), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
     assert.equal(
       classifyDeviceRun({
         exit: {},

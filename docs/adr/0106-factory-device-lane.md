@@ -1,9 +1,11 @@
 # 0106 — Factory Device Lane: Maestro on an Android Emulator and an iOS Simulator
 
-- **Status**: Accepted
+- **Status**: Accepted (decision 6 superseded by [0113](./0113-factory-device-lane-holds-testing.md))
 - **Date**: 2026-11-25
 - **Authors**: Jakub Anderwald (with Claude Code)
 - **Amends**: [0053](./0053-pre-in-test-verification-stage.md) (decision 8), [0096](./0096-factory-test-run-screenshots-on-github.md) (a third evidence source), [0091](./0091-interactive-issue-driving.md) (the factory/interactive split for devices, CLAUDE.md's "Devices" row)
+
+> **Update 2026-12-01**: Decision 6 ("A run doesn't hold the card") is superseded by [ADR-0113](./0113-factory-device-lane-holds-testing.md). A pending device lane now holds the card in Testing until its run ends, up to `FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN` (default 300) from the start of the round. At that ceiling the card is promoted and the run is stopped, never carried into In Test. The verification report carries the run's results and screenshots. `FACTORY_VERIFY_DEVICE_WAIT_MIN` is a deprecated no-op, and `verify_device_intest_work` and `verifyPromotedSha` are gone. Betas still come first, and the `factory-device-run` label (decision 7) and its follow-up comment are unchanged.
 
 ## Context
 
