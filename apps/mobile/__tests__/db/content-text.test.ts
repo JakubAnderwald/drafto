@@ -162,6 +162,16 @@ describe("contentTextFor", () => {
       expect(contentTextFor(content)).toBe(content);
     },
   );
+
+  it.each([
+    '{"note":"plain words"}',
+    '{"type":"paragraph","text":"plain words"}',
+    '["plain words"]',
+    '[{"text":"plain words"}]',
+    "[1,2]",
+  ])("returns JSON that isn't an editor document, %s, as its raw text", (content) => {
+    expect(contentTextFor(content)).toBe(content);
+  });
 });
 
 describe("contentTextOfParsed", () => {
@@ -181,4 +191,20 @@ describe("contentTextOfParsed", () => {
       expect(contentTextOfParsed(value, JSON.stringify(value))).toBe(JSON.stringify(value));
     },
   );
+
+  it.each([{ note: "plain words" }, ["plain words"], [{ text: "plain words" }]])(
+    "returns the serialized form of %j, which isn't an editor document",
+    (value) => {
+      expect(contentTextOfParsed(value, JSON.stringify(value))).toBe(JSON.stringify(value));
+    },
+  );
+
+  it("extracts the text of an already-parsed TipTap document", () => {
+    const doc = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "Hi" }] }],
+    };
+
+    expect(contentTextOfParsed(doc, JSON.stringify(doc))).toBe("Hi");
+  });
 });
