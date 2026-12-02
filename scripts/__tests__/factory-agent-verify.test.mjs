@@ -3778,6 +3778,20 @@ describe("verify_device_housekeeping and the follow-up comment", () => {
   });
   const followups = (r) => r.comments.filter((c) => /drafto-factory-device-report/.test(c.body));
 
+  it("a host stall (timeout:host-stall) is recorded as is and posts the follow-up", () => {
+    const body = [
+      seedDeviceRun({ ledgerState: "timeout:host-stall" }),
+      `node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field 7 verifyDeviceRunDir "$RUN_DIR" --state-file "$STATE_FILE" >/dev/null`,
+      "verify_device_housekeeping",
+    ].join("\n");
+    const state = { verifyDevice: `${HEAD}:running` };
+    withBash(body, { env: env(), state }, (r) => {
+      assert.equal(r.issue.verifyDevice, `${HEAD}:timeout:host-stall`);
+      assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}`);
+      assert.equal(followups(r).length, 1);
+    });
+  });
+
   it("collects the run, records the round's outcome and posts the follow-up once", () => {
     const body = [
       seedDeviceRun({ ledgerState: "done:PASS" }),
@@ -3896,6 +3910,7 @@ describe("verify_device_housekeeping and the follow-up comment", () => {
       ["done:PASS", "reported:pass"],
       ["done:FAIL", "reported:fail"],
       ["timeout", "timeout"],
+      ["timeout:host-stall", "timeout:host-stall"],
       ["failed:error", "unavailable:error"],
       ["unavailable:lost", "unavailable:lost"],
       ["stopped:head-moved", "retry:stopped-head-moved"],

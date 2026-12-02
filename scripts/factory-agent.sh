@@ -9408,7 +9408,7 @@ verify_device_outcome_state() {
       v=$(printf '%s' "${st#done:}" | tr '[:upper:]' '[:lower:]')
       printf 'reported:%s\n' "$v"
       ;;
-    timeout|unavailable|unavailable:*|retry:*) printf '%s\n' "$st" ;;
+    timeout|timeout:*|unavailable|unavailable:*|retry:*) printf '%s\n' "$st" ;;
     failed:*) printf 'unavailable:%s\n' "${st#failed:}" ;;
     stopped:head-moved|stopped:ci-red|stopped:not-reviewed|stopped:threads|stopped:feedback|stopped:verification-off|stopped:conflict)
       printf 'retry:stopped-%s\n' "${st#stopped:}"
@@ -9477,7 +9477,7 @@ verify_device_collect() {
   posted=$(echo "$state_json" | jq -r '.deviceReportPosted // ""' 2>/dev/null || echo "")
   if [[ "$posted" != "$sha:$run_id" && "$posted" != "$sha:$run_id:"* ]]; then
     case "$lstate" in
-      done:*|timeout|failed:*|unavailable|unavailable:*)
+      done:*|timeout|timeout:*|failed:*|unavailable|unavailable:*)
         if [[ "$round" -eq 1 ]]; then
           # The In Test sweep's report retry still carries these results: hold
           # for it while the card is in In Test (where that retry runs).

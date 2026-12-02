@@ -948,8 +948,85 @@ async function settleStepGroup(ctx, pgid) {
   if (!groupAlive(ctx.deps, pgid)) recordGroup(ctx, groupKey(pgid), null);
 }
 
-function makeChecks(ctx) {
+// ── host stall ──────────────────────────────────────────────────────────────
+
+/**
+ * How far past meta.deadlineAt the run may notice it is overdue before it
+ * reads as a host stall (the Mac mini asleep or frozen) rather than a run
+ * that hit its time limit. Measured on the wall clock (deps.nowMs()), never
+ * by a timer: a macOS Node timer may not count the time the host slept.
+ */
+export const HOST_STALL_GRACE_MS = 10 * MINUTE_MS;
+
+const HOST_STALL_BY = {
+  "run-cap": "the run cap fired",
+  step: "a step returned",
+  signal: "the stop signal came",
+};
+
+/** "15 h 41 m" / "12 m" for a delay in whole minutes. */
+export function lateText(lateMin) {
+  const h = Math.floor(lateMin / 60);
+  const m = lateMin % 60;
+  return h > 0 ? `${h} h ${m} m` : `${m} m`;
+}
+
+/**
+ * Records a host stall when the wall clock is more than HOST_STALL_GRACE_MS
+ * past meta.deadlineAt: status.hostStall and output.hostStall
+ * ({by, lateMin, deadlineAt, at}) and a supervisor.log line. The first
+ * detection sticks. Returns whether the run has stalled.
+ */
+export function checkHostStall(ctx, by) {
+  if (ctx.status.hostStall) return true;
+  const deadline = Date.parse(ctx.meta?.deadlineAt ?? "");
+  if (!Number.isFinite(deadline)) return false;
+  const now = ctx.deps.nowMs();
+  const lateMs = now - deadline;
+  if (lateMs <= HOST_STALL_GRACE_MS) return false;
+  const lateMin = Math.floor(lateMs / MINUTE_MS);
+  const stall = {
+    by,
+    lateMin,
+    deadlineAt: ctx.meta.deadlineAt,
+    at: new Date(now).toISOString(),
+  };
+  ctx.status.hostStall = stall;
+  if (ctx.output) ctx.output.hostStall = stall;
+  ctx.log?.(
+    `host stall: ${HOST_STALL_BY[by] ?? "the run resumed"} ${lateText(lateMin)} late` +
+      ` (deadline ${stall.deadlineAt}, now ${stall.at})`,
+  );
+  return true;
+}
+
+/**
+ * The supervisor's run-cap timer (runSupervise): a host stall when it fires
+ * more than HOST_STALL_GRACE_MS late, the run's time limit otherwise. Either
+ * way the run stops.
+ */
+export function onRunCap(ctx) {
+  const stalled = checkHostStall(ctx, "run-cap");
+  ctx.status.timedOut = true;
+  if (!stalled) ctx.log?.("run cap reached; stopping the run");
+  killGroup(ctx.deps, ctx.status.child);
+  killGroup(ctx.deps, ctx.status.session);
+}
+
+/** The run's interrupt checks on <ctx> (exported for tests). */
+export function makeChecks(ctx) {
   ctx.interruptReason = async () => {
+    // First: a stall also explains a cap or a stop signal that landed after
+    // the host woke (--watch's overdue kill). A cap that fired in time
+    // (timedOut, no stall) stays the time limit, however long the unwinding.
+    const capInTime = ctx.status.timedOut && !ctx.status.hostStall;
+    if (
+      ctx.watchHostStall &&
+      !capInTime &&
+      checkHostStall(ctx, ctx.status.terminated ? "signal" : "step")
+    ) {
+      return "stopped:host-stall";
+    }
     if (ctx.status.timedOut) return "failed:timeout";
     if (ctx.status.terminated) return `stopped:${ctx.status.stopReason ?? "signal"}`;
     if (betaBuildBusy(ctx.meta.paths.betaLocks ?? [], ctx.deps)) return "stopped:beta-build";
@@ -1905,10 +1982,13 @@ export async function captureShot(ctx, { platform, deviceId, index, flow }) {
 /**
  * A Maestro runner for <deviceId>: (flowPath, junit, log, epoch) → runStep's
  * result, through guardedRun. The password is only in Maestro's environment.
+ * On Android each call's own log output is checked for an adb drop, counted
+ * on the run (countAdbDrop): every Maestro call goes through here, so the
+ * count covers the lane's setup steps as well as the flows.
  */
 export function makeMaestro(
   ctx,
-  { deviceId, account, root, rawDir = ctx.rawDir, deadlineMs = null },
+  { platform = null, deviceId, account, root, rawDir = ctx.rawDir, deadlineMs = null },
 ) {
   const { meta } = ctx;
   const env = maestroFlowEnv(ctx.devEnv, account);
@@ -1919,8 +1999,11 @@ export function makeMaestro(
     if (deadlineMs == null) return cap;
     return Math.max(1000, Math.min(cap, deadlineMs - ctx.deps.nowMs()));
   };
-  return (flowPath, junit, log, epoch) =>
-    guardedRun(
+  return async (flowPath, junit, log, epoch) => {
+    // runStep appends to <log>, and a retry reuses it: only what this call
+    // wrote is checked, so one drop is never counted twice.
+    const from = platform === "android" ? fileSize(ctx.deps.fs, log) : 0;
+    const r = await guardedRun(
       ctx,
       meta.bins.maestro,
       maestroArgs({
@@ -1939,6 +2022,49 @@ export function makeMaestro(
         stderrFile: log,
       },
     );
+    if (platform === "android") countAdbDrop(ctx, flowPath, log, from);
+    return r;
+  };
+}
+
+function fileSize(fs, file) {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * When the Maestro call that wrote <log> from byte <from> on lost the device
+ * (isAdbDrop), count it on the run (ctx.adbDrops: {total, setup}, setup being
+ * the lane's own steps, isSetupFlow) and in the Android entry of
+ * device-output.json, with a supervisor.log line. Android only.
+ */
+export function countAdbDrop(ctx, flowPath, log, from = 0) {
+  let text;
+  try {
+    const raw = ctx.deps.fs.readFileSync(log);
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw));
+    text = buf.subarray(buf.length < from ? 0 : from).toString("utf8");
+  } catch {
+    return false;
+  }
+  if (!isAdbDrop(text)) return false;
+  const tally = (ctx.adbDrops ??= { total: 0, setup: 0 });
+  const setup = isSetupFlow(flowPath);
+  tally.total += 1;
+  if (setup) tally.setup += 1;
+  ctx.log(
+    `maestro: android adb drop in ${path.basename(String(flowPath))}` +
+      `${setup ? " (a setup step)" : ""}; ${tally.total} this run`,
+  );
+  const entry = ctx.output?.platforms?.android;
+  if (entry) {
+    entry.adbDrops = { total: tally.total, setup: tally.setup };
+    ctx.save?.();
+  }
+  return true;
 }
 
 /**
@@ -2019,7 +2145,7 @@ export async function runMaestro(ctx, { platform, deviceId, flows, account, root
   // either platform or in a scenario session, ever share a RUN_ID.
   const runEpoch = nextRunEpoch(ctx);
   const freshEpoch = () => nextRunEpoch(ctx);
-  const run = makeMaestro(ctx, { deviceId, account, root });
+  const run = makeMaestro(ctx, { platform, deviceId, account, root });
   const maestro = (flowPath, junit, log, epoch = runEpoch) => run(flowPath, junit, log, epoch);
   await warmUp(ctx, { root, platform, maestro });
   for (const [i, flow] of flows.entries()) {
@@ -2078,6 +2204,21 @@ export function flowDependsOnEarlier(flowText) {
 /** Maestro's signature for the device dropping off adb mid-command (Android). */
 export function isAdbDrop(logText) {
   return /device offline|device '[^']*' not found/i.test(logText || "");
+}
+
+// The lane's own steps around the flows: the warm-up, the sign-in prelude, a
+// scenario run's .reset.yaml and its sign-in wrapper (device-scenario.mjs
+// SIGN_IN_WRAPPER). An adb drop in one of them is counted as a setup drop.
+const SETUP_FLOW_NAMES = new Set([
+  path.basename(WARMUP_FLOW),
+  path.basename(SIGN_IN_PRELUDE),
+  ".reset.yaml",
+]);
+
+/** Whether <flowPath> is one of the lane's setup steps, not a flow under test. */
+export function isSetupFlow(flowPath) {
+  const p = String(flowPath || "");
+  return SETUP_FLOW_NAMES.has(path.basename(p)) || p.endsWith("/helpers/sign-in.yaml");
 }
 
 /** A launch and a stop of the app: no assertions, no account. */
@@ -2469,6 +2610,7 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
     child: null,
     session: null,
     stopReason: null,
+    hostStall: null,
   };
   fs.mkdirSync(path.join(runDir, "private"), { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(runDir, "evidence"), { recursive: true, mode: 0o700 });
@@ -2478,6 +2620,8 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
       ? readDeviceAccount(meta.paths.accountFile, fs)
       : null;
   const ctx = makeCtx({ deps, meta, runDir, status, output, save, account, log });
+  // Only a supervised run has a run cap to be late for (a selftest has none).
+  ctx.watchHostStall = true;
 
   const onSignal = () => {
     if (!status.timedOut) status.terminated = true;
@@ -2491,12 +2635,7 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
   process.on("SIGTERM", onSignal);
   process.on("SIGHUP", onSignal);
   const deadlineMs = Math.max(0, Date.parse(meta.deadlineAt) - deps.nowMs());
-  const deadline = setTimeout(() => {
-    status.timedOut = true;
-    log("run cap reached; stopping the run");
-    killGroup(deps, status.child);
-    killGroup(deps, status.session);
-  }, deadlineMs);
+  const deadline = setTimeout(() => onRunCap(ctx), deadlineMs);
   deadline.unref?.();
 
   let interrupt = null;
@@ -2516,7 +2655,10 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
     else error = err.message;
     for (const p of meta.order) {
       const entry = output.platforms[p];
-      if (entry.state === "running") entry.state = interrupt ?? "failed:error";
+      if (entry.state === "running") {
+        entry.state = interrupt ?? "failed:error";
+        if (interrupt === "stopped:host-stall") entry.hostStall = status.hostStall;
+      }
     }
     log(`run ended early: ${interrupt ?? error}`);
   } finally {
@@ -2547,6 +2689,7 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
       error,
       timedOut: status.timedOut,
       terminated: status.terminated,
+      hostStall: status.hostStall,
       stage: ctx.stage,
       endedAt: output.finishedAt,
     });
@@ -2983,6 +3126,10 @@ export function classifyDeviceRun({ exit, output, attemptsUsed = 1, maxAttempts 
       state: attemptsUsed < maxAttempts ? "retry:lost" : "unavailable:lost",
       refund: "none",
     };
+  }
+  // A timeout variant: terminal, no refund, no automatic retry.
+  if (exit.interrupt === "stopped:host-stall" || (exit.hostStall && !exit.interrupt)) {
+    return { state: "timeout:host-stall", refund: "none" };
   }
   if (exit.interrupt === "failed:timeout" || (exit.timedOut && !exit.interrupt)) {
     return { state: "timeout", refund: "none" };

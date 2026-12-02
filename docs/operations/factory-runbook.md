@@ -1272,6 +1272,15 @@ node scripts/lib/verify-report.mjs render --kind device \
 
 **The Android adb drop.** Now and then the emulator drops off adb in the middle of a flow, and Maestro fails with `device offline` or `device '…' not found`. That's the harness, not the app, so the supervisor runs that flow once more. The log says `lost the device (adb); retrying once`, and a failure after the retry says `(after one retry for an adb drop)`. A flow that drops twice is reported as it failed. If it keeps happening, cold-boot the AVD and save its `clean` snapshot again (setup step 2).
 
+The report's Android row gives the run's adb-drop count whenever it had any, such as `2 adb drops (1 in setup steps)`, and it's in `device-output.json` as `platforms.android.adbDrops` (`{total, setup}`). The count includes drops in the lane's own setup steps (the warm-up, a scenario run's `.reset.yaml` and the sign-ins), which no flow row names. `supervisor.log` has an `adb drop in <flow>` line for each. At 3 or more the row points here: do the cold boot above before the next run.
+
+**Host stall.** When the Mac mini sleeps or freezes, a device run can sit long past its `deadlineAt`, because a macOS Node timer may not count the time the host slept. The supervisor compares the wall clock with `deadlineAt`, so when its run cap fires, a step returns, or a stop signal lands more than 10 minutes (`HOST_STALL_GRACE_MS`) past the deadline, it ends the run as `stopped:host-stall` instead of `failed:timeout`. `supervisor.log` records the gap, such as `host stall: the run cap fired 15 h 41 m late (deadline <iso>, now <iso>)`. The delay goes into `device-output.json` and `exit.json` as `hostStall` (`{by, lateMin, deadlineAt, at}`), the ledger records `timeout:host-stall` (terminal, the follow-up is posted, no attempt given back, no automatic retry), and the report's row says `stopped: the host stalled; the run cap fired 15 h 41 m late`.
+
+- **Symptoms:** a gap in the `--watch` log, and a device run past its `deadlineAt` (in the run dir's `meta.json`) that still holds `<volume>/drafto-device.lock`.
+- **Confirm it:** `pmset -g log | grep -E "Sleep|Wake|DarkWake"` shows the Mac mini asleep over the gap, and the `--watch` log has no tick lines for it.
+- **First check:** is `/Volumes/DraftoFactory` responsive? `ls /Volumes/DraftoFactory` and `df -h /Volumes/DraftoFactory` should answer at once. A volume that hangs stalls every step on it, so fix the volume before anything else.
+- **Free the device lock:** `node scripts/lib/device-lane.mjs status` shows the run in flight and the lock's holder. Stop a supervisor that is still alive with `node scripts/lib/device-lane.mjs stop --issue <n> --reason stop`. A holder that is dead is reaped by the next `housekeeping` (every `--watch` tick runs it, or run `node scripts/lib/device-lane.mjs housekeeping`), which releases the lock and stops any device it left up.
+
 #### Device-lane triage
 
 | Symptom                                     | Look at                                                                                                                                                                                                                                                                       |
@@ -1281,6 +1290,7 @@ node scripts/lib/verify-report.mjs render --kind device \
 | A platform `unavailable:artifact-not-dev`   | The build wasn't provably dev-only (the dev ref missing from the app config, the prod ref somewhere in the artifact, or the API URL not the `.invalid` one). Check the factory checkout's `apps/mobile/.env`. Nothing was installed.                                          |
 | No follow-up comment                        | `factory:get-issue <n>` → `deviceReportPosted`. `:stale` means the head moved, so nothing will be posted. Nothing recorded: the `--watch` log for `device lane's follow-up` lines, and the run dir's `followup.md` (post it by hand with `gh issue comment <n> --body-file`). |
 | Device row `retry:beta-build` over and over | A beta started mid-run each time, so the run gave way (as it should). It starts again once no beta build root is locked; `device-lane.mjs status` shows the run in flight, if any.                                                                                            |
+| Device row `timeout:host-stall`             | The Mac mini slept or froze past the run's deadline. See **Host stall** above: `supervisor.log`'s `host stall:` line, `pmset -g log` and the build volume.                                                                                                                    |
 
 ### Triage
 

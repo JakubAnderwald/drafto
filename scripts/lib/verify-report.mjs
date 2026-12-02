@@ -744,6 +744,7 @@ const DEVICE_REASONS = {
   "boot-timeout": "the device didn't boot in time",
   install: "installing the app on the device failed",
   timeout: "the run hit its time limit",
+  "host-stall": "the host stalled",
   error: "the supervisor hit an unexpected error",
   "beta-build": "a beta build needed the Mac mini",
   memory: "the Mac mini ran short of memory",
@@ -840,6 +841,9 @@ export function deviceStateNote(token) {
   // The run is over by the time this report is composed (verify-decide never
   // promotes with the lane running), so a running state is a run cut off.
   if (kind === "running") return "the device run was cut off before it recorded any results";
+  if (kind === "timeout" && detail === "host-stall") {
+    return "the device run stopped: the host stalled (the Mac mini slept or froze past the run's deadline)";
+  }
   if (kind === "timeout") return "the device run hit its time limit";
   if (kind === "unavailable")
     return `the device lane couldn't run: ${deviceReason(detail) || "no reason given"}`;
@@ -1026,6 +1030,9 @@ function shapeDevicePlatform(v, ended = false) {
           .slice(0, DEVICE_NOTES_MAX)
           .map((n) => capText(firstLine(n).trim(), 200))
       : [],
+    // The run's adb drops on Android, setup steps included (device-lane.mjs
+    // countAdbDrop): {total, setup}, or null when there were none.
+    adbDrops: shapeAdbDrops(v.adbDrops),
     // Phase (b), the scenario's steps (device-scenario.mjs): the session's
     // state and its summary. Its flows are in `flows`, named `scenario: …`.
     // A session still running reads running throughout, even when it has
@@ -1112,7 +1119,27 @@ const DEVICE_SCENARIO_STATES = {
 // A platform that didn't finish: its state, with the reason as a sentence.
 function deviceStateText(v, { reason = true } = {}) {
   const status = own(DEVICE_STATUS, v.kind) ?? `unrecognised state ${inline(v.kind, 40)}`;
+  if (reason && v.detail === "host-stall" && v.stallText) {
+    return `${status}: ${DEVICE_REASONS["host-stall"]}; ${v.stallText}`;
+  }
   return reason && v.detail ? `${status}: ${deviceReason(v.detail)}` : status;
+}
+
+// device-lane.mjs's hostStall ({by, lateMin}): how late the supervisor
+// noticed its deadline, e.g. "the run cap fired 15 h 41 m late". null when
+// the record is missing or unusable.
+const HOST_STALL_BY = {
+  "run-cap": "the run cap fired",
+  step: "a step returned",
+  signal: "the stop signal came",
+};
+export function hostStallText(stall) {
+  if (stall === null || typeof stall !== "object") return null;
+  const min = stall.lateMin;
+  if (!Number.isInteger(min) || min < 0) return null;
+  const h = Math.floor(min / 60);
+  const late = h > 0 ? `${h} h ${min % 60} m` : `${min} m`;
+  return `${own(HOST_STALL_BY, stall.by) ?? "the run resumed"} ${late} late`;
 }
 
 /**
@@ -1139,6 +1166,9 @@ function buildDeviceLane(input, secrets, sha) {
       // Only a recorded state the lane writes counts as coverage: a record
       // with none (or an unknown one) leaves the platform's manual row.
       const shaped = shapeDevicePlatform(v, ended);
+      if (shaped.detail === "host-stall") {
+        shaped.stallText = hostStallText(v.hostStall ?? output.hostStall);
+      }
       if (own(DEVICE_STATUS, shaped.kind)) platforms[p] = shaped;
     }
   }
@@ -1238,7 +1268,33 @@ function deviceNote(lane, v, running) {
   }
   if (v.build) parts.push(nativeText(v.build));
   parts.push(...v.notes);
+  const drops = adbDropsText(v.adbDrops);
+  if (drops) parts.push(drops);
   return parts.join("; ");
+}
+
+// From this many adb drops in a run, the note points to the runbook's cold boot.
+export const ADB_DROPS_COLD_BOOT_AT = 3;
+
+function shapeAdbDrops(d) {
+  if (d === null || typeof d !== "object") return null;
+  const total = Number.isInteger(d.total) && d.total > 0 ? d.total : 0;
+  if (!total) return null;
+  const setup = Number.isInteger(d.setup) && d.setup > 0 ? Math.min(d.setup, total) : 0;
+  return { total, setup };
+}
+
+// "2 adb drops (1 in setup steps)", with the runbook's cold-boot step from
+// ADB_DROPS_COLD_BOOT_AT on. null when the run had none.
+function adbDropsText(d) {
+  if (!d) return null;
+  const count = `${d.total} adb drop${d.total === 1 ? "" : "s"}`;
+  const setup = d.setup ? ` (${d.setup} in setup steps)` : "";
+  const tip =
+    d.total >= ADB_DROPS_COLD_BOOT_AT
+      ? ", so cold-boot the AVD: see 'The Android adb drop' in docs/operations/factory-runbook.md"
+      : "";
+  return `${count}${setup}${tip}`;
 }
 
 // A platform in its scenario session: its repo flows (phase a) so far, never
@@ -1257,6 +1313,8 @@ function scenarioRunningNote(v, tail) {
     parts.push("no repo flow ran");
   }
   if (v.build) parts.push(nativeText(v.build));
+  const drops = adbDropsText(v.adbDrops);
+  if (drops) parts.push(drops);
   parts.push(tail);
   return parts.join("; ");
 }
