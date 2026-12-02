@@ -2378,6 +2378,13 @@ export async function runHousekeeping(opts, deps) {
   );
   const { parseShellOutput } = await import("./verify-report.mjs");
   const parsed = parseShellOutput(outputText);
+  // A follow-up issue the session proposed (ADR-0114): bash files it from the
+  // output file, after its own checks and secret scan.
+  const { extractFollowupBlock } = await import("./factory-followup.mjs");
+  const followup =
+    runDir && extractFollowupBlock(outputText) !== null
+      ? path.join(runDir, "shell-output.txt")
+      : null;
   const c = classifyRun({
     exit,
     parsed,
@@ -2412,6 +2419,7 @@ export async function runHousekeeping(opts, deps) {
     ...(sessionLimit ? { sessionLimit } : {}),
     ...(c.pauseLane ? { lanePaused: c.pauseLane.reason } : {}),
     ...(finished ? {} : { finishedElsewhere: true }),
+    ...(followup && finished ? { followup } : {}),
     reaped,
   };
 }
