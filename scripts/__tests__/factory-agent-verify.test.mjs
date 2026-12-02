@@ -124,6 +124,8 @@ DEVICE_STOP_DEFAULT='{"state":"idle"}'
 DEVICE_HK_DEFAULT='{"state":"idle","reaped":null}'
 log() { echo "LOG: $*" >> "$LOG_FILE"; }
 logerr() { echo "ERR: $*" >> "$LOG_FILE"; }
+followup_file_from_output() { :; }
+device_file_followup_issues() { :; }
 call() { printf '%s\\n' "$*" >> "$CALLS"; }
 # stub_flag <--flag> <argv…> — the value after <--flag> in <argv>.
 stub_flag() {

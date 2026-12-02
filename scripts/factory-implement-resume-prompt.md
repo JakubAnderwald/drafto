@@ -9,7 +9,9 @@ background agent you were waiting on is gone. It will not report back.
 
 Everything in your original instructions still applies: the approved plan and
 the phase scope, the tools and the **Refuse** list, **Revision runs** and
-**Reply on the issue**, the decision flow and the directive line. The context
+**Reply on the issue**, **Proposing a new issue**, the decision flow and the
+directive line. A follow-up block printed by the run that was cut off never
+reached bash: print it again in this run's output if it still applies. The context
 bundle is the one you already have. Bash resumed this session only because
 nothing it depends on changed: the approved plan, the feedback this run
 answers, and the worktree's HEAD are all as you left them. Reply files you

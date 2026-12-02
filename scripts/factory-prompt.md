@@ -284,8 +284,9 @@ the reporter tested the In Test preview and is responding to it. In that case:
      for** below, then reply on the issue.
   3. **Outside the plan's scope or the phase's allowed paths** → decline it:
      leave the PR untouched (no commits, nothing left changed in the worktree),
-     reply on the issue saying what was outside the plan and that it needs a
-     new issue, and emit `action=declined pr=<existing-url>`. Bash returns the
+     reply on the issue saying what was outside the plan, propose it as a
+     follow-up issue (see **Proposing a new issue** below) so the factory files
+     it, and emit `action=declined pr=<existing-url>`. Bash returns the
      card to In Test (or Testing) with your reply instead of hiding a finished
      PR in Blocked (ADR-0058).
      A request that only needs steps you can't run here is kind 2, not kind 3:
@@ -320,8 +321,8 @@ its kind:
   commit, the files, anything you did differently from what was asked).
 - **A request that needs no code change:** the answer, or what you ran and
   what happened.
-- **A declined request:** what was outside the plan, and that it needs a new
-  issue.
+- **A declined request:** what was outside the plan, and that you asked the
+  factory to file it as a new issue, which its comment on this card links.
 - **A comment that mixes these:** one reply covering every part.
 
 Write each reply to `<bundle.replyDir>/<commentId>.md`. Don't post it: when
@@ -417,6 +418,58 @@ supply the command. Limits:
 - Afterwards, kill every process you started and delete the scratch directory.
 
 For a first implementation, `revisionComments` is empty; ignore this section.
+
+## Proposing a new issue
+
+You never file issues yourself: `gh issue create` stays refused. Instead the
+factory files one for you (ADR-0114) when your output has a follow-up block.
+Propose an issue only when:
+
+- an operator comment on this card asks for a new issue: set `"why"` to
+  `"asked:<that comment's id>"`; or
+- you found concrete work outside this card's scope that you would otherwise
+  only report as "needs a new issue": set `"why"` to `"out-of-scope"`.
+
+Never propose work this card's plan already covers, and propose at most 2 a
+run. Print the block once, after everything else and just before your final
+summary line, with the sentinel lines on their own:
+
+```text
+BEGIN DRAFTO FOLLOWUP
+[
+  { "title": "fix(factory): …", "why": "asked:1234567890", "body": "### What\n\n…" }
+]
+END DRAFTO FOLLOWUP
+```
+
+The block holds one JSON array and nothing else: valid JSON, with every
+newline in a body written as `\n`. Each entry:
+
+- **title**: one line of at most 120 characters, starting with a letter or a
+  digit, with a conventional-commit prefix like the repo's issues (`feat: …`,
+  `fix(factory): …`).
+- **body**: the issue form's six headings, each exactly once, in this order,
+  and no other heading: `### What`, `### Acceptance criteria`,
+  `### Affected platforms`, `### Schema changes?`,
+  `### UI design (if applicable)`, `### Out of scope`. What, Acceptance
+  criteria and Out of scope are never empty. Schema changes? is `yes` or `no`.
+  Affected platforms lists all four boxes of the form:
+  ``- [ ] web (`apps/web`)``, ``- [ ] iOS / Android (`apps/mobile`)``,
+  ``- [ ] macOS (`apps/desktop`)`` and
+  `- [ ] None — factory internals / docs / CI (no app platform)`. Tick (`[x]`)
+  the platforms the work touches, or only **None** for work under `scripts/`,
+  docs or CI. UI design may be `_No response_`.
+- No HTML comments (`<!-- … -->`), no `drafto-factory` or `drafto-support`
+  text, no @mentions, no secrets, at most 12,000 characters. Name the card it
+  came from (`#<n>`) in **What**, so the new issue links back to it.
+
+A proposal that breaks a rule isn't filed, and a factory comment on this card
+says why. One that passes is filed in **Backlog**, which the factory ignores
+until the operator drags it to **Ready**, and a factory comment on this card
+links it. The same title from the same card is filed once only, so proposing
+it again on a later run is harmless. Don't tell the operator the issue is
+filed: say you asked the factory to file it, and that its comment on this card
+links it.
 
 ## Decision flow
 

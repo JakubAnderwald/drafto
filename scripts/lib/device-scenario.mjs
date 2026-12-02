@@ -87,7 +87,20 @@ import {
 } from "./device-lane.mjs";
 import { E2E_DIR, flowNeedsSignIn, MOBILE_HEADING, scenarioSectionsFor } from "./device-plan.mjs";
 import { MAX_FLOW_BYTES, normaliseRef, validateFlow } from "./device-flow-validate.mjs";
-import { filterLaneText, reinstall, runProbe } from "./device-probes.mjs";
+import {
+  filterLaneText,
+  laneSecretHits,
+  normaliseLaneText,
+  reinstall,
+  runProbe,
+} from "./device-probes.mjs";
+import {
+  FOLLOWUP_BEGIN,
+  FOLLOWUP_END,
+  extractFollowupBlock,
+  stripFollowupBlocks,
+} from "./factory-followup.mjs";
+import { parseBlockJson } from "./factory-split.mjs";
 import { stepLabel, validateSequence } from "./device-sequence.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -1349,6 +1362,71 @@ export function composeScenarioInput({ promptText, platform, sections, envelope,
   ].join("\n");
 }
 
+// Every string in a decoded JSON value, with <fn> applied (keys kept).
+function mapStrings(v, fn) {
+  if (typeof v === "string") return fn(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, fn)]));
+  }
+  return v;
+}
+
+function stringsOf(v) {
+  if (typeof v === "string") return [v];
+  if (Array.isArray(v)) return v.flatMap(stringsOf);
+  if (v && typeof v === "object") return Object.values(v).flatMap(stringsOf);
+  return [];
+}
+
+/**
+ * A follow-up issue the session proposed (ADR-0114): only its block is kept,
+ * as <runDir>/followup-issue-<platform>.txt, and only when the lane's secret
+ * scan (with the device account's password) finds nothing, so bash never
+ * reads the rest of the session's output. A block that parses as JSON is
+ * decoded first and saved re-encoded: a JSON escape (\u0070 for "p") can't
+ * hide the password from the scan, and the filer reads plain text. A block
+ * the scan matches leaves <runDir>/followup-rejected-<platform>.txt (fixed
+ * words, nothing of the session's), so bash notes on the card that it was
+ * dropped. verify_device_collect files it. Returns the file, or null. Never
+ * throws: a proposal is never worth a run.
+ */
+export function saveFollowupProposal(ctx, platform, raw, account) {
+  try {
+    const block = extractFollowupBlock(raw);
+    if (block === null) return null;
+    const secrets = account ? { password: account.password } : {};
+    let text = normaliseLaneText(block);
+    let scanned = [text];
+    let decoded;
+    try {
+      decoded = parseBlockJson(block);
+    } catch {
+      decoded = undefined; // the filer rejects it as not JSON, and says so
+    }
+    if (decoded !== undefined) {
+      const clean = mapStrings(decoded, normaliseLaneText);
+      text = JSON.stringify(clean, null, 2);
+      scanned = [text, ...stringsOf(clean)];
+    }
+    if (scanned.some((t) => laneSecretHits(t, secrets).length)) {
+      ctx.deps.fs.writeFileSync(
+        path.join(ctx.runDir, `followup-rejected-${platform}.txt`),
+        "secret-scan\n",
+        { mode: 0o600 },
+      );
+      return null;
+    }
+    const file = path.join(ctx.runDir, `followup-issue-${platform}.txt`);
+    ctx.deps.fs.writeFileSync(file, `${FOLLOWUP_BEGIN}\n${text}\n${FOLLOWUP_END}\n`, {
+      mode: 0o600,
+    });
+    return file;
+  } catch {
+    return null;
+  }
+}
+
 /** The session's summary as device-output.json may hold it: scanned, capped. */
 export function sanitizeSummary(text, secrets = {}) {
   return filterLaneText(text, secrets, SUMMARY_MAX);
@@ -1608,8 +1686,11 @@ async function runSession(
   }
   log(`session ended (${state}, exit ${result?.code ?? "none"}, ${loop.runs} runs)`);
   const raw = readText(fs, dirs.out, 64 * 1024);
-  const summary = raw.trim()
-    ? sanitizeSummary(raw, account ? { password: account.password } : {})
+  saveFollowupProposal(ctx, platform, raw, account);
+  // The proposal is bash's to file, not part of the report.
+  const shown = stripFollowupBlocks(raw);
+  const summary = shown.trim()
+    ? sanitizeSummary(shown, account ? { password: account.password } : {})
     : null;
   return { state, summary, finalPass: true };
 }
