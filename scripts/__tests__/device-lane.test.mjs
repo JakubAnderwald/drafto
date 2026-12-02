@@ -70,6 +70,7 @@ import {
   runStop,
   runSupervise,
   saveLedger,
+  stoppedRunOutcome,
   takePidLock,
   PGIDS_FILE,
   SIGN_IN_PRELUDE,
@@ -1148,6 +1149,75 @@ describe("housekeeping and stop", () => {
     assert.equal(out.state, "stopping");
     assert.equal(out.refund, "attempt");
     h.alive.delete(SUP_PID);
+  });
+
+  const STALL_EXIT = {
+    interrupt: "stopped:host-stall",
+    timedOut: true,
+    hostStall: { by: "signal", lateMin: 941 },
+  };
+
+  it("a stalled run the overdue SIGTERM reached, then a hold-cap stop: recorded as the stall", async () => {
+    const r = await start();
+    h.alive.add(SUP_PID);
+    const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+    // The first tick after the wake: the overdue SIGTERM, no exit.json yet.
+    const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(941) }, h.deps);
+    assert.equal(first.state, "overdue");
+    assert.equal(first.signal, "SIGTERM");
+    // Later in the same tick the card is promoted at its device ceiling.
+    const stop = await runStop(
+      { repoRoot: h.repoRoot, issue: "874", reason: "hold-cap", now: at(941) },
+      h.deps,
+    );
+    assert.equal(stop.state, "stopping");
+    // The supervisor found the stall and wrote it to exit.json.
+    h.alive.delete(SUP_PID);
+    writeFileSync(path.join(r.runDir, "exit.json"), JSON.stringify(STALL_EXIT));
+    const done = await runHousekeeping({ repoRoot: h.repoRoot, now: at(946) }, h.deps);
+    assert.equal(done.state, "stopped");
+    assert.equal(done.outcome, "timeout:host-stall");
+    assert.equal(done.refund, "none");
+    const ledger = await loadLedger(ledgerPath(h.repoRoot));
+    assert.equal(ledger.inFlight, null);
+    assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    // A timeout variant: the attempt stays spent.
+    assert.equal(attemptsFor(ledger, "874", SHA), 1);
+  });
+
+  it("a hold-cap stop of a stalled run whose supervisor already exited: recorded as the stall", async () => {
+    const r = await start();
+    writeFileSync(path.join(r.runDir, "exit.json"), JSON.stringify(STALL_EXIT));
+    const out = await runStop({ repoRoot: h.repoRoot, issue: "874", reason: "hold-cap" }, h.deps);
+    assert.equal(out.state, "stopped");
+    assert.equal(out.outcome, "timeout:host-stall");
+    assert.equal(out.refund, "none");
+    const ledger = await loadLedger(ledgerPath(h.repoRoot));
+    assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    assert.equal(attemptsFor(ledger, "874", SHA), 1);
+  });
+
+  it("stoppedRunOutcome: only a host stall in exit.json overrides the stop", () => {
+    assert.deepEqual(stoppedRunOutcome(null, "hold-cap", "attempt"), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
+    assert.deepEqual(stoppedRunOutcome({ interrupt: "stopped:hold-cap" }, "hold-cap", "attempt"), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
+    assert.deepEqual(
+      stoppedRunOutcome({ interrupt: "failed:timeout", timedOut: true }, "hold-cap", "attempt"),
+      { state: "stopped:hold-cap", refund: "attempt" },
+    );
+    assert.deepEqual(stoppedRunOutcome(STALL_EXIT, "hold-cap", "attempt"), {
+      state: "timeout:host-stall",
+      refund: "none",
+    });
+    assert.deepEqual(
+      stoppedRunOutcome({ hostStall: { by: "run-cap", lateMin: 30 } }, "left-column", "none"),
+      { state: "timeout:host-stall", refund: "none" },
+    );
   });
 });
 

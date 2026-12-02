@@ -3189,6 +3189,28 @@ function lastFor(inFlight, state, now) {
   };
 }
 
+/**
+ * What the ledger records for a run that was told to stop (<reason>, with the
+ * stop's <refund>), given the exit.json its supervisor left, if any. A host
+ * stall the supervisor found wins over the stop. A stall long enough to pass
+ * a Testing card's device ceiling is usually found only once the tick's
+ * overdue SIGTERM reaches the supervisor, and the hold-cap stop that promotes
+ * the card then lands before housekeeping has read that run's exit.json.
+ * Recorded as the stop, the stall would read as the ceiling and post no
+ * follow-up. Like classifyDeviceRun's: terminal, no refund.
+ */
+export function stoppedRunOutcome(exit, reason, refund) {
+  if (exit && classifyDeviceRun({ exit }).state === "timeout:host-stall") {
+    return { state: "timeout:host-stall", refund: "none" };
+  }
+  return { state: `stopped:${reason}`, refund };
+}
+
+function readRunExit(inFlight, deps) {
+  if (!inFlight.runDir) return null;
+  return parseJson(readText(deps.fs, path.join(inFlight.runDir, "exit.json")), null);
+}
+
 function signalRun(inFlight, reason, deps) {
   if (inFlight.runDir) {
     try {
@@ -3300,17 +3322,19 @@ export async function runStop(opts, deps) {
   }
   // The attached supervisor is gone: its groups directly, then finalise.
   const groups = await killRecordedGroups(inFlight.runDir, "SIGTERM", deps);
+  const outcome = stoppedRunOutcome(readRunExit(inFlight, deps), reason, refund);
   const finished = await finishLedgerRun(ledgerFile, inFlight.runId, {
-    refund,
-    last: lastFor(inFlight, `stopped:${reason}`, now),
+    refund: outcome.refund,
+    last: lastFor(inFlight, outcome.state, now),
   });
   return {
     state: "stopped",
     runId: inFlight.runId,
     reason,
+    outcome: outcome.state,
     signalled,
     groups,
-    refund,
+    refund: outcome.refund,
     ...(finished ? {} : { finishedElsewhere: true }),
   };
 }
@@ -3530,15 +3554,17 @@ async function finishStopping(
   const escalated = Boolean(killedAt);
   // A supervisor that wrote exit.json cleaned up after itself.
   const cleanup = poll.exit ? null : await cleanUpAfterRun(inFlight, { knobs, repoRoot }, deps);
+  const outcome = stoppedRunOutcome(poll.exit, reason, refund);
   const finished = await finishLedgerRun(ledgerFile, inFlight.runId, {
-    refund,
-    last: lastFor(inFlight, `stopped:${reason}`, now),
+    refund: outcome.refund,
+    last: lastFor(inFlight, outcome.state, now),
   });
   const reaped = await reapIdle({ repoRoot, runRoot, knobs, now }, deps);
   return {
     ...base,
     state: "stopped",
-    refund,
+    outcome: outcome.state,
+    refund: outcome.refund,
     escalated,
     ...(cleanup ? cleanup : {}),
     ...(finished ? {} : { finishedElsewhere: true }),
