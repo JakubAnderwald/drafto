@@ -2064,7 +2064,7 @@ Any stage's session can end its output with a `BEGIN DRAFTO FOLLOWUP` … `END D
 - **Checks.** `factory-followup.mjs file` runs these checks:
   - `checkIssueTitle` and `checkSpecBody`, the same checks as /split;
   - `specMissingSection`;
-  - `scanLaneText` on the decoded title and body, with the literal secrets from `FACTORY_BROWSER_ACCOUNT_FILE`, `FACTORY_VERIFY_BYPASS_FILE`, `FACTORY_BROWSER_SIGNIN_KEY_FILE` and the device account file (`FACTORY_DEVICE_ACCOUNT_FILE`, or a device run's own). A file that doesn't exist is passed as `""`; one that exists but can't be read stops the filing.
+  - `scanLaneText` on the decoded title and body, with the literal secrets from `FACTORY_BROWSER_ACCOUNT_FILE`, `FACTORY_VERIFY_BYPASS_FILE`, `FACTORY_BROWSER_SIGNIN_KEY_FILE` and the device account file (`FACTORY_DEVICE_ACCOUNT_FILE`, or a device run's own). A file that doesn't exist is passed as `""`; one that exists but can't be read stops the filing. A device run's own account file is passed as recorded, so one removed after the run stops the filing too.
 
   Caps: 2 a run, 1 for the untrusted stages (`browser-*`, `plan-probe`, `verify`, `device`, out-of-scope only), and 4 per source card a day. The day's count reads the recent issues page by page until it passes a day old; a day of more than 10 pages counts as a reached cap.
 

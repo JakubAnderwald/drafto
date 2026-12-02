@@ -768,6 +768,10 @@ describe("retryPending and the CLI", () => {
       assert.deepEqual(secretsFromFlags({ "device-account-file": device }), {
         devicePassword: "pw-987654",
       });
+      // A device run's recorded file removed after the run: null, so nothing is filed.
+      assert.deepEqual(secretsFromFlags({ "device-account-file": join(dir, "gone.env") }), {
+        devicePassword: null,
+      });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

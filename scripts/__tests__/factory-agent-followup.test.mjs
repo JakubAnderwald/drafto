@@ -232,6 +232,32 @@ describe("followup_retry_pending and device_file_followup_issues", () => {
     }
   });
 
+  it("passes a device run's recorded account file as-is, even once it is gone", () => {
+    const dir = setup();
+    try {
+      const runDir = join(dir, "run");
+      mkdirSync(runDir);
+      writeFileSync(join(runDir, "followup-issue-android.txt"), WITH_BLOCK);
+      const gone = join(dir, "removed-after-the-run.env");
+      writeFileSync(join(runDir, "meta.json"), JSON.stringify({ paths: { accountFile: gone } }));
+      const r = run(dir, `DRY_RUN=0; device_file_followup_issues 488 ${q(runDir)}`);
+      assert.equal(r.status, 0, r.stderr);
+      // The filer reads it as unreadable and files nothing (fail closed), where
+      // "" would have meant "no session saw a device password".
+      const c = r.calls[0];
+      assert.equal(c[c.indexOf("--device-account-file") + 1], gone);
+      // Any other stage: a FACTORY_DEVICE_ACCOUNT_FILE that doesn't exist is "".
+      writeFileSync(join(dir, "out.txt"), WITH_BLOCK);
+      const other = run(dir, `followup_file_from_output 488 revise ${q(join(dir, "out.txt"))}`, {
+        FACTORY_DEVICE_ACCOUNT_FILE: gone,
+      });
+      const o = other.calls.at(-1);
+      assert.equal(o[o.indexOf("--device-account-file") + 1], "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("notes a proposal the device lane's own scan dropped, in fixed words", () => {
     const dir = setup();
     try {

@@ -2445,14 +2445,19 @@ followup_file_from_output() {
 # password), as verify-report.mjs render reads them. The device account file
 # defaults to FACTORY_DEVICE_ACCOUNT_FILE. A file that doesn't exist is passed
 # as "": no session can have seen it. One that exists but can't be read makes
-# factory-followup.mjs file nothing.
+# factory-followup.mjs file nothing. A [device-account-file] given here is a
+# device run's own (the session did see its password), so it is passed as-is:
+# gone or unreadable, the filer fails closed rather than skip that scan.
 followup_secret_args() {
-  local flag file device_acct="${1:-${FACTORY_DEVICE_ACCOUNT_FILE:-}}"
+  local flag file device_acct="${1:-}" recorded=0
+  if [[ -n "$device_acct" ]]; then recorded=1; else device_acct="${FACTORY_DEVICE_ACCOUNT_FILE:-}"; fi
   FOLLOWUP_SECRET_ARGS=()
   for flag in account-file:"$FACTORY_BROWSER_ACCOUNT_FILE" bypass-file:"$FACTORY_VERIFY_BYPASS_FILE" \
       signin-key-file:"$FACTORY_BROWSER_SIGNIN_KEY_FILE" device-account-file:"$device_acct"; do
     file="${flag#*:}"
-    [[ -n "$file" && -e "$file" ]] || file=""
+    if [[ "${flag%%:*}" != device-account-file || "$recorded" -eq 0 ]]; then
+      [[ -n "$file" && -e "$file" ]] || file=""
+    fi
     FOLLOWUP_SECRET_ARGS+=("--${flag%%:*}" "$file")
   done
 }
