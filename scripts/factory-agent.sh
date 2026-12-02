@@ -739,6 +739,18 @@ case "$FACTORY_SPLIT" in
 esac
 SPLIT_LABEL="factory-split"
 
+# ── Follow-up issues (ADR-0114) ────────────────────────────────────────────
+# Any factory stage can end its output with a BEGIN/END DRAFTO FOLLOWUP block
+# proposing a new factory issue; bash files it (followup_file_from_output)
+# after the same checks a /split sub-card meets, in Backlog. 0 turns it off:
+# a proposal is then only in the log. A bad value warns and falls back to 1.
+FACTORY_FOLLOWUP="${FACTORY_FOLLOWUP:-1}"
+case "$FACTORY_FOLLOWUP" in
+  0|1) : ;;
+  *) echo "WARNING: invalid FACTORY_FOLLOWUP='$FACTORY_FOLLOWUP'; defaulting to 1" >&2
+     FACTORY_FOLLOWUP=1 ;;
+esac
+
 # ── Pre-In-Test verification, the "Testing" column (ADR-0053) ─────────────
 # Off by default. With FACTORY_VERIFY=1 a converged In Review card moves to
 # Testing instead of In Test: the scenario is written and the betas dispatched
@@ -1022,6 +1034,7 @@ USAGE_PROMPT_FILE="$SCRIPT_DIR/factory-usage-prompt.md"
 VERIFY_PROMPT_FILE="$SCRIPT_DIR/factory-verify-prompt.md"
 umask 077
 LOG_DIR="$REPO_ROOT/logs/factory"
+FOLLOWUP_PENDING_DIR="$LOG_DIR/followups/pending"
 mkdir -p "$LOG_DIR"
 # The preview sign-in lease, shared by browser_run's mint and the verification
 # shell lane's (passed to verify-lane.mjs start). See FACTORY_SIGNIN_LEASE_SEC.
@@ -2389,6 +2402,100 @@ split_card() {
   fi
   split_link_children "$issue_num" "$nums"
   split_finish "$item_id" "$issue_num" "$plan_id" "$triggers" "$nums"
+}
+
+# ── Follow-up issues: any stage can propose a new issue (ADR-0114) ─────────
+# followup_file_from_output <issue> <stage> <output-file>
+# A session that wants a new factory issue filed (an operator comment asked
+# for one, or it found work outside its card's scope) ends its output with a
+# BEGIN/END DRAFTO FOLLOWUP block. This hands that output to
+# factory-followup.mjs, which checks each proposal (the issue form's headings,
+# the spec gate, the secret scan), files it with a hidden marker, puts it on
+# the board (Backlog, which the factory ignores), and notes it on <issue>.
+# A gh failure before anything was filed saves the block under
+# FOLLOWUP_PENDING_DIR, and followup_retry_pending files it on a later tick.
+# A note gh couldn't post is saved there too. [device-account-file] is the
+# device account whose password the scan looks for (a device run's own; else
+# FACTORY_DEVICE_ACCOUNT_FILE). Output with no block costs one grep and
+# touches nothing. Never fails the caller; its stdout stays empty, so it is
+# safe inside $(...) callers.
+followup_file_from_output() {
+  local issue_num="$1" stage="$2" out_file="$3" device_acct="${4:-}" out filed
+  [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
+  [[ -n "$out_file" && -s "$out_file" ]] || return 0
+  grep -qx '[[:space:]]*END DRAFTO FOLLOWUP[[:space:]]*' "$out_file" 2>/dev/null || return 0
+  followup_secret_args "$device_acct"
+  if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" file --issue "$issue_num" --stage "$stage" \
+      --output "$out_file" --dry-run "${DRY_RUN:-0}" --pending-dir "$FOLLOWUP_PENDING_DIR" \
+      "${FOLLOWUP_SECRET_ARGS[@]}" 2>>"$LOG_FILE"); then
+    logerr "WARNING: filing #$issue_num's follow-up issues ($stage) failed; see the error above"
+    return 0
+  fi
+  filed=$(echo "$out" | jq -r '[.filed[]?.number | "#\(.)"] | join(" ")' 2>/dev/null || echo "")
+  if [[ -n "$filed" ]]; then
+    logerr "Issue #$issue_num: filed follow-up issue(s) $filed ($stage)"
+  fi
+  logerr "Issue #$issue_num: follow-up issues ($stage): $out"
+  return 0
+}
+
+# followup_secret_args [device-account-file] — sets FOLLOWUP_SECRET_ARGS: the
+# secret files whose values a proposal is scanned for (the test account's
+# password, the bypass secret, the dev service-role key, the device account's
+# password), as verify-report.mjs render reads them. The device account file
+# defaults to FACTORY_DEVICE_ACCOUNT_FILE. A file that doesn't exist is passed
+# as "": no session can have seen it. One that exists but can't be read makes
+# factory-followup.mjs file nothing. A [device-account-file] given here is a
+# device run's own (the session did see its password), so it is passed as-is:
+# gone or unreadable, the filer fails closed rather than skip that scan.
+followup_secret_args() {
+  local flag file device_acct="${1:-}" recorded=0
+  if [[ -n "$device_acct" ]]; then recorded=1; else device_acct="${FACTORY_DEVICE_ACCOUNT_FILE:-}"; fi
+  FOLLOWUP_SECRET_ARGS=()
+  for flag in account-file:"$FACTORY_BROWSER_ACCOUNT_FILE" bypass-file:"$FACTORY_VERIFY_BYPASS_FILE" \
+      signin-key-file:"$FACTORY_BROWSER_SIGNIN_KEY_FILE" device-account-file:"$device_acct"; do
+    file="${flag#*:}"
+    if [[ "${flag%%:*}" != device-account-file || "$recorded" -eq 0 ]]; then
+      [[ -n "$file" && -e "$file" ]] || file=""
+    fi
+    FOLLOWUP_SECRET_ARGS+=("--${flag%%:*}" "$file")
+  done
+}
+
+# followup_note_rejected <issue> <stage> <reason-code> — note on <issue> that
+# a proposal was dropped before the filer saw it (factory-followup.mjs
+# reject: REJECT_REASONS' fixed words). Posted once (its marker), kept for
+# followup_retry_pending when gh fails. Never fails the caller.
+followup_note_rejected() {
+  local issue_num="$1" stage="$2" reason="$3" out
+  [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
+  if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" reject --issue "$issue_num" --stage "$stage" \
+      --reason "$reason" --dry-run "${DRY_RUN:-0}" --pending-dir "$FOLLOWUP_PENDING_DIR" 2>>"$LOG_FILE"); then
+    logerr "WARNING: noting #$issue_num's dropped follow-up ($stage) failed; see the error above"
+    return 0
+  fi
+  logerr "Issue #$issue_num: dropped follow-up noted ($stage): $out"
+  return 0
+}
+
+# followup_retry_pending — file the follow-ups, and post the source-card
+# notes, a gh failure left pending (followup_file_from_output,
+# followup_note_rejected). Entries over a day old are dropped. Never fails the
+# tick.
+followup_retry_pending() {
+  local out
+  [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
+  [[ -d "$FOLLOWUP_PENDING_DIR" ]] || return 0
+  [[ -n "$(find "$FOLLOWUP_PENDING_DIR" -maxdepth 1 \( -name 'issue-*.txt' -o -name 'note-*.md' \) \
+      -print 2>/dev/null | head -1)" ]] || return 0
+  followup_secret_args
+  if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" retry-pending --pending-dir "$FOLLOWUP_PENDING_DIR" \
+      --dry-run "${DRY_RUN:-0}" "${FOLLOWUP_SECRET_ARGS[@]}" 2>>"$LOG_FILE"); then
+    log "WARNING: retrying pending follow-up issues failed (non-fatal; retried next tick)"
+    return 0
+  fi
+  log "Pending follow-up issues: $out"
+  return 0
 }
 
 # oversize_hold <issue> <item-id> <labels-csv> <plan-comment-json>
@@ -6681,6 +6788,7 @@ intest_handoff() {
     action="exit-$exit_code"
   else
     cat "$out_file" >>"$LOG_FILE"
+    followup_file_from_output "$issue_num" "$([[ "${INTEST_STAGE:-intest}" == testing ]] && echo testing || echo intest)" "$out_file"
     summary_line=$(grep -E '^issue=[0-9]+ action=[a-z]+ comment=[^ ]+$' "$out_file" | tail -1 || true)
     action=$(echo "${summary_line:-}" | sed -E 's/.*action=([^ ]+).*/\1/')
   fi
@@ -7550,7 +7658,7 @@ Merge \`main\` into the branch (the **Update branch** button on PR #$pr_num, not
   # `lane` is the verify lane's result, recorded once the run is over; empty
   # while the run may still be retried (an attempt is left).
   case "$BROWSER_RESULT" in
-    ran) ;;
+    ran) followup_file_from_output "$issue_num" "browser-$kind" "$BROWSER_OUT" ;;
     session-limit)
       browser_refund_attempt "$issue_num" "$head_sha" "$attempts"
       pause_for_session_limit
@@ -8022,7 +8130,7 @@ plan_probe_browser_run() {
     return 2
   fi
   case "$BROWSER_RESULT" in
-    ran) ;;
+    ran) followup_file_from_output "$issue_num" plan-probe "$BROWSER_OUT" ;;
     session-limit)
       plan_probe attempt --issue "$issue_num" --op refund >>"$LOG_FILE" || true
       pause_for_session_limit
@@ -8184,6 +8292,7 @@ review_stage() {
     return 0
   fi
   cat "$out_file" >>"$LOG_FILE"
+  followup_file_from_output "$issue_num" review "$out_file"
   rm -f "$out_file"
 
   # Trust the marker, not the model's word: the summary comment either exists or
@@ -8864,7 +8973,7 @@ verify_shell_stop() {
 # way every other claude call pauses it, and VERIFY_SESSION_LIMITED tells
 # --watch to end the tick.
 verify_shell_housekeeping() {
-  local out state reaped reset
+  local out state reaped reset followup fissue
   VERIFY_SESSION_LIMITED=0
   if ! out=$(node "$SCRIPT_DIR/lib/verify-lane.mjs" housekeeping --state-file "$STATE_FILE" \
       --repo-root "$REPO_ROOT" --run-root "$VERIFY_DIR" --dry-run "${DRY_RUN:-0}" 2>>"$LOG_FILE"); then
@@ -8888,6 +8997,11 @@ verify_shell_housekeeping() {
       ;;
   esac
   log "Verification shell lane: $out"
+  followup=$(echo "$out" | jq -r '.followup // ""' 2>/dev/null || echo "")
+  fissue=$(echo "$out" | jq -r '.issue // ""' 2>/dev/null || echo "")
+  if [[ -n "$followup" && "$fissue" =~ ^[0-9]+$ ]]; then
+    followup_file_from_output "$fissue" verify "$followup"
+  fi
   if [[ -n "$reset" && "${DRY_RUN:-0}" -eq 0 ]]; then
     SESSION_LIMIT_RESET_AT="$reset"
     SESSION_LIMIT_REASON=$(echo "$out" | jq -r '.sessionLimit.reason // ""' 2>/dev/null || echo "")
@@ -9421,6 +9535,29 @@ verify_device_outcome_state() {
   return 0
 }
 
+# device_file_followup_issues <issue> <run-dir> — file the follow-up issues
+# (ADR-0114) a device run's scenario sessions proposed: device-scenario.mjs
+# keeps each one's block, secret-scanned, as followup-issue-<platform>.txt.
+# Once per run ("followup-issues.done"); the markers stop a repeat filing
+# anyway. Never fails the tick.
+device_file_followup_issues() {
+  local issue_num="$1" run_dir="$2" f acct
+  [[ -e "$run_dir/followup-issues.done" ]] && return 0
+  acct=$(verify_device_account_file "$run_dir")
+  for f in "$run_dir"/followup-issue-*.txt; do
+    [[ -f "$f" ]] || continue
+    followup_file_from_output "$issue_num" device "$f" "$acct"
+  done
+  # A proposal the lane's own scan dropped: say so on the card, in the
+  # filer's fixed words (the file holds nothing of the session's).
+  for f in "$run_dir"/followup-rejected-*.txt; do
+    [[ -f "$f" ]] || continue
+    followup_note_rejected "$issue_num" device secret-scan
+  done
+  [[ "${DRY_RUN:-0}" -eq 1 ]] || : >"$run_dir/followup-issues.done" 2>>"$LOG_FILE" || true
+  return 0
+}
+
 # verify_device_collect <issue> <sha> <run-id> <run-dir> <ledger-state> — one
 # finished run from the ledger's `last`: record its outcome as the card's
 # device lane state when it is the run the round is waiting for (the round's
@@ -9448,6 +9585,7 @@ verify_device_collect() {
   local state_json cur mapped posted rc round=0 pr_num column rec_dir vsha
   [[ "$issue_num" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{40}$ && -n "$run_id" && -n "$run_dir" ]] || return 0
   [[ -d "$run_dir" && ! -e "$run_dir/followup.done" ]] || return 0
+  device_file_followup_issues "$issue_num" "$run_dir"
   if ! state_json=$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue "$issue_num" \
       --state-file "$STATE_FILE" 2>>"$LOG_FILE") || [[ -z "$state_json" ]]; then
     return 0
@@ -10951,6 +11089,7 @@ and drag the card back to **Ready** to retry.
     fi
 
     cat "$CLAUDE_OUTPUT_FILE" >>"$LOG_FILE"
+    followup_file_from_output "$ISSUE_NUM" plan "$CLAUDE_OUTPUT_FILE"
     # Strict regex matches the prompt's contract. Anything looser would let
     # mid-stream reasoning that quotes `issue=` slip through and corrupt state.
     SUMMARY_LINE=$(grep -E '^issue=[0-9]+ action=[a-z]+ plan-comment=[^ ]+$' "$CLAUDE_OUTPUT_FILE" | tail -1 || true)
@@ -11219,6 +11358,7 @@ and drag the card back to **Plan Review** (or **Ready** for a full restart).
     fi
 
     cat "$CLAUDE_OUTPUT_FILE" >>"$LOG_FILE"
+    followup_file_from_output "$ISSUE_NUM" replan "$CLAUDE_OUTPUT_FILE"
     SUMMARY_LINE=$(grep -E '^issue=[0-9]+ action=[a-z]+ plan-comment=[^ ]+$' "$CLAUDE_OUTPUT_FILE" | tail -1 || true)
     rm -f "$CLAUDE_OUTPUT_FILE"
     if [[ -z "$SUMMARY_LINE" ]]; then
@@ -11350,6 +11490,11 @@ implement_handle_result() {
     fi
 
     cat "$CLAUDE_OUTPUT_FILE" >>"$LOG_FILE"
+    if [[ "${IS_REVISION:-0}" -eq 1 ]]; then
+      followup_file_from_output "$ISSUE_NUM" revise "$CLAUDE_OUTPUT_FILE"
+    else
+      followup_file_from_output "$ISSUE_NUM" implement "$CLAUDE_OUTPUT_FILE"
+    fi
     SUMMARY_LINE=$(grep -E '^issue=[0-9]+ action=[a-z]+ pr=[^ ]+$' "$CLAUDE_OUTPUT_FILE" | tail -1 || true)
     rm -f "$CLAUDE_OUTPUT_FILE"
     if [[ -z "$SUMMARY_LINE" ]]; then
@@ -12513,6 +12658,11 @@ if [[ "$MODE_WATCH" -eq 1 ]]; then
   # moving its card). A no-op until the lane is switched on or has run once.
   verify_device_housekeeping
 
+  # ── 1e. Pending follow-up issues (ADR-0114) ──
+  # File the follow-up issues a gh failure kept from being filed when their
+  # session ended. A no-op while the pending dir is empty.
+  followup_retry_pending
+
   # ── 2. In Review → In Test ──
   if ! REVIEW_JSON=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items \
       --status "In Review" 2>>"$LOG_FILE"); then
@@ -12927,6 +13077,7 @@ A human should take a look. Reset with \
         continue
       fi
       cat "$CLAUDE_OUTPUT_FILE" >>"$LOG_FILE"
+      followup_file_from_output "$ISSUE_NUM" watch "$CLAUDE_OUTPUT_FILE"
       SUMMARY_LINE=$(grep -E '^issue=[0-9]+ action=[a-z]+ pr=[^ ]+$' "$CLAUDE_OUTPUT_FILE" | tail -1 || true)
       rm -f "$CLAUDE_OUTPUT_FILE"
       WACTION=$(echo "${SUMMARY_LINE:-}" | sed -E 's/.*action=([^ ]+).*/\1/')
