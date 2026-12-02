@@ -54,8 +54,11 @@
 //      device-output.json (--device-out), the iOS / Android row becomes an
 //      "Android (emulator)" and an "iOS (simulator)" row with the lane's state,
 //      verdict and a short note; a platform it didn't cover keeps the manual
-//      text, and a platform still running reads "running — results follow in
-//      a separate comment". With platforms.webViaShared (the
+//      text. The card waits in Testing until the device run ends or reaches
+//      its ceiling (FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN), where it is stopped,
+//      so this report reads the run as over: a platform still running in its
+//      results reads as cut off, and no results follow in another comment.
+//      With platforms.webViaShared (the
 //      verification variant: web reached only through packages/shared/) the
 //      Web row says so, since the PR has no apps/web/ files.
 //   3. Assessment: each reported lane's Summary, then the shell lane's
@@ -89,9 +92,11 @@
 //   8. The two markers below, exactly once, as the last two lines.
 //
 // The device lane's follow-up comment (--kind device, composeDeviceReport): a
-// run that ends after the card left Testing posts its rows, flows and
-// screenshots on their own, under DEVICE_REPORT_MARKER and
-// deviceShaMarker(<sha>, <runId>), so the feedback detectors skip it.
+// run asked for on a card in In Test (the factory-device-run label) posts its
+// rows, flows and screenshots on their own, under DEVICE_REPORT_MARKER and
+// deviceShaMarker(<sha>, <runId>), so the feedback detectors skip it. A run
+// from Testing has no follow-up: the verification report carries its rows,
+// final-pass scenario rows and screenshots (--device-images).
 //
 // Secrets, per lane: the lane's whole output is scanned with browser-report's
 // patterns, VERIFY_SECRET_PATTERNS, and three literals — the test account's
@@ -125,7 +130,9 @@
 //         [--device-images <upload.json|"">]] [--device-state <state>]
 //        --out <body-file>
 //     (--device-state: the device lane's state from verify-decide; with no
-//     device output for the commit the iOS / Android row says why.)
+//     device output for the commit the iOS / Android row says why. The run
+//     is read as over whatever the state: the card left Testing only once it
+//     ended or was stopped at its ceiling.)
 //     Writes the comment body to --out and prints one JSON line
 //     {verdict, withheld: {shell, browser[, device]}, secretHits,
 //     images: {browser[, device]}} (the device keys only with --device-out;
@@ -711,14 +718,11 @@ const DEVICE_STATUS = {
 };
 const DEVICE_FLOWS_MAX = 40;
 const DEVICE_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-export const DEVICE_RUNNING_NOTE = "running — results follow in a separate comment";
-// A platform whose repo flows are done while its scenario session still runs
-// (device-lane.mjs keeps it running, phase "scenario"): the flows so far, then this.
-const DEVICE_SCENARIO_RUNNING_NOTE =
-  "scenario steps still running — results follow in a separate comment";
-// The running notes for a row: the verification report's (above), or the
-// follow-up's (composeDeviceReport), posted once the run has ended.
-const DEVICE_RUNNING_NOTES = { note: DEVICE_RUNNING_NOTE, scenario: DEVICE_SCENARIO_RUNNING_NOTE };
+// The running notes for a row: only the follow-up (composeDeviceReport) can
+// show a platform still running, and passes its own. The verification report
+// reads every run as over (composeVerifyReport), so none of its platforms is
+// running; these are a plain fallback that promises nothing.
+const DEVICE_RUNNING_NOTES = { note: "running", scenario: "scenario steps still running" };
 
 // device-lane.mjs's state reasons (unavailable:<r>, failed:<r>, stopped:<r>).
 const DEVICE_REASONS = {
@@ -753,6 +757,8 @@ const DEVICE_REASONS = {
   "start-failed": "starting the run failed",
   "start-error": "starting the run failed",
   signal: "it was stopped",
+  "hold-cap": "the card reached the device lane's ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)",
+  "decide-error": "the card was promoted after its Testing decision failed",
   // shapeDevicePlatform: a platform still running when the run ended.
   "cut-off": "the run ended before this platform finished",
 };
@@ -780,6 +786,8 @@ const DEVICE_STOPS = {
   feedback: "the card rolled back for feedback",
   "verification-off": "verification was switched off",
   conflict: "the card went back to In Review to resolve a merge conflict",
+  "hold-cap": "the card reached the device lane's ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)",
+  "decide-error": "the card was promoted after its Testing decision failed",
 };
 
 function deviceEndText(token) {
@@ -791,26 +799,34 @@ function deviceEndText(token) {
   return deviceReason(t);
 }
 
-// A lane that hadn't run (or had to run again) when the card was promoted:
-// the factory starts it from In Test (verify_device_intest_work). Said only
-// where that's sure: a wait that spends no attempt (DEVICE_WAITS), or a run
-// whose attempt was given back (a beta build, memory pressure, the factory's
-// own stop). Anything else is tried again while attempts are left.
-const DEVICE_FOLLOWS = "it runs from In Test and its results follow in a separate comment";
-const DEVICE_RETRIES =
-  "the factory tries it again from In Test while it has attempts left (FACTORY_DEVICE_MAX_ATTEMPTS)";
+// A lane still pending when the card was promoted: the card waits in Testing
+// for the device run until it ends or reaches the lane's ceiling
+// (FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN, verify-decide). There the factory stops
+// it (skipped:hold-cap), and reports a lane that was waiting as skipped:<why>
+// and one that had to run again as skipped:after-<why>. A lane that never
+// started (still `none`) doesn't hold the card, so it can only reach the
+// ordinary hold cap (skipped:not-started). Nothing runs from In Test
+// afterwards, so no note promises results in another comment.
+const DEVICE_CEILING = "its ceiling (`FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN`)";
+export const DEVICE_HOLD_CAP_NOTE = `the device lane didn't finish before ${DEVICE_CEILING} and was stopped`;
+export const DEVICE_NOT_STARTED_NOTE =
+  "the device lane hadn't started when the card reached its hold cap (`FACTORY_VERIFY_HOLD_MAX_MIN`)";
+// The fail-open promotion after a broken decision (bash's verify_sweep_card)
+// reports every pending lane as skipped:decide-error and stops a run in
+// flight, so the note fits a run it stopped and a lane that never started.
+export const DEVICE_DECIDE_ERROR_NOTE = `the device lane didn't finish: ${DEVICE_STOPS["decide-error"]}`;
 const DEVICE_IN_FOLLOWUP =
   "the device run's results are already on this issue, in the device lane's own comment";
 
-// A retried run whose attempt was given back (device-lane.mjs REFUNDED_STOPS).
-function deviceRetryRefunded(detail) {
-  if (own(DEVICE_WAITS, detail)) return true;
-  const stopped = /^stopped-(.+)$/.exec(detail);
-  return Boolean(stopped && own(DEVICE_STOPS, stopped[1]));
+// A lane that was waiting at its ceiling (deferred:<why>, reported as skipped:<why>).
+function deviceNotStartedNote(detail) {
+  return `the device lane didn't start before its ceiling (${own(DEVICE_WAITS, detail) ?? deviceReason(detail)})`;
 }
 
+// A run that had to run again at its ceiling (retry:<why>, reported as
+// skipped:after-<why>).
 function deviceRetryNote(detail) {
-  return `${deviceRetryText(detail)}; ${deviceRetryRefunded(detail) ? DEVICE_FOLLOWS : DEVICE_RETRIES}`;
+  return `${deviceRetryText(detail)} and didn't run again before its ceiling`;
 }
 
 /**
@@ -821,16 +837,16 @@ function deviceRetryNote(detail) {
  */
 export function deviceStateNote(token) {
   const { kind, detail } = parseLaneState(typeof token === "string" ? token : "");
-  if (kind === "running")
-    return "the device lane is still running; its results follow in a separate comment";
+  // The run is over by the time this report is composed (verify-decide never
+  // promotes with the lane running), so a running state is a run cut off.
+  if (kind === "running") return "the device run was cut off before it recorded any results";
   if (kind === "timeout") return "the device run hit its time limit";
   if (kind === "unavailable")
     return `the device lane couldn't run: ${deviceReason(detail) || "no reason given"}`;
-  // Deferred or retried: the factory starts it from In Test.
+  // Still pending: read as it is reported at the ceiling (skipped:<why>,
+  // skipped:after-<why>).
   if (kind === "retry") return deviceRetryNote(detail);
-  if (kind === "deferred") {
-    return `${deviceWaitText(detail)}; ${own(DEVICE_WAITS, detail) ? DEVICE_FOLLOWS : DEVICE_RETRIES}`;
-  }
+  if (kind === "deferred") return deviceNotStartedNote(detail);
   if (kind !== "skipped") return null;
   if (["lane-off", "not-built", "verification-off", "not-applicable", ""].includes(detail)) {
     return null;
@@ -838,12 +854,15 @@ export function deviceStateNote(token) {
   // Results already posted as the follow-up comment (bash's
   // verify_compose_report): pointed at, not repeated.
   if (detail === "in-followup") return DEVICE_IN_FOLLOWUP;
-  if (own(DEVICE_WAITS, detail)) return `${deviceWaitText(detail)}; ${DEVICE_FOLLOWS}`;
+  // The card reached the lane's ceiling: a run in flight was stopped there.
+  if (detail === "hold-cap") return DEVICE_HOLD_CAP_NOTE;
+  // The lane never started before the card's ordinary hold cap.
+  if (detail === "not-started") return DEVICE_NOT_STARTED_NOTE;
+  // The card was promoted after its Testing decision failed.
+  if (detail === "decide-error") return DEVICE_DECIDE_ERROR_NOTE;
+  if (own(DEVICE_WAITS, detail)) return deviceNotStartedNote(detail);
   if (detail === "attempts")
     return "the device lane didn't run: its attempts for this commit were spent";
-  if (detail === "async-wait" || detail === "hold-cap") {
-    return `the device lane hadn't started; ${DEVICE_FOLLOWS}`;
-  }
   if (own(DEVICE_STOPS, detail)) return `the device run was stopped: ${DEVICE_STOPS[detail]}`;
   const after = /^after-(.+)$/.exec(detail);
   if (after) return deviceRetryNote(after[1]);
@@ -855,11 +874,6 @@ export function deviceStateNote(token) {
 
 function deviceStopText(reason) {
   return own(DEVICE_STOPS, reason) ?? deviceReason(reason);
-}
-
-// A lane that hadn't started: what it was waiting for.
-function deviceWaitText(detail) {
-  return `the device lane hadn't started (${own(DEVICE_WAITS, detail) ?? deviceReason(detail)})`;
 }
 
 // A run that has to run again: one that gave way to a beta build or memory
@@ -1324,27 +1338,17 @@ function deviceRanNote(lane, heading) {
   const ios = /\b(ios|iphone|ipad)\b/i.test(h);
   const android = /\bandroid\b/i.test(h);
   const wanted = ios === android ? ["android", "ios"] : ios ? ["ios"] : ["android"];
-  const ran = wanted
-    .map((p) => [p, lane.platforms[p]])
-    .filter(([, v]) => v && (v.kind === "done" || v.kind === "running"));
-  if (!ran.length) return "";
-  const done = ran.filter(([, v]) => v.kind === "done");
-  if (!done.length) {
-    return " (the device lane is still running; its results follow in a separate comment)";
-  }
-  // Only a finished platform is said to have run; one still running (its
-  // scenario session included) gets the progress wording after it.
+  // Only a finished platform is said to have run. The report reads the run
+  // as over (composeVerifyReport), so none is still running.
+  const done = wanted.map((p) => [p, lane.platforms[p]]).filter(([, v]) => v && v.kind === "done");
+  if (!done.length) return "";
   const name = { android: "Android", ios: "iOS" };
   const verdict = (v) => v.verdict ?? "no verdict";
   const ranText =
     done.length === 1 && wanted.length === 1
       ? verdict(done[0][1])
       : done.map(([p, v]) => `${name[p]} ${verdict(v)}`).join(", ");
-  const running = ran.filter(([, v]) => v.kind === "running").map(([p]) => name[p]);
-  const tail = running.length
-    ? `; ${running.join(" and ")} still running, results follow in a separate comment`
-    : "";
-  return ` (the device lane ran: ${ranText}${tail})`;
+  return ` (the device lane ran: ${ranText})`;
 }
 
 // ── body sections ───────────────────────────────────────────────────────────
@@ -1880,8 +1884,9 @@ function normaliseBetaLanes(lanes) {
  *   each secret's literal value; "" when the lanes were never given it; null
  *   (or absent) when its file couldn't be read, which fails closed
  * @param {{output:object|null,dir?:string}|null} [o.device] the device lane
- *   (ADR-0106): its parsed device-output.json and run dir; absent or null when
- *   the lane is off, and then the report reads exactly as before
+ *   (ADR-0106): its parsed device-output.json and run dir, read as a run that
+ *   is over; absent or null when the lane is off, and then the report reads
+ *   exactly as before
  * @param {string} [o.deviceState] the device lane's state as verify-decide
  *   reported it (--device-state); with no device output for the commit, the
  *   iOS / Android row says why (deviceStateNote)
@@ -1918,15 +1923,15 @@ export function composeVerifyReport({
     notNeeded: !platforms.web && !hasWebSection,
   });
 
-  // Every --device-state but running is how the run ended (verify-decide,
-  // bash's verify_device_outcome_state), so the run is over.
-  const stateKind = parseLaneState(deviceState).kind;
+  // The card leaves Testing only once the device run has ended or was
+  // stopped at its ceiling (verify-decide's hold-cap). Bash passes a run's
+  // output (--device-out) only for a state that run's finished ledger record
+  // produced (reported, timeout, unavailable: verify_device_state_from_run),
+  // never for a run it has only asked to stop (skipped:hold-cap and the other
+  // stops carry no output), so the supervisor is gone by now: a platform
+  // still running in its output was cut off.
   const device = deviceInput
-    ? buildDeviceLane(
-        { ...deviceInput, ended: stateKind !== "none" && stateKind !== "running" },
-        secrets,
-        sha,
-      )
+    ? buildDeviceLane({ ...deviceInput, ended: true }, secrets, sha)
     : null;
 
   const verdict = worst([shell.effective, browser.effective, device?.effective]) ?? "incomplete";
@@ -2128,9 +2133,10 @@ function devicePublishedLine(device) {
 const DEVICE_HEADER = "🏭 **Device lane results**";
 
 /**
- * Pure core of the device lane's follow-up comment (ADR-0106 decision 6): the
- * run ended after the card left Testing, or was asked for with the
- * factory-device-run label, so its results go in a comment of their own. It
+ * Pure core of the device lane's follow-up comment (ADR-0106 decision 6): a
+ * run asked for on a card in In Test with the factory-device-run label, so
+ * its results go in a comment of their own (a run from Testing is in the
+ * verification report, which the card waits for). It
  * carries DEVICE_REPORT_MARKER, so the feedback detectors skip it and the card
  * doesn't move.
  *

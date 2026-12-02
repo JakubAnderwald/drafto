@@ -550,6 +550,7 @@ describe("settings under /bin/bash 3.2", () => {
       FACTORY_VERIFY: "0",
       FACTORY_VERIFY_BOUNCE_MAX: "2",
       FACTORY_VERIFY_BYPASS_FILE: "/home/op/drafto-secrets/vercel-bypass.env",
+      FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN: "300",
       FACTORY_VERIFY_HOLD_MAX_MIN: "60",
       FACTORY_VERIFY_LANES: "shell,browser",
       FACTORY_VERIFY_LIVE_TESTS: "0",
@@ -2954,8 +2955,10 @@ describe("the Web lane's screenshots in the verification report (ADR-0096, real 
       /\[\[ "\$st" == reported\* && -n "\$browser_dir" && -d "\$browser_dir\/evidence" \]\] \|\| return 0/,
     );
     assert.match(fn, /--browser-images "\$browser_dir\/upload\.json"/);
-    // The only verify_* function that publishes anything.
-    for (const name of verifyFns.filter((n) => n !== "verify_publish_screenshots")) {
+    // The only verify_* functions that publish anything: the Web lane's
+    // screenshots, and the device lane's for a run the report covers (ADR-0113).
+    const publishers = ["verify_publish_screenshots", "verify_device_report_images"];
+    for (const name of verifyFns.filter((n) => !publishers.includes(n))) {
       assert.doesNotMatch(extract(name), /evidence_upload|evidence-upload\.mjs/, name);
     }
   });
@@ -3042,7 +3045,7 @@ describe("the device lane: settings and the off path", () => {
       "/bin/bash",
       [
         "-c",
-        `set -euo pipefail\n${block[0]}\necho "LANES=$FACTORY_VERIFY_LANES DEVICE=$FACTORY_VERIFY_DEVICE WAIT=$FACTORY_VERIFY_DEVICE_WAIT_MIN ACCOUNT=$FACTORY_DEVICE_ACCOUNT_FILE"`,
+        `set -euo pipefail\n${block[0]}\necho "LANES=$FACTORY_VERIFY_LANES DEVICE=$FACTORY_VERIFY_DEVICE HOLD=$FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN ACCOUNT=$FACTORY_DEVICE_ACCOUNT_FILE"`,
       ],
       { encoding: "utf8", env: { PATH: process.env.PATH, HOME: "/home/op", ...env } },
     );
@@ -3054,25 +3057,44 @@ describe("the device lane: settings and the off path", () => {
     assert.match(script, /^FACTORY_VERIFY_DEVICE="\$\{FACTORY_VERIFY_DEVICE:-0\}"$/m);
     assert.match(
       script,
-      /^FACTORY_VERIFY_DEVICE_WAIT_MIN="\$\{FACTORY_VERIFY_DEVICE_WAIT_MIN:-30\}"$/m,
+      /^FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN="\$\{FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN:-300\}"$/m,
     );
     const { out, stderr } = parse({});
     assert.equal(stderr, "");
-    assert.equal(out, "LANES=shell,browser DEVICE=0 WAIT=30 ACCOUNT=");
+    assert.equal(out, "LANES=shell,browser DEVICE=0 HOLD=300 ACCOUNT=");
+  });
+
+  it("treats FACTORY_VERIFY_DEVICE_WAIT_MIN as a deprecated no-op (ADR-0113)", () => {
+    const { out, stderr } = parse({ FACTORY_VERIFY_DEVICE_WAIT_MIN: "30" });
+    assert.equal(out, "LANES=shell,browser DEVICE=0 HOLD=300 ACCOUNT=");
+    assert.equal(stderr.trim().split("\n").length, 1, stderr);
+    assert.match(stderr, /WARNING: FACTORY_VERIFY_DEVICE_WAIT_MIN is deprecated and ignored/);
+    // Nothing reads it.
+    const uses = script
+      .split("\n")
+      .filter((l) => /\$\{?FACTORY_VERIFY_DEVICE_WAIT_MIN/.test(l) && !/^\s*#/.test(l));
+    assert.deepEqual(
+      uses.map((l) => l.trim()),
+      ['if [[ -n "${FACTORY_VERIFY_DEVICE_WAIT_MIN:-}" ]]; then'],
+    );
   });
 
   it("accepts device in the lane list and validates its knobs", () => {
     assert.equal(
       parse({ FACTORY_VERIFY_LANES: "shell,device,device", FACTORY_VERIFY_DEVICE: "1" }).out,
-      "LANES=shell,device DEVICE=1 WAIT=30 ACCOUNT=",
+      "LANES=shell,device DEVICE=1 HOLD=300 ACCOUNT=",
     );
-    const bad = parse({ FACTORY_VERIFY_DEVICE: "yes", FACTORY_VERIFY_DEVICE_WAIT_MIN: "08" });
-    assert.equal(bad.out, "LANES=shell,browser DEVICE=0 WAIT=30 ACCOUNT=");
+    assert.equal(
+      parse({ FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN: "240" }).out.split(" ")[2],
+      "HOLD=240",
+    );
+    const bad = parse({ FACTORY_VERIFY_DEVICE: "yes", FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN: "08" });
+    assert.equal(bad.out, "LANES=shell,browser DEVICE=0 HOLD=300 ACCOUNT=");
     assert.match(bad.stderr, /invalid FACTORY_VERIFY_DEVICE='yes'/);
-    assert.match(bad.stderr, /invalid FACTORY_VERIFY_DEVICE_WAIT_MIN='08'/);
+    assert.match(bad.stderr, /invalid FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN='08'; defaulting to 300/);
     assert.equal(
       parse({ FACTORY_DEVICE_ACCOUNT_FILE: "~/drafto-secrets/device.env" }).out,
-      "LANES=shell,browser DEVICE=0 WAIT=30 ACCOUNT=/home/op/drafto-secrets/device.env",
+      "LANES=shell,browser DEVICE=0 HOLD=300 ACCOUNT=/home/op/drafto-secrets/device.env",
     );
   });
 
@@ -3096,6 +3118,48 @@ describe("the device lane: settings and the off path", () => {
     });
   });
 
+  it("reads a waiting device record as lane-off once the lane is switched off", () => {
+    const states = `verify_lane_states "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")" "$HEAD" 1`;
+    const built = { VERIFY_BUILT_LANES_STUB: "shell,browser,device" };
+    const off = [
+      { FACTORY_VERIFY_LANES: "shell,browser,device" }, // listed, switch off
+      { FACTORY_VERIFY_DEVICE: "1" }, // switch on, not listed
+    ];
+    for (const rec of ["deferred:beta-build", "retry:stopped-ci-red", "odd-token"]) {
+      const state = { verifyDevice: `${HEAD}:${rec}` };
+      for (const env of off) {
+        withBash(states, { env: { HEAD, ...built, ...env }, state }, (r) => {
+          assert.equal(
+            JSON.parse(r.stdout).device,
+            "skipped:lane-off",
+            `${rec} ${JSON.stringify(env)}`,
+          );
+        });
+      }
+      // Switched on, it is still pending and holds the card.
+      withBash(states, { env: { HEAD, ...DEVICE_ON }, state }, (r) => {
+        assert.equal(JSON.parse(r.stdout).device, rec);
+      });
+    }
+    // A run already going, or one that ended, keeps its state.
+    for (const rec of ["running", "reported:pass", "skipped:hold-cap"]) {
+      withBash(
+        states,
+        {
+          env: { HEAD, ...built, FACTORY_VERIFY_LANES: "shell,browser,device" },
+          state: { verifyDevice: `${HEAD}:${rec}` },
+        },
+        (r) => assert.equal(JSON.parse(r.stdout).device, rec),
+      );
+    }
+    // With verification off the record goes through as it is (the card drains).
+    withBash(
+      `verify_lane_states "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")" "$HEAD" 0`,
+      { env: { HEAD, ...built }, state: { verifyDevice: `${HEAD}:deferred:beta-build` } },
+      (r) => assert.equal(JSON.parse(r.stdout).device, "deferred:beta-build"),
+    );
+  });
+
   it("does nothing at all while switched off and never run (no ledger)", () => {
     const body = [
       `verify_device_work 7 70 "$HEAD" '{"mobile":true}' '{"device":"none"}'`,
@@ -3117,8 +3181,10 @@ describe("the device lane: settings and the off path", () => {
     assert.ok(shellHk !== -1 && hk > shellHk && hk < sweep);
     assert.match(
       extract("verify_sweep_card"),
-      /--argjson deviceWaitMin "\$\{FACTORY_VERIFY_DEVICE_WAIT_MIN:-30\}"/,
+      /--argjson deviceHoldMaxMin "\$\{FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN:-300\}"/,
     );
+    assert.match(extract("verify_sweep_card"), /deviceHoldMaxMin: \$deviceHoldMaxMin\}/);
+    assert.doesNotMatch(script, /deviceWaitMin/);
     // Nothing on the device lane's path moves a card.
     for (const name of [
       "verify_device_work",
@@ -3354,15 +3420,227 @@ describe("verify_device_stop: only for reasons that leave the run without a read
     );
   });
 
-  it("lets it run on into In Test at the hold cap or with the other lanes done", () => {
-    for (const reason of ["hold-cap", "lanes-done", "decide-error"]) {
-      withBash(`${ledger}\nverify_stop_lanes 7 "$HEAD" ${reason}`, { env: { HEAD } }, (r) => {
-        assert.doesNotMatch(r.calls, /^device /m, reason);
-      });
+  it("stops it at the device ceiling or a broken decision, never carries it into In Test (ADR-0113)", () => {
+    for (const reason of ["hold-cap", "decide-error"]) {
+      withBash(
+        `${ledger}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => {
+          assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m"));
+        },
+      );
+    }
+    // With every lane done there is no run left to stop.
+    withBash(`${ledger}\nverify_stop_lanes 7 "$HEAD" lanes-done`, { env: { HEAD } }, (r) => {
+      assert.doesNotMatch(r.calls, /^device /m);
+    });
+  });
+
+  it("leaves an on-demand run going at a promotion, stops it on a hand-back (ADR-0106 decision 7)", () => {
+    const withRun = (trigger, issue = "7") =>
+      "mkdir -p \"$REPO_ROOT/logs/factory/device\" && printf '%s\\n' " +
+      `'{"inFlight":{"runId":"r","issue":"${issue}","sha":"'"$HEAD"'","trigger":"${trigger}"}}' ` +
+      '> "$REPO_ROOT/logs/factory/device/ledger.json"';
+    for (const reason of ["hold-cap", "decide-error"]) {
+      // The operator's run carries on into In Test and posts its follow-up.
+      withBash(
+        `${withRun("on-demand")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => {
+          assert.doesNotMatch(r.calls, /^device stop /m);
+          assert.match(
+            r.log,
+            new RegExp(
+              `the run in flight is on-demand; promotion \\(${reason}\\) leaves it running`,
+            ),
+          );
+        },
+      );
+      // The round's own run is stopped.
+      withBash(
+        `${withRun("testing")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
+      // Another card's on-demand run doesn't exempt this card's stop.
+      withBash(
+        `${withRun("on-demand", "8")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
+    }
+    // A hand-back or feedback still stops an on-demand run.
+    for (const reason of ["threads", "feedback"]) {
+      withBash(
+        `${withRun("on-demand")}\nverify_stop_lanes 7 "$HEAD" ${reason}`,
+        { env: { HEAD, DEVICE_STOP_STUB: stopped } },
+        (r) => assert.match(r.calls, new RegExp(`^device stop --issue 7 --reason ${reason} `, "m")),
+      );
     }
   });
 
-  it("hands back with a stop, promotes at the hold cap without one (real sweep)", () => {
+  it("reads a run stopped at the ceiling as terminal (skipped:hold-cap)", () => {
+    withBash(
+      "verify_device_outcome_state stopped:hold-cap; verify_device_outcome_state stopped:decide-error",
+      { env: { HEAD } },
+      (r) => {
+        assert.deepEqual(r.stdout.trim().split("\n"), ["skipped:hold-cap", "skipped:decide-error"]);
+      },
+    );
+  });
+
+  it("releases the shell and browser lanes at the hold cap, recorded terminal (ADR-0113)", () => {
+    // Its result is VERIFY_RELEASED_LANES, and it writes nothing to stdout,
+    // so no log line can end up in the lane JSON the workers read.
+    const body = [
+      `verify_release_lanes 7 "$HEAD" '{"shell":"running","browser":"deferred:memory","device":"running"}' '{"shell":"skipped:hold-cap","browser":"skipped:memory"}'`,
+      `printf '%s\\n' "$VERIFY_RELEASED_LANES"`,
+      `printf 'candidates=%s\\n' "$VERIFY_BROWSER_CANDIDATES"`,
+    ].join("\n");
+    const queued = { VERIFY_BROWSER_CANDIDATES_STUB: `verify:7:70:${HEAD} verify:8:80:${HEAD}` };
+    withBash(body, { env: { HEAD, ...queued } }, (r) => {
+      const [json, candidates, ...rest] = r.stdout.split("\n");
+      assert.deepEqual(JSON.parse(json), {
+        shell: "skipped:hold-cap",
+        browser: "skipped:memory",
+        device: "running",
+      });
+      assert.deepEqual(rest, [""], "stdout is the lane JSON and nothing else");
+      // The browser stop reaches this shell: #7's candidate is dropped, #8's kept.
+      assert.equal(candidates, `candidates=verify:8:80:${HEAD}`);
+      assert.equal(r.issue.verifyShell, `${HEAD}:skipped:hold-cap`);
+      assert.equal(r.issue.verifyBrowser, `${HEAD}:skipped:memory`);
+      assert.match(r.log, /shell lane released at the hold cap \(skipped:hold-cap\)/);
+      assert.match(r.log, /browser lane released at the hold cap \(skipped:memory\)/);
+    });
+    // Nothing released: the lanes go through untouched.
+    withBash(
+      `verify_release_lanes 7 "$HEAD" '{"shell":"running"}' '{}'; printf '%s\\n' "$VERIFY_RELEASED_LANES"`,
+      { env: { HEAD } },
+      (r) => {
+        assert.equal(r.stdout, '{"shell":"running"}\n');
+        assert.equal(r.issue.verifyShell ?? null, null);
+      },
+    );
+    // A dry run records nothing and still writes nothing to stdout.
+    withBash(
+      `verify_release_lanes 7 "$HEAD" '{"shell":"running"}' '{"shell":"skipped:hold-cap"}'`,
+      { env: { HEAD, DRY_RUN: "1" } },
+      (r) => {
+        assert.equal(r.stdout, "");
+        assert.equal(r.issue.verifyShell ?? null, null);
+        assert.match(r.log, /DRY-RUN: would release #7's shell lane/);
+      },
+    );
+    // The sweep hands work-lanes' `released` to it before working the lanes,
+    // never through a command substitution, and a wait's `released` too.
+    const sweep = extract("verify_sweep_card");
+    assert.doesNotMatch(sweep, /\$\(verify_release_lanes/);
+    const release = sweep.indexOf('lanes="$VERIFY_RELEASED_LANES"');
+    const work = sweep.indexOf('verify_work_lanes "$issue_num"');
+    assert.ok(release !== -1 && work > release);
+    assert.match(sweep, /jq -c '\.released \/\/ \{\}'/);
+    const wait = sweep.slice(sweep.indexOf("    wait)"), sweep.indexOf("    init|work-lanes)"));
+    assert.match(wait, /verify_release_lanes "\$issue_num" "\$head_sha" "\$lanes"/);
+  });
+
+  it("releases them on a CI-pending wait while the device run holds the card (real sweep)", () => {
+    const minsAgo = (m) => new Date(Date.now() - m * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+    const state = (startedMin) => ({
+      verifySha: HEAD,
+      verifyStartedAt: minsAgo(startedMin),
+      lastReviewSha: HEAD,
+      lastFeedbackAt: "2026-01-01T00:00:00Z",
+      intestCommentSha: HEAD,
+      verifyShell: `${HEAD}:running`,
+      verifyBrowser: `${HEAD}:skipped:not-web`,
+      verifyDevice: `${HEAD}:running`,
+    });
+    const env = {
+      HEAD,
+      LABELS: "status:testing",
+      PR_OBJ_STUB: PR_OBJ,
+      PR_VIEW_STUB: prView({ statusCheckRollup: [{ name: "Lint", status: "IN_PROGRESS" }] }),
+      ...DEVICE_ON,
+    };
+    const card = 'verify_sweep_card ITEM 7 "$LABELS"';
+    withBash(card, { env, state: state(61) }, (r) => {
+      assert.match(r.log, /Testing → wait \(ci-pending\)/);
+      assert.equal(r.issue.verifyShell, `${HEAD}:skipped:hold-cap`);
+      assert.equal(r.issue.verifyDevice, `${HEAD}:running`, "the device run keeps the card");
+      assert.match(r.log, /shell lane released at the hold cap/);
+      assert.doesNotMatch(r.calls, /^transition /m);
+    });
+    // Before the hold cap nothing is released.
+    withBash(card, { env, state: state(30) }, (r) => {
+      assert.match(r.log, /Testing → wait \(ci-pending\)/);
+      assert.equal(r.issue.verifyShell, `${HEAD}:running`);
+    });
+  });
+
+  it("lets a waiting card go at the hold cap once the device lane is switched off (real sweep)", () => {
+    const minsAgo = (m) => new Date(Date.now() - m * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+    const state = {
+      verifySha: HEAD,
+      verifyStartedAt: minsAgo(61),
+      lastReviewSha: HEAD,
+      lastFeedbackAt: "2026-01-01T00:00:00Z",
+      intestCommentSha: HEAD,
+      verifyShell: `${HEAD}:reported:pass`,
+      verifyBrowser: `${HEAD}:skipped:not-web`,
+      verifyDevice: `${HEAD}:deferred:beta-build`,
+    };
+    const env = {
+      HEAD,
+      LABELS: "status:testing",
+      PR_OBJ_STUB: PR_OBJ,
+      PR_VIEW_STUB: prView(),
+      VERIFY_BUILT_LANES_STUB: "shell,browser,device",
+      FACTORY_VERIFY_LANES: "shell,browser,device",
+      FACTORY_VERIFY_DEVICE: "0",
+    };
+    withBash('verify_sweep_card ITEM 7 "$LABELS"', { env, state }, (r) => {
+      assert.match(r.log, /Testing → promote \(lanes-done\)/);
+      assert.match(r.calls, /^transition In Test$/m);
+    });
+    // Switched on, the same record still holds the card past 60 minutes.
+    withBash(
+      'verify_sweep_card ITEM 7 "$LABELS"',
+      { env: { ...env, FACTORY_VERIFY_DEVICE: "1" }, state },
+      (r) => {
+        assert.doesNotMatch(r.calls, /^transition /m);
+        assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/);
+      },
+    );
+  });
+
+  it("knows when the device lane holds a Testing card, for the scenario's timing", () => {
+    const body = [
+      `verify_device_lane_applies testing '{"mobile":true}'`,
+      `verify_device_lane_applies intest '{"mobile":true}'`,
+      `verify_device_lane_applies testing '{"web":true}'`,
+    ].join("\n");
+    withBash(body, { env: { HEAD, ...DEVICE_ON } }, (r) => {
+      assert.deepEqual(r.stdout.trim().split("\n"), ["true", "false", "false"]);
+    });
+    withBash(body, { env: { HEAD } }, (r) => {
+      assert.deepEqual(r.stdout.trim().split("\n"), ["false", "false", "false"], "lane off");
+    });
+    const fallback = extract("intest_fallback_comment");
+    assert.match(fallback, /verify_device_lane_applies testing "\$platforms"/);
+    assert.match(fallback, /only after those runs finish, which takes about 1–2 hours/);
+    assert.match(
+      fallback,
+      /device time limit is reached \\\n\(5 hours by default\), where it stops runs/,
+    );
+  });
+
+  it("promotes with every pending lane cut off after a broken decision, never running", () => {
+    const sweep = extract("verify_sweep_card");
+    assert.match(sweep, /\.value = "skipped:decide-error"/);
+  });
+
+  it("hands back with a stop, and stops it at the device ceiling too (real sweep)", () => {
     const red = prView({ statusCheckRollup: [{ name: "Lint", conclusion: "FAILURE" }] });
     const state = {
       verifySha: HEAD,
@@ -3388,12 +3666,12 @@ describe("verify_device_stop: only for reasons that leave the run without a read
     withBash(card, { env: { ...env, PR_VIEW_STUB: prView() }, state: capped }, (r) => {
       assert.match(r.log, /Testing → promote \(hold-cap\)/);
       assert.match(r.calls, /^transition In Test$/m);
-      assert.doesNotMatch(r.calls, /^device stop /m);
+      assert.match(r.calls, /^device stop --issue 7 --reason hold-cap /m);
     });
   });
 });
 
-describe("the device lane at promotion: running — results follow", () => {
+describe("the device lane holds the card until its run ends (ADR-0113)", () => {
   const state = (over = {}) => ({
     verifySha: HEAD,
     lastReviewSha: HEAD,
@@ -3423,27 +3701,43 @@ describe("the device lane at promotion: running — results follow", () => {
     ...over,
   });
 
-  it("holds the card while the run is inside FACTORY_VERIFY_DEVICE_WAIT_MIN", () => {
-    withBash(card, { env: env(), state: state({ verifyStartedAt: minsAgo(10) }) }, (r) => {
-      assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/);
-      assert.doesNotMatch(r.calls, /^transition/m);
-      assert.doesNotMatch(r.calls, /^device start /m, "a running run isn't started again");
-    });
+  it("holds the card while the run is going, past the old wait and the 60-minute cap", () => {
+    for (const m of [10, 31, 90, 299]) {
+      withBash(card, { env: env(), state: state({ verifyStartedAt: minsAgo(m) }) }, (r) => {
+        assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/, `${m} min`);
+        assert.doesNotMatch(r.calls, /^transition/m, `${m} min`);
+        assert.doesNotMatch(r.calls, /^device start /m, "a running run isn't started again");
+      });
+    }
   });
 
-  it("then promotes with the device rows reading running, no images, the run left going", () => {
-    withBash(card, { env: env(), state: state({ verifyStartedAt: minsAgo(31) }) }, (r) => {
-      assert.match(r.log, /Testing → promote \(lanes-done\)/);
+  it("at its ceiling promotes and says the lane didn't finish, never running", () => {
+    withBash(card, { env: env(), state: state({ verifyStartedAt: minsAgo(301) }) }, (r) => {
+      assert.match(r.log, /Testing → promote \(hold-cap\)/);
       assert.match(r.calls, /^transition In Test$/m);
-      assert.doesNotMatch(r.calls, /^device stop /m);
       assert.doesNotMatch(r.calls, /^report device-images|^upload /m);
       const report = r.comments.at(-1).body;
-      assert.match(report, /running — results follow in a separate comment/);
+      assert.match(report, /didn't finish before its ceiling/);
+      assert.doesNotMatch(report, /results follow/);
+      assert.doesNotMatch(report, /\| running \|/);
       assert.doesNotMatch(report, /<img /);
     });
   });
 
-  it("a platform in its scenario session reads running: no PASS, no images, not marked as reported", () => {
+  it("honours FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN", () => {
+    withBash(
+      card,
+      {
+        env: env({ FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN: "120" }),
+        state: state({ verifyStartedAt: minsAgo(121) }),
+      },
+      (r) => {
+        assert.match(r.log, /Testing → promote \(hold-cap\)/);
+      },
+    );
+  });
+
+  it("a platform in its scenario session holds the card: no promotion, nothing posted", () => {
     const body = [
       seedDeviceRun({ output: deviceOutput({ inSession: true }) }),
       `node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field 7 verifyDeviceRunDir "$RUN_DIR" --state-file "$STATE_FILE" >/dev/null`,
@@ -3451,22 +3745,14 @@ describe("the device lane at promotion: running — results follow", () => {
       'test -e "$RUN_DIR/report-composed.pending" && echo PENDING || echo NOT-PENDING',
     ].join("\n");
     withBash(body, { env: env(), state: state({ verifyStartedAt: minsAgo(31) }) }, (r) => {
-      assert.match(r.log, /Testing → promote \(lanes-done\)/);
-      const report = r.comments.at(-1).body;
-      assert.match(
-        report,
-        /\| iOS \(simulator\) \| running \| — \| repo flows 1\/1 passed so far; [^|]*scenario steps still running — results follow in a separate comment \|/,
-      );
-      assert.doesNotMatch(report, /\| ran \| PASS \| 1\/1 flows passed/);
-      assert.doesNotMatch(report, /the device lane ran: PASS/);
-      assert.doesNotMatch(report, /<img /);
-      assert.doesNotMatch(r.calls, /^report device-images|^upload /m);
-      // device_done stays 0: the follow-up still goes out with the results.
+      assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/);
+      assert.doesNotMatch(r.calls, /^transition/m);
+      assert.equal(r.comments.length, 0);
       assert.match(r.stdout, /^NOT-PENDING$/m);
     });
   });
 
-  it("honours a shorter FACTORY_VERIFY_DEVICE_WAIT_MIN", () => {
+  it("ignores FACTORY_VERIFY_DEVICE_WAIT_MIN", () => {
     withBash(
       card,
       {
@@ -3474,7 +3760,7 @@ describe("the device lane at promotion: running — results follow", () => {
         state: state({ verifyStartedAt: minsAgo(10) }),
       },
       (r) => {
-        assert.match(r.log, /Testing → promote \(lanes-done\)/);
+        assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/);
       },
     );
   });
@@ -3688,63 +3974,30 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
     });
   });
 
-  it("deferred through Testing, started from In Test, finished, one follow-up", () => {
+  it("deferred through Testing holds the card; the run finishes there, into the report", () => {
     const body = [
       `RUN_DIR="$REPO_ROOT/logs/factory/device/runs/${DEVICE_RUN_ID}"`,
-      // Testing: the wait is over while the lane still waited for the betas.
+      // Testing: the lane still waits for the betas, past the old 30-minute wait.
       'verify_sweep_card ITEM 7 "$LABELS"',
-      // In Test: the next ticks start the run, then leave it running.
-      startedStub,
-      "verify_device_intest_work",
-      "verify_device_intest_work",
-      // The run finishes; housekeeping posts its results once.
-      seedDeviceRun({ ledgerState: "done:PASS" }),
-      "verify_device_housekeeping",
-      "verify_device_housekeeping",
     ].join("\n");
     const state = round({ verifyDevice: `${HEAD}:deferred:beta-build` });
     withBash(body, { env: env(), state }, (r) => {
-      assert.match(r.log, /Testing → promote \(lanes-done\)/);
-      assert.equal(r.calls.match(/^transition /gm)?.length, 1, "only the promotion moves it");
-      const report = reports(r)[0].body;
-      assert.match(report, /the device lane hadn't started \(a beta build was running\)/);
-      assert.doesNotMatch(report, /running — results follow/);
-      assert.equal(r.calls.match(/^device start /gm)?.length, 1, "started once, from In Test");
-      assert.equal(r.issue.verifyDevice, `${HEAD}:reported:pass`);
-      assert.equal(followups(r).length, 1);
-      assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}`);
+      assert.match(r.log, /Testing → work-lanes \(lanes-pending\)/);
+      assert.doesNotMatch(r.calls, /^transition /m, "held in Testing");
+      assert.equal(reports(r).length, 0);
     });
   });
 
-  it("leaves an In Test card alone once its head moved, its lane is terminal, or it skipped Testing", () => {
-    for (const [state, view] of [
-      [
-        round({ verifyReportSha: HEAD, verifyDevice: `${HEAD}:deferred:busy` }),
-        prView({ headRefOid: OLD }),
-      ],
-      [round({ verifyReportSha: HEAD, verifyDevice: `${HEAD}:skipped:attempts` }), prView()],
-      [round({ verifyReportSha: HEAD, verifyDevice: `${HEAD}:running` }), prView()],
-      [round({ verifyDevice: `${HEAD}:deferred:busy` }), prView()], // no report for this head
-    ]) {
-      withBash("verify_device_intest_work", { env: env({ PR_VIEW_STUB: view }), state }, (r) => {
-        assert.doesNotMatch(r.calls, /^device start /m, state.verifyDevice);
-        assert.doesNotMatch(r.calls, /^transition/m);
-      });
-    }
-    // Off: no board query at all.
-    withBash("verify_device_intest_work", { env: env({ FACTORY_VERIFY_DEVICE: "0" }) }, (r) => {
-      assert.doesNotMatch(r.calls, /^project /m);
-    });
-  });
-
-  it("is called from --watch after the In Test feedback sweep", () => {
+  it("has no In Test continuation of a Testing round's run any more (ADR-0113)", () => {
+    assert.doesNotMatch(script, /verify_device_intest_work/);
+    assert.doesNotMatch(script, /verifyPromotedSha/);
+    // The on-demand label pass stays, after the In Test feedback sweep.
     const intest = script.indexOf("  # ── In Test feedback sweep", watchStart);
-    const pass = script.indexOf("\n  verify_device_intest_work\n", watchStart);
+    const pass = script.indexOf("\n  verify_device_ondemand_work\n", watchStart);
     const candidates = script.indexOf("\n  browser_write_candidates\n", pass);
     const revising = script.lastIndexOf("<!-- drafto-factory-revising -->", pass);
     assert.ok(intest !== -1 && pass > intest && revising > intest && pass > revising);
     assert.ok(candidates > pass, "before --watch hands its browser candidates over");
-    assert.equal(script.match(/\n  verify_device_intest_work\n/g)?.length, 1, "after the sweep");
   });
 
   it("a promotion that stops the run doesn't promise its results", () => {
@@ -3780,6 +4033,64 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
       assert.equal(followups(r).length, 0);
       assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}:in-report`);
     });
+  });
+
+  it("carries a finished run's rows and screenshots in the report itself, no follow-up (ADR-0113)", () => {
+    const commit = "c".repeat(40);
+    const url = `https://raw.githubusercontent.com/JakubAnderwald/drafto/${commit}/7/${HEAD.slice(0, 12)}/device-${DEVICE_RUN_ID}/01.png`;
+    const published = JSON.stringify({
+      ok: true,
+      issue: "7",
+      sha: HEAD,
+      runId: `device-${DEVICE_RUN_ID}`,
+      ref: `refs/factory-evidence/7/${HEAD.slice(0, 12)}/device-${DEVICE_RUN_ID}`,
+      commit,
+      images: [{ n: 1, url, local: "/x/01.png", label: "ios: ios-all.yaml" }],
+      overflow: [],
+    });
+    const body = [
+      seedDeviceRun({ ledgerState: "done:PASS", finishedAt: minsAgo(1), evidence: true }),
+      setRunDir,
+      "verify_device_housekeeping",
+      'verify_sweep_card ITEM 7 "$LABELS"',
+      "verify_device_housekeeping",
+    ].join("\n");
+    withBash(
+      body,
+      { env: env({ UPLOAD_STUB: published }), state: round({ verifyDevice: `${HEAD}:running` }) },
+      (r) => {
+        assert.match(r.log, /Testing → promote \(lanes-done\)/);
+        const uploads = r.calls.split("\n").filter((l) => l.startsWith("upload "));
+        assert.equal(uploads.length, 1, "published once, for the report");
+        assert.match(uploads[0], /--source device /);
+        assert.match(uploads[0], new RegExp(`--run-id device-${DEVICE_RUN_ID} `));
+        assert.match(uploads[0], /--render-json \S+\/report-render\.json /);
+        const report = reports(r)[0].body;
+        assert.match(report, /\| iOS \(simulator\) \| ran \| PASS \|/);
+        assert.ok(report.includes(`<img src="${url}"`), report);
+        assert.doesNotMatch(report, /results follow/);
+        assert.equal(followups(r).length, 0);
+        assert.equal(r.issue.deviceReportPosted, `${HEAD}:${DEVICE_RUN_ID}:in-report`);
+      },
+    );
+  });
+
+  it("a failed screenshot upload sends the report without them, never delaying the move", () => {
+    const body = [
+      seedDeviceRun({ ledgerState: "done:PASS", finishedAt: minsAgo(1), evidence: true }),
+      setRunDir,
+      'verify_sweep_card ITEM 7 "$LABELS"',
+    ].join("\n");
+    withBash(
+      body,
+      { env: env({ UPLOAD_FAIL: "1" }), state: round({ verifyDevice: `${HEAD}:reported:pass` }) },
+      (r) => {
+        assert.match(r.calls, /^transition In Test$/m);
+        const report = reports(r)[0].body;
+        assert.match(report, /\| iOS \(simulator\) \| ran \| PASS \|/);
+        assert.doesNotMatch(report, /<img /);
+      },
+    );
   });
 
   it("posts the round's run once its report is out without its results", () => {
@@ -3922,66 +4233,29 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
     );
   });
 
-  it("records the lane as off for a round started while it was off or not built", () => {
+  it("records no device state at a round's start, whether the lane is on or off (ADR-0113)", () => {
     const begin = `verify_begin_round 7 "$HEAD" "" '{}'`;
-    withBash(begin, { env: { HEAD, VERIFY_BUILT_LANES_STUB: "shell,browser,device" } }, (r) => {
-      assert.equal(r.issue.verifyDevice, `${HEAD}:skipped:lane-off`);
-    });
-    withBash(
-      begin,
-      { env: { HEAD, ...DEVICE_ON, VERIFY_BUILT_LANES_STUB: "shell,browser" } },
-      (r) => {
-        assert.equal(r.issue.verifyDevice, `${HEAD}:skipped:not-built`);
-      },
-    );
-    withBash(begin, { env: { HEAD, ...DEVICE_ON } }, (r) => {
-      assert.equal(r.issue.verifyDevice ?? null, null, "on: nothing until the lane works");
-    });
-  });
-
-  it("from In Test: starts a round whose lane recorded nothing, never one started with it off", () => {
-    // No record: the round started with the lane on, but nothing ran yet.
-    withBash(
-      `${startedStub.replace("$RUN_DIR", "/runs/x")}\nverify_device_intest_work`,
-      { env: env(), state: round({ verifyReportSha: HEAD }) },
-      (r) => {
-        assert.match(r.calls, /^gh pr diff 70 /m, "its platforms are read");
-        assert.match(r.calls, /^device start --issue 7 /m);
-        assert.equal(r.issue.verifyDevice, `${HEAD}:running`);
-      },
-    );
-    // A web-only PR: not applicable, nothing started.
-    withBash(
-      "verify_device_intest_work",
-      { env: env({ DIFF_STUB: "apps/web/a.ts" }), state: round({ verifyReportSha: HEAD }) },
-      (r) => {
-        assert.doesNotMatch(r.calls, /^device start /m);
-        assert.equal(r.issue.verifyDevice, `${HEAD}:skipped:not-applicable`);
-      },
-    );
-    for (const rec of ["skipped:lane-off", "skipped:not-built"]) {
-      withBash(
-        "verify_device_intest_work",
-        { env: env(), state: round({ verifyReportSha: HEAD, verifyDevice: `${HEAD}:${rec}` }) },
-        (r) => assert.doesNotMatch(r.calls, /^device start /m, rec),
-      );
+    for (const env of [
+      { HEAD, VERIFY_BUILT_LANES_STUB: "shell,browser,device" },
+      { HEAD, ...DEVICE_ON, VERIFY_BUILT_LANES_STUB: "shell,browser" },
+      { HEAD, ...DEVICE_ON },
+    ]) {
+      withBash(begin, { env }, (r) => {
+        assert.equal(r.issue.verifyDevice ?? null, null, JSON.stringify(env));
+      });
     }
   });
 
-  it("re-derives lane-off and not-built in Testing, and clears them when a round starts with the lane on", () => {
+  it("re-derives an older round's lane-off and not-built records in Testing", () => {
     const states = `verify_lane_states "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")" "$HEAD" 1`;
     for (const rec of ["skipped:lane-off", "skipped:not-built"]) {
       withBash(states, { env: env(), state: { verifyDevice: `${HEAD}:${rec}` } }, (r) => {
         assert.equal(JSON.parse(r.stdout).device, "none", rec);
       });
     }
-    const begin = `verify_begin_round 7 "$HEAD" "" "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")"`;
-    withBash(begin, { env: env(), state: { verifyDevice: `${HEAD}:skipped:lane-off` } }, (r) => {
-      assert.equal(r.issue.verifyDevice ?? null, null);
-    });
   });
 
-  it("never overwrites a head's device result with lane-off", () => {
+  it("never touches a head's device result at a round's start", () => {
     const begin = `verify_begin_round 7 "$HEAD" "" "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")"`;
     withBash(
       begin,
@@ -3991,22 +4265,13 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
       },
       (r) => assert.equal(r.issue.verifyDevice, `${HEAD}:reported:pass`),
     );
-    // Another commit's record is replaced.
-    withBash(
-      begin,
-      {
-        env: { HEAD, VERIFY_BUILT_LANES_STUB: "shell,browser,device" },
-        state: { verifyDevice: `${OLD}:reported:pass` },
-      },
-      (r) => assert.equal(r.issue.verifyDevice, `${HEAD}:skipped:lane-off`),
-    );
   });
 
   it("stops the device run when the factory moves a card out of In Test itself", () => {
     const sweep = script.slice(
       script.indexOf("  # ── In Test feedback sweep", watchStart),
       script.indexOf(
-        "\n  verify_device_intest_work\n",
+        "\n  verify_device_ondemand_work\n",
         script.indexOf("<!-- drafto-factory-revising -->", watchStart),
       ),
     );
@@ -4027,25 +4292,27 @@ describe("the device lane: review round (hand-back retry, In Test continuation, 
     });
   });
 
-  it("runs the In Test pass on the feedback sweep's query-failure exit too", () => {
+  it("runs the on-demand label pass on the feedback sweep's query-failure exit too", () => {
     const branch = slice(
       'if ! INTEST_JSON=$(node "$SCRIPT_DIR/lib/factory-project.mjs" query-status-items',
       "    exit 0\n",
       watchStart,
     );
-    assert.match(branch, /\n\s+verify_device_intest_work\n[\s\S]*\n\s+browser_write_candidates\n/);
-    assert.equal(script.match(/\n\s+verify_device_intest_work\n/g)?.length, 2);
+    assert.match(
+      branch,
+      /\n\s+verify_device_ondemand_work\n[\s\S]*\n\s+browser_write_candidates\n/,
+    );
   });
 
-  it("a run that gave way to a beta build starts again later (refunded)", () => {
+  it("a run that gave way to a beta build starts again later in Testing (refunded)", () => {
     const body = [
       seedDeviceRun({ ledgerState: "retry:beta-build" }),
       setRunDir,
       "verify_device_housekeeping",
       startedStub,
-      "verify_device_intest_work",
+      `verify_device_work 7 70 "$HEAD" '{"mobile":true}' "$(verify_lane_states "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")" "$HEAD" 1)"`,
     ].join("\n");
-    const state = round({ verifyReportSha: HEAD, verifyDevice: `${HEAD}:running` });
+    const state = round({ verifyDevice: `${HEAD}:running` });
     withBash(body, { env: env(), state }, (r) => {
       assert.equal(r.issue.verifyDevice, `${HEAD}:running`, "restarted from retry:beta-build");
       assert.match(r.log, /device lane for aaaaaaaaaaaa: retry:beta-build/);
@@ -4300,46 +4567,17 @@ describe("the device lane: review round 4 (run identity, board column, account f
     );
   });
 
-  it("from In Test: continues a round promoted for its head even when its report never posted", () => {
+  it("a promotion records no handoff for an In Test continuation (ADR-0113)", () => {
     const promote = `verify_promote ITEM 7 70 "$HEAD" lanes-done '{"shell":"skipped:lane-off","browser":"skipped:not-web","device":"skipped:beta-build"}' "$(node "$SCRIPT_DIR/lib/state-cli.mjs" factory:get-issue 7 --state-file "$STATE_FILE")" "$(cat "$COMMENTS_FILE")"`;
-    const startedStub = `DEVICE_START_STUB='{"started":true,"runId":"${DEVICE_RUN_ID}","runDir":"/runs/x"}'`;
-    const body = [`FAIL_COMMENT=1 ${promote}`, startedStub, "verify_device_intest_work"].join("\n");
     withBash(
-      body,
+      `FAIL_COMMENT=1 ${promote}`,
       { env: env(), state: round({ verifyDevice: `${HEAD}:deferred:beta-build` }) },
       (r) => {
-        assert.equal(r.issue.verifyPromotedSha, HEAD);
+        assert.equal(r.issue.verifyPromotedSha, undefined);
         assert.equal(r.issue.verifyReportSha ?? null, null, "the report wasn't posted");
-        assert.match(r.calls, /^device start --issue 7 /m);
-        assert.equal(r.issue.verifyDevice, `${HEAD}:running`);
+        assert.doesNotMatch(r.calls, /^device start /m, "nothing starts from In Test");
       },
     );
-  });
-
-  it("from In Test: starts nothing for a card with feedback pending, or whose comments can't be read", () => {
-    const state = round({ verifyPromotedSha: HEAD, verifyDevice: `${HEAD}:deferred:beta-build` });
-    const feedback = [
-      {
-        id: 5,
-        user: { login: "JakubAnderwald" },
-        body: "The button is the wrong colour, please fix it",
-        createdAt: "2026-10-20T00:00:00Z",
-        authorAssociation: "OWNER",
-      },
-    ];
-    withBash("verify_device_intest_work", { env: env(), state, comments: feedback }, (r) => {
-      assert.doesNotMatch(r.calls, /^device start /m);
-      assert.match(r.log, /actionable feedback pending; not starting a run/);
-    });
-    withBash("verify_device_intest_work", { env: env({ COMMENTS_FAIL: "1" }), state }, (r) => {
-      assert.doesNotMatch(r.calls, /^device start /m);
-      assert.match(r.log, /couldn't read the comments; trying again next tick/);
-    });
-    // Only noise since the mark: it starts.
-    const thanks = [{ ...feedback[0], body: "thanks!" }];
-    withBash("verify_device_intest_work", { env: env(), state, comments: thanks }, (r) => {
-      assert.match(r.calls, /^device start /m);
-    });
   });
 
   it("builds the OCR helper in the background when a run starts, once, never in the tick", () => {
@@ -4658,16 +4896,16 @@ describe("the factory-device-run label: an on-demand device run (ADR-0106 decisi
     });
   });
 
-  it("is called from --watch right after the In Test device pass, and the label is defined", () => {
-    const pass = script.indexOf("\n  verify_device_intest_work\n", watchStart);
+  it("is called from --watch after the In Test feedback sweep, and the label is defined", () => {
+    const sweep = script.indexOf("  # ── In Test feedback sweep", watchStart);
     const ondemand = script.indexOf("\n  verify_device_ondemand_work\n", watchStart);
     const candidates = script.indexOf("\n  browser_write_candidates\n", watchStart);
-    assert.ok(pass !== -1 && ondemand > pass && candidates > ondemand);
+    assert.ok(sweep !== -1 && ondemand > sweep && candidates > ondemand);
     assert.equal(script.match(/\n  verify_device_ondemand_work\n/g)?.length, 1);
     // Also when the In Test board query fails: it runs its own queries.
     assert.match(
       script,
-      /\n    verify_device_intest_work\n    verify_device_ondemand_work\n    log "WARNING: query-status-items 'In Test' failed/,
+      /\n    verify_device_ondemand_work\n    log "WARNING: query-status-items 'In Test' failed/,
     );
     const labels = readFileSync(join(scriptsDir, "setup-factory-labels.sh"), "utf8");
     assert.match(labels, /^\s+"factory-device-run\|[0-9A-F]{6}\|/m);

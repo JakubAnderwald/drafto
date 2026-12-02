@@ -1253,6 +1253,7 @@ export function reusedBetaNote(entry) {
 
 export function buildFactoryInTestBundle({
   stage = "intest",
+  deviceLane = false,
   issue,
   approvedPlan,
   priorPr = null,
@@ -1286,6 +1287,9 @@ export function buildFactoryInTestBundle({
   return {
     kind: "factory_intest",
     stage: INTEST_STAGES.includes(stage) ? stage : "intest",
+    // ADR-0113: at the Testing stage, true when the device lane will hold the
+    // card until its emulator / simulator runs finish (the scenario says so).
+    deviceLane: stage === "testing" && deviceLane === true,
     issue: shapeIssue(issue),
     spec,
     parityOverride: effectiveParityOverride(issue.labels, spec),
@@ -2077,6 +2081,7 @@ async function main() {
     bundle = buildFactoryInTestBundle({
       scenarioMode,
       stage: input.stage,
+      deviceLane: input.deviceLane,
       issue: input.issue,
       approvedPlan: input.approvedPlan,
       priorPr: input.priorPr,

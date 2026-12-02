@@ -868,7 +868,6 @@ describe("verification stage (ADR-0053): verify ledger", () => {
           "verifyDeviceRunDir",
           "deviceReportPosted",
           "deviceRunRequest",
-          "verifyPromotedSha",
         ],
       );
       assert.throws(() => VERIFY_ISSUE_FIELDS.push("x"), TypeError);

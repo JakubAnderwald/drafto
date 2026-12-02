@@ -3,7 +3,9 @@
 - **Status**: Accepted
 - **Date**: 2026-10-21
 - **Authors**: Jakub Anderwald (with Claude Code)
-- **Amended by**: [0073](./0073-factory-verification-data-checks-live-tests-uploads-admin-js.md) (the shell lane's opt-in `dev-inspect` and `live-tests`), [0106](./0106-factory-device-lane.md) (decision 8: a device lane)
+- **Amended by**: [0073](./0073-factory-verification-data-checks-live-tests-uploads-admin-js.md) (the shell lane's opt-in `dev-inspect` and `live-tests`), [0106](./0106-factory-device-lane.md) (decision 8: a device lane), [0113](./0113-factory-device-lane-holds-testing.md) (decision 2: the device lane's own hold ceiling)
+
+> **Update 2026-12-01 (device lane holds the card)**: The device lane no longer waits only `FACTORY_VERIFY_DEVICE_WAIT_MIN`, which is now a deprecated no-op. [ADR-0113](./0113-factory-device-lane-holds-testing.md) holds a card in Testing until its device run ends, up to `FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN` (default 300), and the run's results go into the verification report. Decision 2's hold cap still bounds the other lanes.
 
 > **Update 2026-11-25 (device lane)**: Decision 8 no longer holds. [ADR-0106](./0106-factory-device-lane.md) adds an opt-in device lane (`FACTORY_VERIFY_DEVICE`). It runs Maestro on a headless Android emulator and an iOS simulator, against dev-backed builds of the PR head. It waits for the lane only up to `FACTORY_VERIFY_DEVICE_WAIT_MIN`. A run that's still going when the card moves posts its results as a follow-up comment. macOS stays manual (decision 7).
 

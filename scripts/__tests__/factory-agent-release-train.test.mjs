@@ -98,9 +98,10 @@ card_opted_out "release-train"`,
 
   it("is the one guard every column-walking mode uses (--release included)", () => {
     // Testing sweep, plan rescue, --plan (Ready), Plan Review, --implement,
-    // --watch In Review, the In Test sweep, both device-lane passes, --release.
+    // --watch In Review, the In Test sweep, the device lane's label pass
+    // (its In Test pass went with ADR-0113), --release.
     const guards = script.match(/card_opted_out "\$(ITEM_LABELS|item_labels)"/g) ?? [];
-    assert.equal(guards.length, 10);
+    assert.equal(guards.length, 9);
     assert.doesNotMatch(
       script.replace(fnText(script, "card_opted_out"), ""),
       /",release-train,"\*/,
