@@ -14,8 +14,7 @@
 // (scanLaneText). A proposal that passes is filed with a hidden marker keyed
 // on its source card and title, put on the board (where the board's
 // "Item added to project" workflow leaves it in Backlog, which the factory
-// ignores), labelled factory-followup, and announced on the source card in a
-// marked comment that never reads as operator feedback.
+// ignores), and announced on the source card in a marked comment that never reads as operator feedback.
 //
 // Dedup: before filing, the last day's issues (at least the 100 newest) and a
 // search are checked for the marker, so a retried or repeated run never files
@@ -67,7 +66,6 @@ export const FOLLOWUP_BEGIN = "BEGIN DRAFTO FOLLOWUP";
 export const FOLLOWUP_END = "END DRAFTO FOLLOWUP";
 export const FOLLOWUP_PREFIX = "drafto-factory-followup:";
 export const FOLLOWUP_NOTE_PREFIX = "drafto-factory-followup-note:";
-export const FOLLOWUP_LABEL = "factory-followup";
 export const FOLLOWUP_MAX = 2;
 export const FOLLOWUP_MAX_UNTRUSTED = 1;
 export const FOLLOWUP_DAILY_CAP = 4;
@@ -569,12 +567,7 @@ export async function fileFollowups(
         continue;
       }
       count++;
-      const filed = { number, title: p.title, board: true, labelled: true };
-      try {
-        await gh(["issue", "edit", String(number), "--repo", repo, "--add-label", FOLLOWUP_LABEL]);
-      } catch {
-        filed.labelled = false;
-      }
+      const filed = { number, title: p.title, board: true };
       try {
         await ensureItem(number, repo);
       } catch {
