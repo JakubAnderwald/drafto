@@ -2056,25 +2056,25 @@ Any stage's session can end its output with a `BEGIN DRAFTO FOLLOWUP` … `END D
   - implement and revise (`IS_REVISION`);
   - watch;
   - the browser runner's `intest`, `verify` and `plan` kinds;
-  - the verify shell lane: `verify-lane.mjs housekeeping` returns `followup`, the path of `shell-output.txt`;
-  - the device lane: `device-scenario.mjs` writes `<run-dir>/followup-issue-<platform>.txt` with only the block, after the lane's secret scan, and `device_file_followup_issues` files it once per run (`followup-issues.done`).
+  - the verify shell lane: `verify-lane.mjs housekeeping` returns `followup`, the path of `shell-output.txt`, only for a run its guard vouched for (`guardVouched`: a guarded report, or a salvage on the guard's log);
+  - the device lane: `device-scenario.mjs` decodes the block's JSON, runs the lane's secret scan on it, and writes `<run-dir>/followup-issue-<platform>.txt` with only the block, re-encoded. `device_file_followup_issues` files it once per run (`followup-issues.done`), scanning for the password of the account the run used (`verify_device_account_file`). A block the scan matches leaves `followup-rejected-<platform>.txt` instead, and `followup_note_rejected` notes on the card, in fixed words, that it was dropped.
 
   Output with no block costs one `grep`. Log lines: `Issue #<n>: follow-up issues (<stage>): {…}` and `filed follow-up issue(s) #…`.
 
 - **Checks.** `factory-followup.mjs file` runs these checks:
   - `checkIssueTitle` and `checkSpecBody`, the same checks as /split;
   - `specMissingSection`;
-  - `scanLaneText`, with the literal secrets from `FACTORY_BROWSER_ACCOUNT_FILE`, `FACTORY_VERIFY_BYPASS_FILE` and `FACTORY_BROWSER_SIGNIN_KEY_FILE`. A file that doesn't exist is passed as `""`; one that exists but can't be read stops the filing.
+  - `scanLaneText` on the decoded title and body, with the literal secrets from `FACTORY_BROWSER_ACCOUNT_FILE`, `FACTORY_VERIFY_BYPASS_FILE`, `FACTORY_BROWSER_SIGNIN_KEY_FILE` and the device account file (`FACTORY_DEVICE_ACCOUNT_FILE`, or a device run's own). A file that doesn't exist is passed as `""`; one that exists but can't be read stops the filing.
 
-  Caps: 2 a run, 1 for the untrusted stages (`browser-*`, `plan-probe`, `verify`, `device`, out-of-scope only), and 4 per source card a day.
+  Caps: 2 a run, 1 for the untrusted stages (`browser-*`, `plan-probe`, `verify`, `device`, out-of-scope only), and 4 per source card a day. The day's count reads the recent issues page by page until it passes a day old; a day of more than 10 pages counts as a reached cap.
 
 - **Filing and dedup.**
   - The marker is `<!-- drafto-factory-followup:<source>:<sha256(title)[0..12]> -->`.
-  - Before each create, the filer looks for the marker on an OWNER issue, open or closed. It checks the 100 newest issues (for one too new for the search index) and searches for `"drafto-factory-followup:<source>:<key>" in:body` (for older ones). A match is skipped (`already filed as #n`). A failed lookup files nothing and saves the block as pending.
-  - `"asked:<id>"` links "asked there" only when `<id>` is an OWNER comment on the source card without a factory marker. Otherwise the issue is filed as out-of-scope work.
+  - Before each create, the filer looks for the marker on an OWNER issue, open or closed. It checks the last day's issues, at least the 100 newest (for one too new for the search index), and searches for `"drafto-factory-followup:<source>:<key>" in:body` (for older ones). A match is skipped (`already filed as #n`). A failed lookup files nothing and saves the block as pending.
+  - `"asked:<id>"` links "asked there" only when `<id>` is an OWNER comment on the source card without a factory marker. Otherwise the issue is filed as out-of-scope work. When the card's comments can't be read, nothing is filed and the block is saved as pending.
   - The filer then runs `gh issue create`, `--add-label factory-followup`, and `ensureItemForIssue`, which leaves the card in Backlog by the board workflow.
   - One note on the source card, `<!-- drafto-factory-followup-note:<hash> -->`, lists what was filed and what wasn't. A note whose marker is already on the card isn't posted again. The In Test scenario's stage reads `testing` when it ran at Testing entry (`INTEST_STAGE=testing`).
-- **Pending.** When the recent-issues lookup fails, the block is saved to `logs/factory/followups/pending/issue-<n>-<stage>-<ms>.txt`. `followup_retry_pending`, step 1e of every `--watch` tick, files it, or drops it after a day.
+- **Pending.** When a lookup fails (recent issues, the marker search, the card's comments), the block is saved to `logs/factory/followups/pending/issue-<n>-<stage>-<ms>.txt`. A source-card note gh couldn't post is saved as `note-<n>-<ms>.md` in the same folder, so a filed issue still gets linked. `followup_retry_pending`, step 1e of every `--watch` tick, files or posts each one, or drops it after a day.
 - **Finding what a card filed.** `gh issue list --label factory-followup --state all`, or search for `"drafto-factory-followup:<n>:" in:body`.
 
 | Var                | Default | Purpose                                                                                         |

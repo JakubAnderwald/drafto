@@ -23,7 +23,9 @@ const FNS = [
   "followup_file_from_output",
   "followup_secret_args",
   "followup_retry_pending",
+  "followup_note_rejected",
   "device_file_followup_issues",
+  "verify_device_account_file",
 ];
 const q = (s) => JSON.stringify(s);
 
@@ -117,6 +119,9 @@ describe("followup_file_from_output", () => {
           "",
           "--signin-key-file",
           "",
+          // No FACTORY_DEVICE_ACCOUNT_FILE: no session saw a device password.
+          "--device-account-file",
+          "",
         ],
       ]);
       assert.match(r.log, /Issue #488: filed follow-up issue\(s\) #960 \(revise\)/);
@@ -174,6 +179,12 @@ describe("followup_retry_pending and device_file_followup_issues", () => {
     try {
       let r = run(dir, "followup_retry_pending");
       assert.deepEqual(r.calls, []);
+      // A note gh couldn't post counts as pending too.
+      mkdirSync(join(dir, "pending"));
+      writeFileSync(join(dir, "pending", "note-488-1.md"), "note");
+      r = run(dir, "followup_retry_pending", { DRY_RUN: "1" });
+      assert.equal(r.calls.length, 1);
+      rmSync(join(dir, "pending"), { recursive: true });
       mkdirSync(join(dir, "pending"));
       writeFileSync(join(dir, "pending", "issue-488-revise-1.txt"), WITH_BLOCK);
       r = run(dir, "followup_retry_pending", { DRY_RUN: "1" });
@@ -197,7 +208,13 @@ describe("followup_retry_pending and device_file_followup_issues", () => {
       mkdirSync(runDir);
       writeFileSync(join(runDir, "followup-issue-android.txt"), WITH_BLOCK);
       writeFileSync(join(runDir, "followup-issue-ios.txt"), WITH_BLOCK);
-      let r = run(dir, `DRY_RUN=0; device_file_followup_issues 488 ${q(runDir)}`);
+      // The scan looks for the password of the account the run itself used.
+      const acct = join(dir, "device-run.env");
+      writeFileSync(acct, "E2E_TEST_PASSWORD=x\n");
+      writeFileSync(join(runDir, "meta.json"), JSON.stringify({ paths: { accountFile: acct } }));
+      let r = run(dir, `DRY_RUN=0; device_file_followup_issues 488 ${q(runDir)}`, {
+        FACTORY_DEVICE_ACCOUNT_FILE: join(dir, "other.env"),
+      });
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(
         r.calls.map((c) => [c[4], c[6]]),
@@ -206,9 +223,39 @@ describe("followup_retry_pending and device_file_followup_issues", () => {
           ["device", join(runDir, "followup-issue-ios.txt")],
         ],
       );
+      for (const c of r.calls) assert.equal(c[c.indexOf("--device-account-file") + 1], acct);
       assert.ok(existsSync(join(runDir, "followup-issues.done")));
       r = run(dir, `DRY_RUN=0; device_file_followup_issues 488 ${q(runDir)}`);
       assert.equal(r.calls.length, 2, "the second call files nothing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("notes a proposal the device lane's own scan dropped, in fixed words", () => {
+    const dir = setup();
+    try {
+      const runDir = join(dir, "run");
+      mkdirSync(runDir);
+      writeFileSync(join(runDir, "followup-rejected-ios.txt"), "secret-scan\n");
+      const r = run(dir, `DRY_RUN=0; device_file_followup_issues 488 ${q(runDir)}`);
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(r.calls, [
+        [
+          "reject",
+          "--issue",
+          "488",
+          "--stage",
+          "device",
+          "--reason",
+          "secret-scan",
+          "--dry-run",
+          "0",
+          "--pending-dir",
+          join(dir, "pending"),
+        ],
+      ]);
+      assert.match(r.log, /Issue #488: dropped follow-up noted \(device\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

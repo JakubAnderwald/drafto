@@ -37,26 +37,26 @@ Generalise ADR-0104's pattern to every stage. **A session proposes; bash files.*
    - implement and revise;
    - watch;
    - the browser runner's `intest`, `verify` and `plan` kinds;
-   - the verify shell lane (its housekeeping returns the output path);
-   - the device lane. `device-scenario.mjs` keeps only the block, secret-scanned with the device account's password, as `followup-issue-<platform>.txt`, and `verify_device_collect` files it.
+   - the verify shell lane (its housekeeping returns the output path, only for a session its guard vouched for);
+   - the device lane. `device-scenario.mjs` keeps only the block, as `followup-issue-<platform>.txt`. It decodes the block's JSON before its secret scan (with the device account's password) and saves it re-encoded, so a JSON escape such as `\u0070` can't hide the password. `verify_device_collect` files it. A block the scan matches is dropped, and the card gets a note in fixed words saying so.
 
    Output with no block costs one `grep`.
 
 3. **Checks.** Each proposal must pass:
    - the checks a `/split` sub-card meets (`checkIssueTitle` and `checkSpecBody`, now exported from `factory-split.mjs`): the issue form's six headings exactly once and in order, no marker, no HTML comment, at most 12,000 characters;
    - the spec gate (`specMissingSection`);
-   - the verification lanes' secret scan (`scanLaneText`), including the literal values of the test account's password, the bypass secret and the dev service-role key. A secret file that exists but can't be read stops the filing (fail closed).
+   - the verification lanes' secret scan (`scanLaneText`) on the decoded title and body, including the literal values of the test account's password, the bypass secret, the dev service-role key and the device account's password. A secret file that exists but can't be read stops the filing (fail closed).
 
    A proposal that fails is listed, with the reason, in a factory comment on the source card. The others still go ahead.
 
 4. **Caps.**
    - At most 2 proposals per run.
    - The untrusted lanes (browser, verify, device), which read content a stranger can shape and never see operator comments, get 1 per run, out-of-scope only.
-   - At most 4 per source card per day, counted from the markers on recent issues.
+   - At most 4 per source card per day, counted from the markers on the last day's issues, read page by page. A day too busy to read whole counts as a reached cap.
 5. **Filing.**
    - The body gets a `### Filed from` section (stage, source card, the asking comment's link) and the hidden marker `<!-- drafto-factory-followup:<source>:<sha256(title)[0..12]> -->`.
    - Before filing, the factory looks for that marker on an OWNER issue, open or closed, in two places:
-     - the 100 newest issues, which catch one just filed that the search index hasn't seen yet;
+     - the last day's issues (at least the 100 newest), which catch one just filed that the search index hasn't seen yet;
      - a search for the marker's key, which catches older ones.
 
      If either lookup fails, nothing is filed. A repeat run, a retried tick or a closed follow-up is therefore not filed twice.
@@ -65,7 +65,7 @@ Generalise ADR-0104's pattern to every stage. **A session proposes; bash files.*
    - The filer then runs `gh issue create`, adds the `factory-followup` label, and runs `ensureItemForIssue`. The board's "Item added to project" workflow leaves the card in **Backlog**, which the factory ignores: a follow-up runs only once the operator drags it to Ready.
    - A comment marked `<!-- drafto-factory-followup-note:<hash> -->` on the source card links the new issue, or says why a proposal wasn't filed. The factory marker keeps it out of feedback detection, so it never starts a revision. The hash is of the note's text, so a run that repeats the same rejected proposal doesn't post the note again.
    - A rejected proposal is named in the note by its title only when that title passed the secret scan, which runs on the text exactly as the session wrote it, before any @mention defanging.
-6. **Losing nothing to a gh hiccup.** When the recent-issues lookup fails, the block is saved under `logs/factory/followups/pending/`. `followup_retry_pending` files it on a later `--watch` tick, and drops it after a day.
+6. **Losing nothing to a gh hiccup.** When a lookup fails (recent issues, the marker search, or the card's comments an `asked:` proposal needs), the block is saved under `logs/factory/followups/pending/`. So is a source-card note gh couldn't post after the issue was filed: a replay would only find the issue by its marker and have nothing new to say. `followup_retry_pending` files or posts each one on a later `--watch` tick, and drops it after a day.
 7. **Kill switch.** `FACTORY_FOLLOWUP` (default `1`). With `0`, a proposal stays in the log only.
 
 This partially supersedes ADR-0083's "the factory never creates issues". Its Proposed split is still advice, and splitting stays `/split`'s job: the plan prompt tells the planner never to propose a part as a follow-up.

@@ -17,8 +17,10 @@ import {
   composeFollowupBody,
   countRecentFollowups,
   extractFollowupBlock,
+  REJECT_REASONS,
   fileFollowups,
   findIssueByMarker,
+  noteRejected,
   isOperatorComment,
   followupKey,
   followupMarker,
@@ -80,7 +82,14 @@ const output = (entries, { status = "issue=488 action=noop pr=-" } = {}) =>
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
 
-function fakeGh({ recent = [], search = [], comments = [], createUrls = [], fail = {} } = {}) {
+function fakeGh({
+  recent = [],
+  pages = null,
+  search = [],
+  comments = [],
+  createUrls = [],
+  fail = {},
+} = {}) {
   const calls = [];
   let created = 0;
   const gh = async (args) => {
@@ -96,6 +105,7 @@ function fakeGh({ recent = [], search = [], comments = [], createUrls = [], fail
     }
     if (a === "api") {
       if (fail.lookup) throw new Error("HTTP 502");
+      if (pages) return JSON.stringify(pages[Number(/[?&]page=(\d+)/.exec(b)[1]) - 1] ?? []);
       return JSON.stringify(recent);
     }
     if (a === "issue" && b === "create") {
@@ -108,6 +118,7 @@ function fakeGh({ recent = [], search = [], comments = [], createUrls = [], fail
       return "";
     }
     if (a === "issue" && b === "comment") {
+      if (fail.note) throw new Error("HTTP 502");
       const file = args[args.indexOf("--body-file") + 1];
       calls.push(["note-body", fs.readFileSync(file, "utf8")]);
       return "";
@@ -563,6 +574,111 @@ describe("fileFollowups", () => {
     assert.ok(r.wouldFile[0].body.includes(FOLLOWUP_PREFIX_LINE(488)));
   });
 
+  it("reads the whole last day before enforcing the daily cap", async () => {
+    // Four follow-ups of #488 this morning, then 100 newer issues on page 1.
+    const iso = (ms) => new Date(ms).toISOString();
+    const filler = Array.from({ length: 100 }, (_, i) => ({
+      number: 2000 - i,
+      author_association: "OWNER",
+      body: "x",
+      created_at: iso(NOW - 1000 - i),
+    }));
+    const ours = Array.from({ length: 4 }, (_, i) => ({
+      number: 900 + i,
+      author_association: "OWNER",
+      body: `x\n<!-- drafto-factory-followup:488:00000000000${i} -->`,
+      created_at: iso(NOW - 3600_000),
+    }));
+    const { gh, calls } = fakeGh({ pages: [filler, ours] });
+    const r = await fileFollowups(
+      { issue: 488, stage: "revise", text: output([proposal("fix: fifth")]) },
+      deps(gh),
+    );
+    assert.equal(captureBodies(calls).length, 0);
+    assert.match(r.skipped[0].reason, /already had 4 follow-ups/);
+    assert.ok(calls.some((c) => c[0] === "api" && /&page=2$/.test(c[1])));
+  });
+
+  it("counts a day too busy to read whole as a reached cap", async () => {
+    const iso = new Date(NOW - 1000).toISOString();
+    const page = Array.from({ length: 100 }, (_, i) => ({
+      number: i + 1,
+      author_association: "OWNER",
+      body: "x",
+      created_at: iso,
+    }));
+    const { gh, calls } = fakeGh({ pages: Array(10).fill(page) });
+    const r = await fileFollowups(
+      { issue: 488, stage: "revise", text: output([proposal("fix: one")]) },
+      deps(gh),
+    );
+    assert.equal(captureBodies(calls).length, 0);
+    assert.match(r.skipped[0].reason, /too many to read/);
+  });
+
+  it("keeps an asked-for proposal for a retry when the card's comments can't be read", async () => {
+    const { gh, calls } = fakeGh({ fail: { comments: true } });
+    await assert.rejects(
+      fileFollowups(
+        {
+          issue: 488,
+          stage: "revise",
+          text: output([proposal("fix: asked", { why: "asked:111" })]),
+        },
+        deps(gh),
+      ),
+      /couldn't read the card's comments/,
+    );
+    assert.equal(captureBodies(calls).length, 0);
+  });
+
+  it("hands back a note gh couldn't post, for retry-pending", async () => {
+    const { gh } = fakeGh({ fail: { note: true } });
+    const r = await fileFollowups(
+      { issue: 488, stage: "revise", text: output([proposal("fix: one")]) },
+      deps(gh),
+    );
+    assert.equal(r.filed[0].number, 999);
+    assert.equal(r.noted, false);
+    assert.match(r.pendingNote, /- #999: fix: one/);
+    assert.ok(r.pendingNote.includes(`<!-- ${FOLLOWUP_NOTE_PREFIX}`));
+  });
+
+  it("scans for the device account's password however the JSON escapes it", () => {
+    // "\u0070" is "p": the block's raw text never holds the password itself.
+    const body = JSON.stringify(specBody()).replace(
+      "Everything else.",
+      "log in with \\u0070w-987654",
+    );
+    const text = `${FOLLOWUP_BEGIN}\n[{"title":"fix: one","why":"out-of-scope","body":${body}}]\n${FOLLOWUP_END}\n`;
+    assert.ok(!text.includes("pw-987654"));
+    const r = parseFollowupOutput(text, {
+      untrusted: true,
+      secrets: { devicePassword: "pw-987654" },
+    });
+    assert.equal(r.issues.length, 0);
+    assert.match(r.rejected[0].reason, /secret scan/);
+  });
+
+  it("noteRejected posts the fixed words once, and only for a known reason", async () => {
+    const { gh, calls } = fakeGh();
+    const r = await noteRejected({ issue: 488, stage: "device", reason: "secret-scan" }, deps(gh));
+    assert.equal(r.noted, true);
+    const note = calls.find((c) => c[0] === "note-body")[1];
+    assert.ok(note.includes(REJECT_REASONS["secret-scan"]));
+    assert.match(note, /Follow-up issue not filed\*\* \(device lane stage\)/);
+    const again = fakeGh({ comments: [{ id: 1, author_association: "OWNER", body: note }] });
+    const r2 = await noteRejected(
+      { issue: 488, stage: "device", reason: "secret-scan" },
+      deps(again.gh),
+    );
+    assert.equal(r2.noted, "already");
+    await assert.rejects(
+      noteRejected({ issue: 488, stage: "device", reason: "x" }),
+      /unknown reason/,
+    );
+  });
+
   it("rejects an unknown stage", async () => {
     await assert.rejects(fileFollowups({ issue: 1, stage: "nope", text: "" }), /unknown stage/);
   });
@@ -595,6 +711,45 @@ describe("retryPending and the CLI", () => {
     }
   });
 
+  it("posts a pending note once, keeps it while gh fails, drops it after a day", async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), "followup-pending-note-"));
+    try {
+      const note = `🏭 note\n\n<!-- ${FOLLOWUP_NOTE_PREFIX}abcdefabcdef -->`;
+      fs.writeFileSync(join(dir, `note-488-${NOW - 1000}.md`), note);
+      fs.writeFileSync(join(dir, `note-488-${NOW - PENDING_MAX_AGE_MS - 1}.md`), note);
+      const failing = fakeGh({ fail: { note: true } });
+      let r = await retryPending({ dir }, { gh: failing.gh, nowMs: () => NOW });
+      assert.deepEqual(
+        r.results.map((x) => x.noted ?? x.dropped),
+        ["older than a day", false],
+      );
+      assert.deepEqual(fs.readdirSync(dir), [`note-488-${NOW - 1000}.md`]);
+      const ok = fakeGh();
+      r = await retryPending({ dir }, { gh: ok.gh, nowMs: () => NOW });
+      assert.equal(r.results[0].noted, true);
+      assert.equal(ok.calls.find((c) => c[0] === "note-body")[1], note);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a pending block whose note can't be posted leaves the note pending", async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), "followup-pending-both-"));
+    try {
+      fs.writeFileSync(
+        join(dir, `issue-488-revise-${NOW - 1000}.txt`),
+        output([proposal("fix: one")]),
+      );
+      const { gh } = fakeGh({ fail: { note: true } });
+      await retryPending({ dir }, { gh, ensureItem: async () => ({}), nowMs: () => NOW });
+      assert.deepEqual(fs.readdirSync(dir), [`note-488-${NOW}.md`]);
+      assert.match(fs.readFileSync(join(dir, `note-488-${NOW}.md`), "utf8"), /- #999: fix: one/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("secretsFromFlags: '' means never seen, a missing file is null", () => {
     const dir = fs.mkdtempSync(join(tmpdir(), "followup-secrets-"));
     try {
@@ -608,6 +763,11 @@ describe("retryPending and the CLI", () => {
         }),
         { password: "pw-123456", signinKey: null },
       );
+      const device = join(dir, "device.env");
+      fs.writeFileSync(device, "E2E_TEST_EMAIL=d@b.c\nE2E_TEST_PASSWORD=pw-987654\n");
+      assert.deepEqual(secretsFromFlags({ "device-account-file": device }), {
+        devicePassword: "pw-987654",
+      });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -663,6 +823,46 @@ describe("device-scenario saveFollowupProposal", () => {
         null,
       );
       assert.ok(!fs.existsSync(join(dir, "followup-issue-ios.txt")));
+      // A dropped proposal leaves a fixed-word marker for bash to note.
+      assert.equal(
+        fs.readFileSync(join(dir, "followup-rejected-ios.txt"), "utf8"),
+        "secret-scan\n",
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("decodes the JSON before scanning, so an escape can't hide the password", () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), "followup-device-esc-"));
+    try {
+      const body = JSON.stringify(specBody()).replace(
+        "Everything else.",
+        "log in with \\u0070w-987654",
+      );
+      const raw = `${FOLLOWUP_BEGIN}\n[{"title":"fix: lane","why":"out-of-scope","body":${body}}]\n${FOLLOWUP_END}\n`;
+      assert.ok(!raw.includes("pw-987654"));
+      assert.equal(
+        saveFollowupProposal(ctxFor(dir), "android", raw, { password: "pw-987654" }),
+        null,
+      );
+      assert.ok(fs.existsSync(join(dir, "followup-rejected-android.txt")));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("saves a clean block decoded and re-encoded, with emails masked", () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), "followup-device-clean-"));
+    try {
+      const body = JSON.stringify(specBody()).replace("Everything else.", "mail \\u0061@b.co");
+      const raw = `${FOLLOWUP_BEGIN}\n[{"title":"fix: lane","why":"out-of-scope","body":${body}}]\n${FOLLOWUP_END}\n`;
+      const file = saveFollowupProposal(ctxFor(dir), "android", raw, { password: "pw-987654" });
+      const saved = fs.readFileSync(file, "utf8");
+      assert.ok(!saved.includes("\\u0061") && !saved.includes("a@b.co"));
+      const r = parseFollowupOutput(saved, { untrusted: true });
+      assert.equal(r.issues.length, 1);
+      assert.match(r.issues[0].body, /mail \[email\]/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

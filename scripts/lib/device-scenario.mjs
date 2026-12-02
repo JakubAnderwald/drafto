@@ -100,6 +100,7 @@ import {
   extractFollowupBlock,
   stripFollowupBlocks,
 } from "./factory-followup.mjs";
+import { parseBlockJson } from "./factory-split.mjs";
 import { stepLabel, validateSequence } from "./device-sequence.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -1352,19 +1353,61 @@ export function composeScenarioInput({ promptText, platform, sections, envelope,
   ].join("\n");
 }
 
+// Every string in a decoded JSON value, with <fn> applied (keys kept).
+function mapStrings(v, fn) {
+  if (typeof v === "string") return fn(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, mapStrings(x, fn)]));
+  }
+  return v;
+}
+
+function stringsOf(v) {
+  if (typeof v === "string") return [v];
+  if (Array.isArray(v)) return v.flatMap(stringsOf);
+  if (v && typeof v === "object") return Object.values(v).flatMap(stringsOf);
+  return [];
+}
+
 /**
  * A follow-up issue the session proposed (ADR-0114): only its block is kept,
  * as <runDir>/followup-issue-<platform>.txt, and only when the lane's secret
  * scan (with the device account's password) finds nothing, so bash never
- * reads the rest of the session's output. verify_device_collect files it.
- * Returns the file, or null. Never throws: a proposal is never worth a run.
+ * reads the rest of the session's output. A block that parses as JSON is
+ * decoded first and saved re-encoded: a JSON escape (\u0070 for "p") can't
+ * hide the password from the scan, and the filer reads plain text. A block
+ * the scan matches leaves <runDir>/followup-rejected-<platform>.txt (fixed
+ * words, nothing of the session's), so bash notes on the card that it was
+ * dropped. verify_device_collect files it. Returns the file, or null. Never
+ * throws: a proposal is never worth a run.
  */
 export function saveFollowupProposal(ctx, platform, raw, account) {
   try {
     const block = extractFollowupBlock(raw);
     if (block === null) return null;
-    const text = normaliseLaneText(block);
-    if (laneSecretHits(text, account ? { password: account.password } : {}).length) return null;
+    const secrets = account ? { password: account.password } : {};
+    let text = normaliseLaneText(block);
+    let scanned = [text];
+    let decoded;
+    try {
+      decoded = parseBlockJson(block);
+    } catch {
+      decoded = undefined; // the filer rejects it as not JSON, and says so
+    }
+    if (decoded !== undefined) {
+      const clean = mapStrings(decoded, normaliseLaneText);
+      text = JSON.stringify(clean, null, 2);
+      scanned = [text, ...stringsOf(clean)];
+    }
+    if (scanned.some((t) => laneSecretHits(t, secrets).length)) {
+      ctx.deps.fs.writeFileSync(
+        path.join(ctx.runDir, `followup-rejected-${platform}.txt`),
+        "secret-scan\n",
+        { mode: 0o600 },
+      );
+      return null;
+    }
     const file = path.join(ctx.runDir, `followup-issue-${platform}.txt`);
     ctx.deps.fs.writeFileSync(file, `${FOLLOWUP_BEGIN}\n${text}\n${FOLLOWUP_END}\n`, {
       mode: 0o600,

@@ -2414,14 +2414,17 @@ split_card() {
 # the board (Backlog, which the factory ignores), and notes it on <issue>.
 # A gh failure before anything was filed saves the block under
 # FOLLOWUP_PENDING_DIR, and followup_retry_pending files it on a later tick.
-# Output with no block costs one node call and touches nothing. Never fails
-# the caller; its stdout stays empty, so it is safe inside $(...) callers.
+# A note gh couldn't post is saved there too. [device-account-file] is the
+# device account whose password the scan looks for (a device run's own; else
+# FACTORY_DEVICE_ACCOUNT_FILE). Output with no block costs one grep and
+# touches nothing. Never fails the caller; its stdout stays empty, so it is
+# safe inside $(...) callers.
 followup_file_from_output() {
-  local issue_num="$1" stage="$2" out_file="$3" out filed
+  local issue_num="$1" stage="$2" out_file="$3" device_acct="${4:-}" out filed
   [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
   [[ -n "$out_file" && -s "$out_file" ]] || return 0
   grep -qx '[[:space:]]*END DRAFTO FOLLOWUP[[:space:]]*' "$out_file" 2>/dev/null || return 0
-  followup_secret_args
+  followup_secret_args "$device_acct"
   if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" file --issue "$issue_num" --stage "$stage" \
       --output "$out_file" --dry-run "${DRY_RUN:-0}" --pending-dir "$FOLLOWUP_PENDING_DIR" \
       "${FOLLOWUP_SECRET_ARGS[@]}" 2>>"$LOG_FILE"); then
@@ -2436,30 +2439,50 @@ followup_file_from_output() {
   return 0
 }
 
-# followup_secret_args — sets FOLLOWUP_SECRET_ARGS: the secret files whose
-# values a proposal is scanned for (the test account's password, the bypass
-# secret, the dev service-role key), as verify-report.mjs render reads them.
-# A file that doesn't exist is passed as "": no session can have seen it. One
-# that exists but can't be read makes factory-followup.mjs file nothing.
+# followup_secret_args [device-account-file] — sets FOLLOWUP_SECRET_ARGS: the
+# secret files whose values a proposal is scanned for (the test account's
+# password, the bypass secret, the dev service-role key, the device account's
+# password), as verify-report.mjs render reads them. The device account file
+# defaults to FACTORY_DEVICE_ACCOUNT_FILE. A file that doesn't exist is passed
+# as "": no session can have seen it. One that exists but can't be read makes
+# factory-followup.mjs file nothing.
 followup_secret_args() {
-  local flag file
+  local flag file device_acct="${1:-${FACTORY_DEVICE_ACCOUNT_FILE:-}}"
   FOLLOWUP_SECRET_ARGS=()
   for flag in account-file:"$FACTORY_BROWSER_ACCOUNT_FILE" bypass-file:"$FACTORY_VERIFY_BYPASS_FILE" \
-      signin-key-file:"$FACTORY_BROWSER_SIGNIN_KEY_FILE"; do
+      signin-key-file:"$FACTORY_BROWSER_SIGNIN_KEY_FILE" device-account-file:"$device_acct"; do
     file="${flag#*:}"
     [[ -n "$file" && -e "$file" ]] || file=""
     FOLLOWUP_SECRET_ARGS+=("--${flag%%:*}" "$file")
   done
 }
 
-# followup_retry_pending — file the follow-ups a gh failure left pending
-# (followup_file_from_output). Entries over a day old are dropped. Never fails
-# the tick.
+# followup_note_rejected <issue> <stage> <reason-code> — note on <issue> that
+# a proposal was dropped before the filer saw it (factory-followup.mjs
+# reject: REJECT_REASONS' fixed words). Posted once (its marker), kept for
+# followup_retry_pending when gh fails. Never fails the caller.
+followup_note_rejected() {
+  local issue_num="$1" stage="$2" reason="$3" out
+  [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
+  if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" reject --issue "$issue_num" --stage "$stage" \
+      --reason "$reason" --dry-run "${DRY_RUN:-0}" --pending-dir "$FOLLOWUP_PENDING_DIR" 2>>"$LOG_FILE"); then
+    logerr "WARNING: noting #$issue_num's dropped follow-up ($stage) failed; see the error above"
+    return 0
+  fi
+  logerr "Issue #$issue_num: dropped follow-up noted ($stage): $out"
+  return 0
+}
+
+# followup_retry_pending — file the follow-ups, and post the source-card
+# notes, a gh failure left pending (followup_file_from_output,
+# followup_note_rejected). Entries over a day old are dropped. Never fails the
+# tick.
 followup_retry_pending() {
   local out
   [[ "${FACTORY_FOLLOWUP:-1}" == "1" ]] || return 0
   [[ -d "$FOLLOWUP_PENDING_DIR" ]] || return 0
-  [[ -n "$(find "$FOLLOWUP_PENDING_DIR" -maxdepth 1 -name 'issue-*.txt' -print 2>/dev/null | head -1)" ]] || return 0
+  [[ -n "$(find "$FOLLOWUP_PENDING_DIR" -maxdepth 1 \( -name 'issue-*.txt' -o -name 'note-*.md' \) \
+      -print 2>/dev/null | head -1)" ]] || return 0
   followup_secret_args
   if ! out=$(node "$SCRIPT_DIR/lib/factory-followup.mjs" retry-pending --pending-dir "$FOLLOWUP_PENDING_DIR" \
       --dry-run "${DRY_RUN:-0}" "${FOLLOWUP_SECRET_ARGS[@]}" 2>>"$LOG_FILE"); then
@@ -9513,11 +9536,18 @@ verify_device_outcome_state() {
 # Once per run ("followup-issues.done"); the markers stop a repeat filing
 # anyway. Never fails the tick.
 device_file_followup_issues() {
-  local issue_num="$1" run_dir="$2" f
+  local issue_num="$1" run_dir="$2" f acct
   [[ -e "$run_dir/followup-issues.done" ]] && return 0
+  acct=$(verify_device_account_file "$run_dir")
   for f in "$run_dir"/followup-issue-*.txt; do
     [[ -f "$f" ]] || continue
-    followup_file_from_output "$issue_num" device "$f"
+    followup_file_from_output "$issue_num" device "$f" "$acct"
+  done
+  # A proposal the lane's own scan dropped: say so on the card, in the
+  # filer's fixed words (the file holds nothing of the session's).
+  for f in "$run_dir"/followup-rejected-*.txt; do
+    [[ -f "$f" ]] || continue
+    followup_note_rejected "$issue_num" device secret-scan
   done
   [[ "${DRY_RUN:-0}" -eq 1 ]] || : >"$run_dir/followup-issues.done" 2>>"$LOG_FILE" || true
   return 0
