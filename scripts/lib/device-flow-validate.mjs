@@ -18,6 +18,9 @@
 //     (into a note, say, that a screenshot would then show);
 //   - no YAML anchors, aliases or explicit tags, and no duplicate keys, so
 //     Maestro's parser can't read the file differently from this one;
+//   - on Android, no text selector that needs iOS's tab label ("Title, tab,
+//     N of M"; Android's is the bare title): "Title(, tab.*)?" matches both
+//     (iosOnlyTabLabel). A runFlow whose `when` is `platform: iOS` is exempt;
 //   - at most MAX_FLOW_BYTES and MAX_COMMANDS commands, nested ones included;
 //   - with <keepApp> (a flow step of a sequence, and what it runFlows),
 //     nothing that restarts, stops or clears the app: a sequence exists so
@@ -114,10 +117,35 @@ export function variableProblem(s) {
   return null;
 }
 
+// iOS labels a tab "Title, tab, N of M"; Android labels it with the bare
+// title. An optional group such as "(, tab.*)?", or its non-capturing form
+// "(?:, tab.*)?", matches both.
+const OPTIONAL_TAB_GROUP_RE = /\((?:\?:)?\s*,\s*tab\b[^()]*\)\?/g;
+const REQUIRED_TAB_RE = /,\s*tab\b/;
+// A group left open before the required suffix ("Settings(?:, tab.*)"),
+// dropped from the title the suggestion is built on.
+const OPEN_GROUP_TAIL_RE = /\((?:\?:)?\s*$/;
+
+/**
+ * The cross-platform form of a text selector that only iOS's tab label can
+ * match ("Settings, tab.*" → "Settings(, tab.*)?"), or null when <text>
+ * doesn't require the ", tab" suffix.
+ */
+export function iosOnlyTabLabel(text) {
+  if (typeof text !== "string") return null;
+  const rest = text.replace(OPTIONAL_TAB_GROUP_RE, "");
+  const m = REQUIRED_TAB_RE.exec(rest);
+  if (!m) return null;
+  const title = rest.slice(0, m.index).replace(OPEN_GROUP_TAIL_RE, "").trim() || "Title";
+  return `${title}(, tab.*)?`;
+}
+
 class Checker {
   constructor({ platform, runFlowAllow, keepApp = false }) {
     this.platform = platform;
     this.keepApp = keepApp === true;
+    // Inside a runFlow whose `when` is `platform: iOS` (tabLabel skips it).
+    this.iosOnly = false;
     this.allow = new Set((runFlowAllow ?? []).map((f) => normaliseRef(f)).filter(Boolean));
     this.errors = [];
     this.commands = 0;
@@ -186,9 +214,27 @@ class Checker {
     return undefined;
   }
 
+  /** On Android, outside an iOS-only runFlow, a text selector may not need the iOS tab suffix. */
+  tabLabel(where, text) {
+    if (this.platform !== "android" || this.iosOnly) return undefined;
+    const suggestion = iosOnlyTabLabel(text);
+    if (suggestion) {
+      this.error(
+        where,
+        `${JSON.stringify(text)} needs iOS's tab label ("Title, tab, N of M"), and Android labels a tab with its bare title: write ${JSON.stringify(suggestion)}, which matches both`,
+      );
+    }
+    return undefined;
+  }
+
+  selectorText(where, v) {
+    this.scalar(where, v, "string");
+    if (typeof v === "string") this.tabLabel(where, v);
+  }
+
   selector(where, v) {
-    if (typeof v === "string") return undefined;
-    const spec = { ...SELECTOR_SCALARS };
+    if (typeof v === "string") return this.tabLabel(where, v);
+    const spec = { ...SELECTOR_SCALARS, text: this.selectorText };
     for (const rel of RELATIVE_SELECTORS) spec[rel] = this.selector;
     spec.containsDescendants = (w, list) => {
       if (!Array.isArray(list) || list.length === 0 || list.length > 10)
@@ -200,8 +246,8 @@ class Checker {
   }
 
   tapTarget(where, v) {
-    if (typeof v === "string") return undefined;
-    const spec = { ...SELECTOR_SCALARS, ...TAP_EXTRA };
+    if (typeof v === "string") return this.tabLabel(where, v);
+    const spec = { ...SELECTOR_SCALARS, ...TAP_EXTRA, text: this.selectorText };
     for (const rel of RELATIVE_SELECTORS) spec[rel] = this.selector;
     return this.mapping(where, v, spec);
   }
@@ -475,12 +521,18 @@ const COMMANDS = {
     const hasFile = Object.hasOwn(a, "file");
     const hasCommands = Object.hasOwn(a, "commands");
     if (hasFile === hasCommands) this.error(w, "needs exactly one of `file` and `commands`");
-    return this.mapping(w, a, {
-      ...COMMON,
-      file: this.runFlowRef,
-      when: this.condition,
-      commands: (x, list) => this.commandList(x, list, depth + 1),
-    });
+    const outer = this.iosOnly;
+    if (isPlainObject(a.when) && a.when.platform === "iOS") this.iosOnly = true;
+    try {
+      return this.mapping(w, a, {
+        ...COMMON,
+        file: this.runFlowRef,
+        when: this.condition,
+        commands: (x, list) => this.commandList(x, list, depth + 1),
+      });
+    } finally {
+      this.iosOnly = outer;
+    }
   },
 };
 

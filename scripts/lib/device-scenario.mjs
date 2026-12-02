@@ -152,6 +152,15 @@ export const EXAMPLE_FLOWS = Object.freeze([
   "04-trash-restore.yaml",
   "search.yaml",
 ]);
+// 04-trash-restore.yaml taps the iOS tab label ("Trash, tab.*"), which
+// Android's bare-title tab never matches, so Android's examples leave it out.
+const IOS_ONLY_EXAMPLES = Object.freeze(["04-trash-restore.yaml"]);
+
+/** The example flows a <platform> ("android" | "ios") scenario session gets. */
+export function exampleFlowsFor(platform) {
+  if (platform === "android") return EXAMPLE_FLOWS.filter((n) => !IOS_ONLY_EXAMPLES.includes(n));
+  return [...EXAMPLE_FLOWS];
+}
 export const SIGN_IN_HELPER = "helpers/sign-in-clean.yaml";
 // The supervisor's wrapper around the vetted helper: it maps the account's
 // variables onto the helper's, so a session's flow signs in with
@@ -536,7 +545,7 @@ export function prepareScenarioDir(ctx, platform, root) {
   ]) {
     fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   }
-  const examples = EXAMPLE_FLOWS.filter((name) =>
+  const examples = exampleFlowsFor(platform).filter((name) =>
     copyIfFile(fs, path.join(root, E2E_DIR, name), path.join(dirs.examples, name)),
   );
   const helperRefs = writeHelpers(fs, root, cwd);
@@ -753,7 +762,7 @@ function scenarioKit(
     fs.mkdirSync(out, { recursive: true, mode: 0o700 });
     return {
       dir: out,
-      run: makeMaestro(ctx, { deviceId, account, root: out, rawDir: out, deadlineMs }),
+      run: makeMaestro(ctx, { platform, deviceId, account, root: out, rawDir: out, deadlineMs }),
     };
   };
   const late = () => deadlineMs != null && deps.nowMs() >= deadlineMs;

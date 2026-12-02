@@ -305,6 +305,12 @@ appId: eu.drafto.mobile
   your flows (`02-other.yaml`, beside it in `flows/`), `../helpers/sign-in.yaml`
   or `../helpers/sign-in-keep.yaml`, and nothing else (never a sequence). A `when` may test only `platform`, `visible` and
   `notVisible`.
+- **Tabs:** iOS labels a tab `Title, tab, N of M` and Android labels it with
+  the bare title, so match a tab with `"Title(, tab.*)?"`, such as
+  `tapOn: "Settings(, tab.*)?"`, which works on both. On Android, a text
+  selector that needs `, tab` (`"Settings, tab.*"`) is refused, except inside a
+  `runFlow` whose `when` is `platform: iOS`. A step written only for iOS stays
+  iOS-only: Android's `examples/` leave out the flows that tap an iOS tab label.
 - **Variables:** only `${RUN_ID}`. No other `${…}`: no JavaScript and no
   account variables. End the name of everything you create with a space and
   `${RUN_ID}`, such as `NB ${RUN_ID}` or `Photo note ${RUN_ID}`, and delete what
