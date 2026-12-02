@@ -11,7 +11,6 @@ import {
   FOLLOWUP_BEGIN,
   FOLLOWUP_DAILY_CAP,
   FOLLOWUP_END,
-  FOLLOWUP_LABEL,
   FOLLOWUP_NOTE_PREFIX,
   PENDING_MAX_AGE_MS,
   composeFollowupBody,
@@ -112,10 +111,6 @@ function fakeGh({
       if (fail.create) throw new Error("create failed");
       calls.push(["create-body", fs.readFileSync(args[args.indexOf("--body-file") + 1], "utf8")]);
       return `${createUrls[created++] ?? "https://github.com/JakubAnderwald/drafto/issues/999"}\n`;
-    }
-    if (a === "issue" && b === "edit") {
-      if (fail.label) throw new Error("no such label");
-      return "";
     }
     if (a === "issue" && b === "comment") {
       if (fail.note) throw new Error("HTTP 502");
@@ -324,7 +319,7 @@ describe("fileFollowups", () => {
     assert.equal(calls.length, 0);
   });
 
-  it("files, labels, puts it on the board and notes it on the source card", async () => {
+  it("files, puts it on the board and notes it on the source card", async () => {
     const { gh, calls } = fakeGh({
       createUrls: ["https://github.com/JakubAnderwald/drafto/issues/960"],
     });
@@ -334,7 +329,7 @@ describe("fileFollowups", () => {
       deps(gh, { ensureItem: async (n) => ensured.push(n) }),
     );
     assert.deepEqual(r.filed, [
-      { number: 960, title: "fix(factory): harden the lane", board: true, labelled: true },
+      { number: 960, title: "fix(factory): harden the lane", board: true },
     ]);
     assert.deepEqual(ensured, [960]);
     const create = captureBodies(calls)[0];
@@ -346,13 +341,7 @@ describe("fileFollowups", () => {
       "--title",
       "fix(factory): harden the lane",
     ]);
-    assert.ok(
-      calls.some(
-        (c) =>
-          c.join(" ") ===
-          `issue edit 960 --repo JakubAnderwald/drafto --add-label ${FOLLOWUP_LABEL}`,
-      ),
-    );
+    assert.ok(!calls.some((c) => c.includes("--add-label")), "a follow-up carries no label");
     const note = calls.find((c) => c[0] === "note-body")[1];
     assert.match(note, /Filed a follow-up issue\*\* from this card's revision stage/);
     assert.match(note, /- #960: fix\(factory\): harden the lane/);
@@ -404,8 +393,8 @@ describe("fileFollowups", () => {
     assert.match(note, /already had 4 follow-ups filed in the last day/);
   });
 
-  it("notes a rejected proposal, files the good one, and reports board and label trouble", async () => {
-    const { gh, calls } = fakeGh({ fail: { label: true } });
+  it("notes a rejected proposal, files the good one, and reports board trouble", async () => {
+    const { gh, calls } = fakeGh();
     const r = await fileFollowups(
       {
         issue: 488,
@@ -418,7 +407,7 @@ describe("fileFollowups", () => {
         },
       }),
     );
-    assert.deepEqual(r.filed, [{ number: 999, title: "fix: good", board: false, labelled: false }]);
+    assert.deepEqual(r.filed, [{ number: 999, title: "fix: good", board: false }]);
     const note = calls.find((c) => c[0] === "note-body")[1];
     assert.match(note, /- #999: fix: good \(not on the board yet: add it by hand\)/);
     assert.match(note, /"fix: bad": follow-up 2's "why" must be/);

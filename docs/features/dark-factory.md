@@ -89,7 +89,6 @@ The full set is created idempotently by `scripts/setup-factory-labels.sh`. Refer
 | `factory-oversize`      | factory              | The plan estimates 1,500+ added lines (`FACTORY_PLAN_OVERSIZE_LINES`); held until split (`/split`, ADR-0104) or approved (ADRs 0083, 0103).                     |
 | `oversize-approved`     | operator             | Run this oversize card as one PR: the factory implements it without a split (ADR-0103).                                                                         |
 | `factory-split`         | factory              | Split into sub-cards on your `/split` comment and parked in Backlog; close it once they ship (ADR-0104).                                                        |
-| `factory-followup`      | factory              | An issue a factory stage proposed and the factory filed, waiting in Backlog; drag it to Ready to have it planned (ADR-0114).                                    |
 | `parity:web-only`       | operator             | Skip cross-platform parity check (legitimate web-only work).                                                                                                    |
 | `parity:mobile-only`    | operator             | Skip cross-platform parity check (legitimate mobile-only work).                                                                                                 |
 | `parity:desktop-only`   | operator             | Skip cross-platform parity check (legitimate desktop-only work).                                                                                                |
@@ -242,7 +241,7 @@ Only a comment from the repo owner counts, and a forwarded support email never d
 
 Any factory stage can ask the factory to file a new issue ([ADR-0114](../adr/0114-factory-follow-up-issues.md)). It does so when you ask for one in a comment ("file an issue for the device lane"), or when it finds concrete work outside the card's scope, such as a request it declined as outside the plan, or a defect in a lane it noticed while testing. You don't have to copy a spec out of a reply and file it yourself.
 
-- **What you see.** A 🏭 **Filed a follow-up issue** comment on the card links the new issue. The issue has the form's headings, a **Filed from** section naming the card (and the comment that asked, if one did), and the `factory-followup` label. It waits in **Backlog**, which the factory ignores: drag it to **Ready** to have it planned, or close it.
+- **What you see.** A 🏭 **Filed a follow-up issue** comment on the card links the new issue. The issue has the form's headings, a **Filed from** section naming the card (and the comment that asked, if one did), and a hidden marker naming the card. It waits in **Backlog**, which the factory ignores: drag it to **Ready** to have it planned, or close it.
 - **What gets filed.** The session never files anything itself. It prints the issue, and the factory files it only if:
   - it has the form's headings;
   - it passes the spec check a card you drag to Ready meets;

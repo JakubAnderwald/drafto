@@ -62,7 +62,7 @@ Generalise ADR-0104's pattern to every stage. **A session proposes; bash files.*
      If either lookup fails, nothing is filed. A repeat run, a retried tick or a closed follow-up is therefore not filed twice.
 
    - `"asked:<id>"` is linked as "asked there" only when `<id>` is the operator's own comment on the source card (OWNER, no factory marker). Otherwise the issue is filed as out-of-scope work, so a stranger's comment can't be cited as the operator's request.
-   - The filer then runs `gh issue create`, adds the `factory-followup` label, and runs `ensureItemForIssue`. The board's "Item added to project" workflow leaves the card in **Backlog**, which the factory ignores: a follow-up runs only once the operator drags it to Ready.
+   - The filer then runs `gh issue create` and `ensureItemForIssue`. A follow-up carries no label: its hidden marker is what dedup and the cap read, and a search for it finds every follow-up a card filed. The board's "Item added to project" workflow leaves the card in **Backlog**, which the factory ignores: a follow-up runs only once the operator drags it to Ready.
    - A comment marked `<!-- drafto-factory-followup-note:<hash> -->` on the source card links the new issue, or says why a proposal wasn't filed. The factory marker keeps it out of feedback detection, so it never starts a revision. The hash is of the note's text, so a run that repeats the same rejected proposal doesn't post the note again.
    - A rejected proposal is named in the note by its title only when that title passed the secret scan, which runs on the text exactly as the session wrote it, before any @mention defanging.
 6. **Losing nothing to a gh hiccup.** When a lookup fails (recent issues, the marker search, or the card's comments an `asked:` proposal needs), the block is saved under `logs/factory/followups/pending/`. So is a source-card note gh couldn't post after the issue was filed: a replay would only find the issue by its marker and have nothing new to say. `followup_retry_pending` files or posts each one on a later `--watch` tick, and drops it after a day.
@@ -81,7 +81,6 @@ This partially supersedes ADR-0083's "the factory never creates issues". Its Pro
   - A lane that misreads a page could file a noisy issue (at most one per run). The operator closes it, and its marker stops it coming back.
 - **Neutral**:
   - Each prompt grows by one section.
-  - The `factory-followup` label has to be created once with `scripts/setup-factory-labels.sh`.
   - The follow-up block is stripped from the device report's summary, and the browser and shell report parsers never read it.
 
 ## Alternatives Considered
