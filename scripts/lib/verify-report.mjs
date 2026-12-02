@@ -1132,6 +1132,7 @@ const HOST_STALL_BY = {
   "run-cap": "the run cap fired",
   step: "a step returned",
   signal: "the stop signal came",
+  check: "the supervisor noticed its deadline",
 };
 export function hostStallText(stall) {
   if (stall === null || typeof stall !== "object") return null;

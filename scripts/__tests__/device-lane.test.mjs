@@ -1225,12 +1225,45 @@ describe("host stall (fake clock)", () => {
   });
 
   it("a check more than 10 min past the deadline, with no cap fired, is a stall", async () => {
-    const { ctx } = fakeCtx(11);
+    const { ctx, lines } = fakeCtx(11);
     ctx.watchHostStall = true;
     makeChecks(ctx);
     assert.equal(await ctx.interruptReason(), "stopped:host-stall");
-    assert.equal(ctx.status.hostStall.by, "step");
+    assert.equal(ctx.status.hostStall.by, "check");
     assert.equal(ctx.status.hostStall.lateMin, 11);
+    assert.match(lines[0], /^host stall: the supervisor noticed its deadline 11 m late /);
+  });
+
+  it("only the check after a step records 'a step returned'", async () => {
+    const { ctx, lines } = fakeCtx(11);
+    ctx.watchHostStall = true;
+    makeChecks(ctx);
+    await assert.rejects(ctx.checkpoint("step"), /stopped:host-stall/);
+    assert.equal(ctx.status.hostStall.by, "step");
+    assert.match(lines[0], /^host stall: a step returned 11 m late /);
+  });
+
+  it("a running step's poll that finds the stall records a plain check, not a step", async () => {
+    const { ctx, lines, kills } = fakeCtx(0);
+    let clock = Date.parse(deadlineAt) - 60_000;
+    ctx.deps.nowMs = () => clock;
+    ctx.deps.memoryPressure = async () => 1;
+    ctx.meta.paths = { betaLocks: [] };
+    ctx.watchHostStall = true;
+    ctx.pollMs = 5;
+    ctx.deps.run = async (cmd, args, opts) => {
+      opts.onChild?.({ pid: 8200 });
+      // The host sleeps mid-step, past the deadline; the step is still running.
+      clock = Date.parse(deadlineAt) + (15 * 60 + 41) * 60_000;
+      await new Promise((res) => setTimeout(res, 60));
+      return { code: 0, stdout: "", timedOut: false };
+    };
+    makeChecks(ctx);
+    await assert.rejects(guardedRun(ctx, "/bin/maestro", [], {}), /stopped:host-stall/);
+    assert.equal(ctx.status.hostStall.by, "check");
+    assert.equal(ctx.status.hostStall.lateMin, 941);
+    assert.match(lines[0], /^host stall: the supervisor noticed its deadline 15 h 41 m late /);
+    assert.ok(kills.some(([pid]) => pid === -8200));
   });
 
   it("a selftest (no run cap, no watchHostStall) never reads as a stall", async () => {
@@ -1700,12 +1733,76 @@ describe("review fixes", () => {
       );
       const base = h.deps.psCommand;
       h.deps.psCommand = async (pid) => (pid === 7300 ? "emulator -avd drafto-factory" : base(pid));
-      const now = new Date(Date.parse(r.deadlineAt) + 25 * 60_000).toISOString();
-      const out = await runHousekeeping({ repoRoot: h.repoRoot, now }, h.deps);
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      // The first tick to find it overdue SIGTERMs, even 25 min past.
+      const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(25) }, h.deps);
+      assert.equal(first.state, "overdue");
+      assert.equal(first.signal, "SIGTERM");
+      assert.ok(h.kills.some((k) => k.pid === -SUP_PID && k.signal === "SIGTERM"));
+      assert.ok(h.kills.some((k) => k.pid === -7300 && k.signal === "SIGTERM"));
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // Still there five minutes later: SIGKILL, to its recorded groups too.
+      h.kills.length = 0;
+      const out = await runHousekeeping({ repoRoot: h.repoRoot, now: at(30) }, h.deps);
       assert.equal(out.state, "overdue");
       assert.equal(out.signal, "SIGKILL");
       assert.ok(h.kills.some((k) => k.pid === -SUP_PID && k.signal === "SIGKILL"));
       assert.ok(h.kills.some((k) => k.pid === -7300 && k.signal === "SIGKILL"));
+    });
+
+    it("a wedged supervisor the ticks find overdue in time is SIGKILLed at 20 min, as before", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      const signals = [];
+      for (const min of [10, 15, 20]) {
+        signals.push(
+          (await runHousekeeping({ repoRoot: h.repoRoot, now: at(min) }, h.deps)).signal,
+        );
+      }
+      assert.deepEqual(signals, ["SIGTERM", "SIGTERM", "SIGKILL"]);
+      const ledger = await loadLedger(ledgerPath(h.repoRoot));
+      assert.equal(ledger.inFlight.overdueAt, at(10).replace(/\.\d{3}Z$/, "Z"));
+    });
+
+    it("after a host stall the first overdue tick SIGTERMs, so the run is collected as a stall", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      // 15 h 41 m past the deadline: pollRun alone would SIGKILL.
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(941) }, h.deps);
+      assert.equal(first.signal, "SIGTERM");
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // A tick under STOP_ESCALATE_MS later still doesn't SIGKILL.
+      const again = await runHousekeeping({ repoRoot: h.repoRoot, now: at(945) }, h.deps);
+      assert.equal(again.signal, "SIGTERM");
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // The supervisor wound down and wrote exit.json: a host stall, not lost.
+      h.alive.delete(SUP_PID);
+      writeFileSync(
+        path.join(r.runDir, "exit.json"),
+        JSON.stringify({
+          interrupt: "stopped:host-stall",
+          timedOut: true,
+          hostStall: { by: "run-cap", lateMin: 941 },
+        }),
+      );
+      const done = await runHousekeeping({ repoRoot: h.repoRoot, now: at(946) }, h.deps);
+      assert.equal(done.outcome, "timeout:host-stall");
+      const ledger = await loadLedger(ledgerPath(h.repoRoot));
+      assert.equal(ledger.inFlight, null);
+      assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    });
+
+    it("a dry-run housekeeping of an overdue run neither signals nor records it", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      const now = new Date(Date.parse(r.deadlineAt) + 25 * 60_000).toISOString();
+      const out = await runHousekeeping({ repoRoot: h.repoRoot, now, dryRun: true }, h.deps);
+      assert.equal(out.state, "overdue");
+      assert.equal(out.signal, "SIGKILL");
+      assert.deepEqual(h.kills, []);
+      assert.equal((await loadLedger(ledgerPath(h.repoRoot))).inFlight.overdueAt, undefined);
     });
 
     it("stop kills the recorded groups when the supervisor is already gone", async () => {

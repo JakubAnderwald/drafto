@@ -927,7 +927,7 @@ export async function guardedRun(ctx, cmd, args, opts) {
     if (mine?.pid) await settleStepGroup(ctx, mine.pid);
   }
   if (hit) throw new Interrupt(hit);
-  await ctx.checkpoint();
+  await ctx.checkpoint("step");
   return r;
 }
 
@@ -958,10 +958,14 @@ async function settleStepGroup(ctx, pgid) {
  */
 export const HOST_STALL_GRACE_MS = 10 * MINUTE_MS;
 
+// How the supervisor noticed: its run-cap timer, the check after a step
+// (guardedRun), a stop signal, or any other check (a running step's poll, a
+// scenario session's loop, a checkpoint between steps).
 const HOST_STALL_BY = {
   "run-cap": "the run cap fired",
   step: "a step returned",
   signal: "the stop signal came",
+  check: "the supervisor noticed its deadline",
 };
 
 /** "15 h 41 m" / "12 m" for a delay in whole minutes. */
@@ -1013,9 +1017,13 @@ export function onRunCap(ctx) {
   killGroup(ctx.deps, ctx.status.session);
 }
 
-/** The run's interrupt checks on <ctx> (exported for tests). */
+/**
+ * The run's interrupt checks on <ctx> (exported for tests). <by> says which
+ * check is asking, for a host stall's record: "step" only for the check after
+ * a step returned (guardedRun), "check" for any other.
+ */
 export function makeChecks(ctx) {
-  ctx.interruptReason = async () => {
+  ctx.interruptReason = async (by = "check") => {
     // First: a stall also explains a cap or a stop signal that landed after
     // the host woke (--watch's overdue kill). A cap that fired in time
     // (timedOut, no stall) stays the time limit, however long the unwinding.
@@ -1023,7 +1031,7 @@ export function makeChecks(ctx) {
     if (
       ctx.watchHostStall &&
       !capInTime &&
-      checkHostStall(ctx, ctx.status.terminated ? "signal" : "step")
+      checkHostStall(ctx, ctx.status.terminated ? "signal" : by)
     ) {
       return "stopped:host-stall";
     }
@@ -1033,8 +1041,8 @@ export function makeChecks(ctx) {
     if ((await ctx.deps.memoryPressure()) === 4) return "stopped:memory";
     return null;
   };
-  ctx.checkpoint = async () => {
-    const why = await ctx.interruptReason();
+  ctx.checkpoint = async (by = "check") => {
+    const why = await ctx.interruptReason(by);
     if (why) throw new Interrupt(why);
   };
   return ctx;
@@ -3195,6 +3203,32 @@ function signalRun(inFlight, reason, deps) {
 // before housekeeping SIGKILLs it and cleans up after it.
 const STOP_ESCALATE_MS = 5 * MINUTE_MS;
 
+/**
+ * The overdue kill's signal for a run past its deadline. pollRun asks for
+ * SIGKILL once a run is 20 minutes past it, but the first tick to find the
+ * run overdue always sends SIGTERM, and records when (inFlight.overdueAt).
+ * After a host stall that tick can come seconds after the wake, while the
+ * supervisor is still winding down the run it has just found stalled: a
+ * SIGKILL then would lose its exit.json, and the stall would be collected as
+ * lost rather than timeout:host-stall. SIGKILL follows once pollRun asks for
+ * it and STOP_ESCALATE_MS has passed since that SIGTERM. A supervisor wedged
+ * with the ticks still running is SIGKILLed when it was before: its first
+ * overdue tick comes 10 minutes past the deadline.
+ */
+async function overdueSignal(ledgerFile, inFlight, poll, now) {
+  const firstAt = Date.parse(inFlight.overdueAt ?? "");
+  if (!Number.isFinite(firstAt)) {
+    await mutateLedger(ledgerFile, (l) => {
+      if (l.inFlight?.runId !== inFlight.runId) return false;
+      l.inFlight.overdueAt ??= isoSeconds(now);
+      return true;
+    });
+    return "SIGTERM";
+  }
+  const escalate = poll.signal === "SIGKILL" && Date.parse(now) - firstAt >= STOP_ESCALATE_MS;
+  return escalate ? "SIGKILL" : "SIGTERM";
+}
+
 /** Keep the slot, marked as stopping: finalised once the supervisor is gone. */
 async function markStopping(ledgerFile, runId, stopping) {
   const out = await mutateLedger(ledgerFile, (l) => {
@@ -3398,12 +3432,14 @@ export async function runHousekeeping(opts, deps) {
   }
   if (poll.state === "starting" || poll.state === "running") return { ...base, state: poll.state };
   if (poll.state === "overdue") {
+    let signal = poll.signal;
     let groups = [];
     if (!opts.dryRun) {
-      deps.kill(-inFlight.pid, poll.signal);
-      groups = await killRecordedGroups(inFlight.runDir, poll.signal, deps);
+      signal = await overdueSignal(ledgerFile, inFlight, poll, now);
+      deps.kill(-inFlight.pid, signal);
+      groups = await killRecordedGroups(inFlight.runDir, signal, deps);
     }
-    return { ...base, state: "overdue", signal: poll.signal, groups };
+    return { ...base, state: "overdue", signal, groups };
   }
   if (opts.dryRun) return { ...base, state: poll.state, dryRun: true };
   if (poll.unattached) {

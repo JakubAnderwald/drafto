@@ -230,6 +230,18 @@ describe("a host stall in the device report (device-lane.mjs hostStall)", () => 
     assert.match(body, /stopped: the host stalled; a step returned 20 m late/);
   });
 
+  it("a stall a running step's poll found reads as the supervisor noticing it", () => {
+    const body = report({
+      state: "stopped:host-stall",
+      hostStall: { by: "check", lateMin: 941 },
+    });
+    assert.match(
+      body,
+      /stopped: the host stalled; the supervisor noticed its deadline 15 h 41 m late/,
+    );
+    assert.doesNotMatch(body, /a step returned/);
+  });
+
   it("a plain timeout's text is unchanged", () => {
     const body = report({ state: "failed:timeout" });
     assert.match(body, /failed: the run hit its time limit/);
