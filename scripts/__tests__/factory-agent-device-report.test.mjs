@@ -242,6 +242,31 @@ describe("a host stall in the device report (device-lane.mjs hostStall)", () => 
     assert.doesNotMatch(body, /a step returned/);
   });
 
+  it("a platform whose scenario session the stall stopped: done, with the stall on its row", () => {
+    const body = report({
+      state: "done",
+      verdict: "PASS",
+      scenarioPlanned: true,
+      scenarioState: "stopped",
+      flows: [{ name: "android-all.yaml", status: "PASS", durationS: 90 }],
+      hostStall: { by: "step", lateMin: 941 },
+    });
+    const row = body.split("\n").find((l) => l.startsWith("| Android (emulator)"));
+    assert.match(row, /\| ran \| PASS \|/);
+    assert.match(
+      row,
+      /scenario steps stopped: the host stalled; a step returned 15 h 41 m late; 1\/1 flows passed/,
+    );
+    // A done platform without its own record says nothing of a stall.
+    assert.doesNotMatch(
+      report(
+        { state: "done", verdict: "PASS", flows: [] },
+        { hostStall: { by: "step", lateMin: 941 } },
+      ),
+      /host stalled/,
+    );
+  });
+
   it("a plain timeout's text is unchanged", () => {
     const body = report({ state: "failed:timeout" });
     assert.match(body, /failed: the run hit its time limit/);

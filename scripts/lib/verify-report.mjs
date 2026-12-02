@@ -1169,6 +1169,10 @@ function buildDeviceLane(input, secrets, sha) {
       const shaped = shapeDevicePlatform(v, ended);
       if (shaped.detail === "host-stall") {
         shaped.stallText = hostStallText(v.hostStall ?? output.hostStall);
+      } else if (shaped.kind === "done" && v.hostStall) {
+        // A platform whose scenario session the stall stopped: device-lane.mjs
+        // records it done, with its repo flows' verdict, and the stall on it.
+        shaped.stallText = hostStallText(v.hostStall);
       }
       if (own(DEVICE_STATUS, shaped.kind)) platforms[p] = shaped;
     }
@@ -1260,6 +1264,9 @@ function deviceNote(lane, v, running) {
   if (v.kind === "running") return running.note;
   const parts = [];
   if (v.kind !== "done") parts.push(deviceStateText(v));
+  else if (v.stallText) {
+    parts.push(`scenario steps stopped: ${DEVICE_REASONS["host-stall"]}; ${v.stallText}`);
+  }
   if (v.flows.length) {
     parts.push(v.kind === "done" ? flowCounts(v) : `${flowCounts(v)} before it ended`);
     const bad = firstFailureText(v);

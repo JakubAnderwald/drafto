@@ -118,9 +118,13 @@ export function variableProblem(s) {
 }
 
 // iOS labels a tab "Title, tab, N of M"; Android labels it with the bare
-// title. An optional group such as "(, tab.*)?" matches both.
-const OPTIONAL_TAB_GROUP_RE = /\(\s*,\s*tab\b[^()]*\)\?/g;
+// title. An optional group such as "(, tab.*)?", or its non-capturing form
+// "(?:, tab.*)?", matches both.
+const OPTIONAL_TAB_GROUP_RE = /\((?:\?:)?\s*,\s*tab\b[^()]*\)\?/g;
 const REQUIRED_TAB_RE = /,\s*tab\b/;
+// A group left open before the required suffix ("Settings(?:, tab.*)"),
+// dropped from the title the suggestion is built on.
+const OPEN_GROUP_TAIL_RE = /\((?:\?:)?\s*$/;
 
 /**
  * The cross-platform form of a text selector that only iOS's tab label can
@@ -132,7 +136,7 @@ export function iosOnlyTabLabel(text) {
   const rest = text.replace(OPTIONAL_TAB_GROUP_RE, "");
   const m = REQUIRED_TAB_RE.exec(rest);
   if (!m) return null;
-  const title = rest.slice(0, m.index).trim() || "Title";
+  const title = rest.slice(0, m.index).replace(OPEN_GROUP_TAIL_RE, "").trim() || "Title";
   return `${title}(, tab.*)?`;
 }
 

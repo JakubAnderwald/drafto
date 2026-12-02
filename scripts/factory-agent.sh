@@ -9391,7 +9391,8 @@ verify_device_stop() {
 
 # verify_device_outcome_state <ledger-state> — a finished run's ledger state
 # (device-lane.mjs classifyDeviceRun) as a lane state for verify-decide.mjs:
-# done:<VERDICT> → reported:<verdict>; timeout; failed:<why> →
+# done:<VERDICT> → reported:<verdict>; timeout[:<why>] (timeout:host-stall
+# included) as is; failed:<why> →
 # unavailable:<why>; unavailable[:<why>] as is; retry:<why> as is (a beta
 # build or memory pressure made the run yield: refunded, started again later).
 # A stop the factory itself made (verify_device_stop's reasons, and

@@ -346,6 +346,12 @@ describe("validateFlow: tab labels (iOS's 'Title, tab, N of M', Android's bare t
     assert.equal(iosOnlyTabLabel("Trash, tab, 2 of 3"), "Trash(, tab.*)?");
     assert.equal(iosOnlyTabLabel("Settings(, tab.*)?"), null);
     assert.equal(iosOnlyTabLabel("Settings(, tab, \\d of \\d)?"), null);
+    // The non-capturing form matches both too.
+    assert.equal(iosOnlyTabLabel("Settings(?:, tab.*)?"), null);
+    // A required group: the suggestion drops the group it left open, so it
+    // stays a balanced regex.
+    assert.equal(iosOnlyTabLabel("Settings(?:, tab.*)"), "Settings(, tab.*)?");
+    assert.equal(iosOnlyTabLabel("Settings(, tab.*)"), "Settings(, tab.*)?");
     assert.equal(iosOnlyTabLabel("Settings"), null);
     assert.equal(iosOnlyTabLabel("Notes, table of contents"), null);
     assert.equal(iosOnlyTabLabel(undefined), null);
@@ -373,6 +379,7 @@ describe("validateFlow: tab labels (iOS's 'Title, tab, N of M', Android's bare t
   it("allows the cross-platform form on both platforms, and the iOS form on iOS", () => {
     for (const opts of [undefined, ios]) {
       ok('- tapOn: "Settings(, tab.*)?"\n', opts);
+      ok('- tapOn: "Settings(?:, tab.*)?"\n', opts);
       ok('- tapOn:\n    text: "Settings(, tab.*)?"\n', opts);
       ok('- extendedWaitUntil:\n    visible: "Settings(, tab.*)?"\n', opts);
       ok('- tapOn: "Settings"\n', opts);

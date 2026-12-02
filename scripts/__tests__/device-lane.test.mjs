@@ -937,6 +937,24 @@ describe("supervisor", () => {
     });
   });
 
+  it("an adb drop in a step that returns past the grace window is still counted", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd, args, opts) => {
+      if (path.basename(cmd) !== "maestro") return null;
+      const { deadlineAt } = readJson(path.join(runDir, "meta.json"));
+      h.clock = Date.parse(deadlineAt) + (15 * 60 + 41) * 60_000;
+      appendFileSync(opts.stdoutFile, "java.io.IOException: device offline\n");
+      return { code: 1, stdout: "", timedOut: false };
+    };
+    const r = await start({ platforms: "android" });
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:host-stall");
+    assert.equal(output.platforms.android.adbDrops.total, 1);
+  });
+
   it("a stop signal landing past the grace window reads as a host stall", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
     let runDir;
@@ -2863,6 +2881,28 @@ describe("scenario sessions", () => {
     const body = renderOutput(output, { secrets: { devicePassword: "" } });
     assert.match(body, /\| iOS \(simulator\) \| ran \| PASS \|/);
     assert.doesNotMatch(body, /still running/);
+  });
+
+  it("a host stall in the session: done, scenarioState stopped, the stall on the platform", async () => {
+    h.deps.loadScenario = async () => ({
+      runScenario: async (ctx, _p, { res }) => {
+        res.scenarioState = "running";
+        h.clock = Date.parse(ctx.meta.deadlineAt) + (15 * 60 + 41) * 60_000;
+        await ctx.checkpoint("step");
+      },
+    });
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const ios = output.platforms.ios;
+    assert.equal(ios.state, "done");
+    assert.equal(ios.scenarioState, "stopped");
+    assert.equal(ios.verdict, "PASS");
+    assert.deepEqual(ios.hostStall, output.hostStall);
+    assert.equal(ios.hostStall.lateMin, 941);
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(exit.interrupt, "stopped:host-stall");
+    assert.equal(classifyDeviceRun({ exit, output }).state, "timeout:host-stall");
+    const body = renderOutput(output, { secrets: { devicePassword: "" } });
+    assert.match(body, /scenario steps stopped: the host stalled; a step returned 15 h 41 m late/);
   });
 
   it("a session that throws after it started: scenarioState error, or stopped for a stop", async () => {

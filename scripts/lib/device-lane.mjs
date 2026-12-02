@@ -2011,27 +2011,31 @@ export function makeMaestro(
     // runStep appends to <log>, and a retry reuses it: only what this call
     // wrote is checked, so one drop is never counted twice.
     const from = platform === "android" ? fileSize(ctx.deps.fs, log) : 0;
-    const r = await guardedRun(
-      ctx,
-      meta.bins.maestro,
-      maestroArgs({
-        deviceId,
-        flowPath,
-        junit,
-        rawDir,
-        runEpoch: epoch,
-        email: account?.email ?? null,
-      }),
-      {
-        cwd: root,
-        env,
-        timeoutMs: timeoutMs(),
-        stdoutFile: log,
-        stderrFile: log,
-      },
-    );
-    if (platform === "android") countAdbDrop(ctx, flowPath, log, from);
-    return r;
+    try {
+      return await guardedRun(
+        ctx,
+        meta.bins.maestro,
+        maestroArgs({
+          deviceId,
+          flowPath,
+          junit,
+          rawDir,
+          runEpoch: epoch,
+          email: account?.email ?? null,
+        }),
+        {
+          cwd: root,
+          env,
+          timeoutMs: timeoutMs(),
+          stdoutFile: log,
+          stderrFile: log,
+        },
+      );
+    } finally {
+      // Counted even when the check after the call throws (a stop, a stall):
+      // the drop happened, and the Interrupt still propagates.
+      if (platform === "android") countAdbDrop(ctx, flowPath, log, from);
+    }
   };
 }
 
@@ -2648,8 +2652,11 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
 
   let interrupt = null;
   let error = null;
+  // The platform runPlatform was on when the run ended early.
+  let current = null;
   try {
     for (const platform of meta.order) {
+      current = platform;
       const plan = meta.platforms[platform];
       await runPlatform(ctx, platform, {
         flows: plan.flows,
@@ -2663,9 +2670,13 @@ export async function runSupervise({ runDir }, { deps = createDeviceDeps() } = {
     else error = err.message;
     for (const p of meta.order) {
       const entry = output.platforms[p];
-      if (entry.state === "running") {
-        entry.state = interrupt ?? "failed:error";
-        if (interrupt === "stopped:host-stall") entry.hostStall = status.hostStall;
+      if (entry.state === "running") entry.state = interrupt ?? "failed:error";
+      // The stall on each platform it cut short: one still running, and the
+      // one whose scenario session it stopped, which runPlatform records as
+      // done with its repo flows' verdict (verify-report.mjs shows the stall
+      // on that platform's row).
+      if (interrupt === "stopped:host-stall" && (entry.state === interrupt || p === current)) {
+        entry.hostStall = status.hostStall;
       }
     }
     log(`run ended early: ${interrupt ?? error}`);
