@@ -1911,7 +1911,7 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/eu.drafto.claude-stabl
 tail -n 3 /Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log   # "synced … -> …/claude-stable/bin/claude"
 ```
 
-**Jobs outside this repo.** Any other launchd job on the Mac mini that runs claude should put `/Users/jakub/.local/share/claude-stable/bin` first in its plist's `PATH` and set `DISABLE_AUTOUPDATER=1` there. Today that means `pl.anderwald.useme-skan`. Reload the job between its runs.
+**Jobs outside this repo.** Any other launchd job on the Mac mini that runs claude should put `/Users/jakub/.local/share/claude-stable/bin` first in its `PATH` and set `DISABLE_AUTOUPDATER=1`. Set it where the PATH is finally built. A script that runs `export PATH="$HOME/.local/bin:…"` itself overrides the plist's PATH, as `useme/tools/skan/skan.sh` did, and its first scan after the plist change still ran the versioned build. Today this means `pl.anderwald.useme-skan`, where both the plist and `skan.sh` are changed. To confirm which build a job ran, check the process name in the unified log around its start time: `claude` is the stable copy, and a version number like `2.1.337` is the installer's build. Use `/usr/bin/log show --start '<time>' --end '<time+5s>' --style compact | grep -E ' (claude|2\.1\.[0-9]+)\['`.
 
 **After rollout.** The first unattended claude from the stable path prompts once, this time naming "claude". Allow it. To check what macOS has granted, run this and look for `type=Create … identifier=/Users/jakub/.local/share/claude-stable/bin/claude`:
 
