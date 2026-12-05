@@ -8,6 +8,7 @@ import { useAutoSave } from "@/hooks/use-auto-save";
 import { useTheme } from "@/providers/theme-provider";
 import { useNoteAttachmentSizes } from "@/hooks/use-note-attachment-sizes";
 import { database, Note, type Attachment } from "@/db";
+import { contentTextFor } from "@/db/content-text";
 import {
   ATTACHMENT_SIZES_CSS_TAG,
   buildAttachmentSizeCss,
@@ -216,6 +217,7 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
         await database.write(async () => {
           await record.update((n) => {
             n.content = payload.content;
+            n.contentText = contentTextFor(payload.content);
           });
         });
         return true;
@@ -524,6 +526,7 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
           await database.write(async () => {
             await record.update((n) => {
               n.content = serialized;
+              n.contentText = contentTextFor(serialized);
             });
           });
         });

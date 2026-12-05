@@ -23,6 +23,20 @@ appId: eu.drafto.mobile
     timeout: 10000
     optional: true
 
+# Search matches a note's visible text, never its raw BlockNote JSON (#488).
+# "children" is a key on every block in that JSON (web and app editors alike),
+# never visible text in the E2E account, so no note may match it. The keyboard is still up with the cursor after "test", so
+# eraseText empties the field before the new query is typed.
+- eraseText
+- inputText: "children"
+# The search runs after a 300 ms debounce; until then the list shows a loading
+# skeleton, never the empty state, so this wait can't pass early.
+- extendedWaitUntil:
+    visible: "No notes found"
+    timeout: 10000
+- assertNotVisible:
+    id: "search-result"
+
 # Go back (first back dismisses keyboard, second navigates)
 - pressKey: back
 - pressKey: back

@@ -40,6 +40,7 @@ export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListP
           n.notebookId = notebookId;
           n.title = "Untitled";
           n.content = null;
+          n.contentText = null;
           n.isTrashed = false;
         });
       });

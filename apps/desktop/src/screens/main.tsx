@@ -79,6 +79,7 @@ export function MainScreen() {
           n.notebookId = activeNotebookId;
           n.title = "Untitled";
           n.content = null;
+          n.contentText = null;
           n.isTrashed = false;
         });
       });
