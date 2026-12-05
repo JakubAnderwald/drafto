@@ -91,6 +91,13 @@ set -euo pipefail
 # PATH. kill_lane_holding_log resolves lsof itself as well, so it does not
 # depend on this.
 export PATH="$HOME/.local/bin:$PATH:/usr/sbin:/sbin"
+# claude from its stable path, ahead of ~/.local/bin (ADR-0115).
+# Fail-open: a checkout without the helper runs as before.
+if [[ -f "$(dirname "${BASH_SOURCE[0]}")/lib/claude-stable.sh" ]]; then
+  # shellcheck source=lib/claude-stable.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/claude-stable.sh"
+  prefer_stable_claude
+fi
 export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 # Unattended session marker; interactive-only tools like `pnpm test:live:supabase` refuse under it.
