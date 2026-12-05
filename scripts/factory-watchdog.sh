@@ -168,26 +168,51 @@ If it names a versioned build (…/claude/versions/<n>), that job doesn't use th
   fi
 }
 
-# Called after a check that completed (rc 0 or 3): close an open streak at
-# once, so a new freeze is alerted afresh, and send a "recovered" email for
-# each alerted incident. Each incident's recovered email has its own pending
-# file, removed only once that email is sent; a failed one is retried and never
-# holds back another incident's alert or recovery.
-_frozen_recovered() {
-  if [[ -e "$FROZEN_STREAK_FILE" ]]; then
-    if [[ -e "$FROZEN_ALERTED_FILE" ]]; then
-      local since=""
-      { read -r _ && read -r since; } <"$FROZEN_STREAK_FILE" 2>/dev/null || true
-      { echo "${since:-an unknown time}" >"$FROZEN_RECOVERED_PREFIX$(date +%s).$$"; } 2>/dev/null || true
+# Called after a check that completed (rc 0 or 3): close an open incident at
+# once, so a new freeze is alerted afresh. An incident that reached the alert
+# threshold queues a "recovered" email in its own pending file, also when its
+# alert could not be sent (the recovered email then says so, so the operator
+# hears about the freeze either way). The active records are removed only once
+# that file is written; if it can't be, they stay for the next completed check.
+_frozen_close_incident() {
+  [[ -e "$FROZEN_STREAK_FILE" ]] || return 0
+  local count=0 since=""
+  { read -r count && read -r since; } <"$FROZEN_STREAK_FILE" 2>/dev/null || true
+  [[ "$count" =~ ^[0-9]+$ ]] || count=0
+  if [[ -e "$FROZEN_ALERTED_FILE" ]] || ((count >= FROZEN_ALERT_AFTER)); then
+    local alerted=yes
+    [[ -e "$FROZEN_ALERTED_FILE" ]] || alerted=no
+    if ! { printf '%s\n%s\n' "${since:-an unknown time}" "$alerted" \
+      >"$FROZEN_RECOVERED_PREFIX$(date +%s).$$"; } 2>/dev/null; then
+      echo "[$(_ts)] tick-watchdog: can't queue the recovered email; keeping the incident open" >&2
+      return 0
     fi
-    rm -f "$FROZEN_STREAK_FILE" "$FROZEN_ALERTED_FILE" 2>/dev/null || true
   fi
-  local pending since
+  rm -f "$FROZEN_STREAK_FILE" "$FROZEN_ALERTED_FILE" 2>/dev/null || true
+}
+
+# Sends queued "recovered" emails, at most FROZEN_RECOVERED_PER_RUN per run so
+# a backlog can't stretch a run past launchd's 600 s interval (each send is
+# capped at SEND_TIMEOUT_SEC). Each file is removed only once its email is
+# sent; the rest wait for the next run.
+FROZEN_RECOVERED_PER_RUN="${FACTORY_WATCHDOG_RECOVERED_PER_RUN:-2}"
+_frozen_send_pending() {
+  local pending since alerted subject note sent=0
   for pending in "$FROZEN_RECOVERED_PREFIX"*; do
     [[ -e "$pending" ]] || continue
-    since=$(cat "$pending" 2>/dev/null || echo "an unknown time")
-    if _send_email "Drafto factory recovered: the watchdog's check runs again (frozen since $since)" \
-      "The factory watchdog's check finished again at $(_ts), after timing out since $since. The factory volume is answering, and ticks resume on their own."; then
+    ((sent < FROZEN_RECOVERED_PER_RUN)) || break
+    sent=$((sent + 1))
+    since="" alerted=""
+    { read -r since && read -r alerted; } <"$pending" 2>/dev/null || true
+    since="${since:-an unknown time}"
+    subject="Drafto factory recovered: the watchdog's check runs again (frozen since $since)"
+    note=""
+    if [[ "$alerted" == "no" ]]; then
+      subject="Drafto factory was frozen and has recovered (frozen since $since; the alert could not be sent)"
+      note=" The frozen-volume alert for this incident could not be sent at the time."
+    fi
+    if _send_email "$subject" \
+      "The factory watchdog's check finished again at $(_ts), after timing out since $since.$note The factory volume is answering, and ticks resume on their own."; then
       rm -f "$pending" 2>/dev/null || true
     else
       echo "[$(_ts)] tick-watchdog: the recovered email could not be sent; retrying next run" >&2
@@ -245,8 +270,11 @@ wait "$NODE_PID" || _rc=$?
 # Only a check that completed proves the volume answers: 0 (all fine) or 3 (it
 # found a stuck tick). A launch or check error keeps an open incident open.
 if [[ "$_rc" == 0 || "$_rc" == 3 ]]; then
-  _frozen_recovered
+  _frozen_close_incident
 fi
+# Queued recovered emails are about incidents already closed: retried after any
+# check that ran, whatever its result.
+_frozen_send_pending
 case "$_rc" in
   0) ;;
   3) echo "[$(_ts)] tick-watchdog: a factory tick is stuck (details on the line above)" >&2 ;;

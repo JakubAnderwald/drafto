@@ -1337,6 +1337,65 @@ describe("factory-watchdog.sh", () => {
         assert.equal(subjects().filter((x) => /recovered/.test(x)).length, 1);
       });
 
+      it("an incident whose alert failed still gets a recovered email that says so", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        run(stub(), { ...opts(), SEND_RC: "1" }); // the alert fails
+        rmSync(join(dir, "frozen"));
+        run(stub(), opts()); // the next run completes its check
+        const last = subjects().at(-1);
+        assert.match(last, /was frozen and has recovered .*the alert could not be sent/);
+        assert.match(sends(), /could not be sent at the time/);
+        assert.equal(pendings().length, 0);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts")), false);
+      });
+
+      it("keeps the incident when its recovered email can't be queued", () => {
+        const sub = join(dir, "alerts");
+        mkdirSync(sub);
+        const o = { ...opts(), FACTORY_WATCHDOG_FROZEN_STREAK: join(sub, "streak") };
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), o);
+        run(stub(), o);
+        rmSync(join(dir, "frozen"));
+        chmodSync(sub, 0o555);
+        try {
+          const r = run(stub(), o);
+          assert.match(r.stderr, /can't queue the recovered email; keeping the incident open/);
+          assert.equal(existsSync(join(sub, "streak")), true);
+          assert.equal(existsSync(join(sub, "streak.alerted")), true);
+        } finally {
+          chmodSync(sub, 0o755);
+        }
+        run(stub(), o);
+        assert.equal(existsSync(join(sub, "streak")), false);
+        assert.match(subjects().at(-1), /recovered/);
+      });
+
+      it("sends at most 2 queued recovered emails per run", () => {
+        for (const n of [1, 2, 3]) {
+          writeFileSync(
+            join(dir, `tick-watchdog-node-timeouts.recovered-pending.100${n}.1`),
+            `2026-12-0${n} 10:00:00\nyes\n`,
+          );
+        }
+        run(stub(), opts());
+        assert.equal(subjects().length, 2);
+        assert.equal(pendings().length, 1);
+        run(stub(), opts());
+        assert.equal(subjects().length, 3);
+        assert.equal(pendings().length, 0);
+      });
+
+      it("retries queued recovered emails after a check that errored", () => {
+        freezeAndAlert();
+        run(stub(), { ...opts(), SEND_RC: "1" }); // recovered email fails
+        assert.equal(pendings().length, 1);
+        const failing = stub().replace(/exit 0$/, "exit 1");
+        run(failing, opts());
+        assert.equal(pendings().length, 0, "sent although the check errored");
+      });
+
       it("creates the streak file's directory", () => {
         const streak = join(dir, "missing", "deeper", "streak");
         writeFileSync(join(dir, "frozen"), "");
