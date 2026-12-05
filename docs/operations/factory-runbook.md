@@ -1791,7 +1791,7 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>[ -d /Volumes/DraftoFactory/drafto-factory ] || { echo $(date) build volume not mounted, skipping; exit 0; }; exec /bin/bash /Volumes/DraftoFactory/drafto-factory/scripts/factory-watchdog.sh</string>
+        <string>[ -d /Volumes/DraftoFactory/drafto-factory ] || { echo $(date) build volume not mounted, skipping; exit 0; }; exec /bin/bash /Users/jakub/code/drafto/scripts/factory-watchdog.sh</string>
     </array>
     <key>StartInterval</key>
     <integer>600</integer>
@@ -1801,6 +1801,8 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
     <string>/Users/jakub/code/drafto/logs/launchd-factory-watchdog-stderr.log</string>
     <key>EnvironmentVariables</key>
     <dict>
+        <key>FACTORY_WATCHDOG_FACTORY_ROOT</key>
+        <string>/Volumes/DraftoFactory/drafto-factory</string>
         <key>PATH</key>
         <string>/Users/jakub/.rbenv/shims:/Users/jakub/.local/bin:/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string>
         <key>HOME</key>
@@ -1810,7 +1812,19 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
 </plist>
 ```
 
-Optional `EnvironmentVariables`: `FACTORY_WATCHDOG_STUCK_MIN` (default `120`), `FACTORY_WATCHDOG_TIMEOUT_SEC` (the wrapper's cap on the node check, default `240`; keep it above 160), `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`) and `FACTORY_WATCHDOG=0` to switch it off. The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
+The wrapper runs from the primary checkout on the internal disk, and `FACTORY_WATCHDOG_FACTORY_ROOT` points it at the factory checkout. The node check runs that checkout's `tick-watchdog.mjs`, so it is updated by the factory's self-update, and the check's state and tree log stay in that checkout's `logs/factory/`. The wrapper sits on the internal disk because while a macOS prompt freezes the factory volume, bash can't even read a wrapper stored there ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)).
+
+Optional `EnvironmentVariables`:
+
+- `FACTORY_WATCHDOG_STUCK_MIN` (default `120`)
+- `FACTORY_WATCHDOG_TIMEOUT_SEC`: the wrapper's cap on the node check, default `240`. Keep it above 160.
+- `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`)
+- `FACTORY_WATCHDOG_FROZEN_ALERT_AFTER`: node timeouts in a row before the frozen-volume email, default `2`.
+- `FACTORY_WATCHDOG=0` switches the watchdog off.
+
+The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
+
+**When node itself is frozen.** If the node check times out in two runs in a row (about 20 min), the wrapper emails `Drafto factory frozen: a macOS prompt is waiting (since …)` once per incident. It sends through `/Users/jakub/code/drafto/scripts/lib/zoho-cli.mjs`, from `$HOME`, capped at 90 s. When a check finishes again it sends `Drafto factory recovered: …`. The streak and the "already alerted" marker are `logs/tick-watchdog-node-timeouts` and `logs/tick-watchdog-node-timeouts.alerted` in the primary checkout. A send that fails is retried on the next run. See [macOS removable-volume prompts](#macos-removable-volume-prompts-and-the-stable-claude-copy) for what to do.
 
 Load it and smoke-test it:
 
@@ -1840,6 +1854,72 @@ rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 ```
 
 `logs/factory/tick-watchdog.json`, `tick-watchdog.log` and the fallback `/Users/jakub/code/drafto/logs/tick-watchdog-state.json` can stay or go; nothing else reads them.
+
+### macOS removable-volume prompts and the stable claude copy
+
+**The symptom.** No factory tick for hours, and:
+
+- `launchd-factory-stdout.log` stops after a `self-update: synced` line.
+- `launchd-factory-watchdog-stderr.log` repeats `node check did not finish in 240s` or `…factory-watchdog.sh: Interrupted system call`.
+- The Mac mini's screen shows a prompt: "„<name>" wants access to files on a removable volume" ("chce uzyskać dostęp do plików na woluminie wymiennym").
+
+`/Volumes/DraftoFactory` is an external volume. Until someone answers such a prompt, every new access to it waits, so the factory, the watchdog's node check and the nightly run all stall. Click **Allow (Pozwól)**, and the tick carries on within seconds ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)).
+
+**Why it kept happening.** macOS keeps this grant per binary path, and Claude Code installs every release at a new path (`~/.local/share/claude/versions/<n>`). So after each update, the first unattended claude that touched an external volume asked again, and the prompt was named after the version ("2.1.337"). On 27 Nov, 1 Dec and 2–5 Dec 2026 that was the Useme scan (`pl.anderwald.useme-skan`), and the factory froze as a bystander, for 59 h the last time.
+
+**The fix: one stable copy.**
+
+- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. It copies only a binary signed by Anthropic (identifier `com.anthropic.claude-code`, team `Q6L2SF6YDW`), and replaces the file atomically.
+- `scripts/lib/claude-stable.sh` puts that dir first on PATH for the factory, support and nightly scripts, and sets `DISABLE_AUTOUPDATER=1`.
+- The Useme scan gets the same dir through its plist's PATH.
+- The grant for the stable path is clicked once, and it holds across updates, because every Anthropic build meets the code requirement macOS stored with it.
+
+**Install the sync job.** It runs from the primary checkout, so pull `main` there first. Then write `~/Library/LaunchAgents/eu.drafto.claude-stable-sync.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>eu.drafto.claude-stable-sync</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/jakub/code/drafto/scripts/claude-stable-sync.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>300</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>/Users/jakub</string>
+    </dict>
+</dict>
+</plist>
+```
+
+```bash
+plutil -lint ~/Library/LaunchAgents/eu.drafto.claude-stable-sync.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/eu.drafto.claude-stable-sync.plist
+tail -n 3 /Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log   # "synced … -> …/claude-stable/bin/claude"
+```
+
+**Jobs outside this repo.** Any other launchd job on the Mac mini that runs claude should put `/Users/jakub/.local/share/claude-stable/bin` first in its plist's `PATH` and set `DISABLE_AUTOUPDATER=1` there. Today that means `pl.anderwald.useme-skan`. Reload the job between its runs.
+
+**After rollout.** The first unattended claude from the stable path prompts once, this time naming "claude". Allow it. To check what macOS has granted, run this and look for `type=Create … identifier=/Users/jakub/.local/share/claude-stable/bin/claude`:
+
+```bash
+/usr/bin/log show --last 1d --predicate 'process == "tccd" AND eventMessage CONTAINS "Publishing <TCCDEvent" AND eventMessage CONTAINS "RemovableVolumes"' --style compact
+```
+
+After the next Claude Code release, the sync log shows a new `synced` line, and no prompt should follow. If one does, macOS didn't keep the grant across the file replacement. Then fall back to pinning: unload the sync job and update the copy by hand (`bash scripts/claude-stable-sync.sh`) at a moment when someone can click.
 
 ### Red or cancelled CI on a factory PR (self-healing)
 

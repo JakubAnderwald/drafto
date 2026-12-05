@@ -1073,14 +1073,19 @@ describe("factory-watchdog.sh", () => {
     assert.equal(r.status, 0, r.stderr);
   });
 
-  it("never kills anything but its own node child", () => {
+  it("never kills anything but its own children (the node check, an alert's send)", () => {
     const kills = code.split("\n").filter((l) => /\bkill\b/.test(l));
     assert.ok(kills.length >= 1, "the timeout kill exists");
     for (const line of kills) {
-      assert.match(line, /kill -(?:0|KILL) "\$NODE_PID"/, `unexpected kill: ${line.trim()}`);
+      assert.match(
+        line,
+        /kill -(?:0|KILL) "\$(?:NODE_PID|SEND_PID)"/,
+        `unexpected kill: ${line.trim()}`,
+      );
     }
     assert.doesNotMatch(code, /\bpkill\b|\bkillall\b/);
     assert.match(code, /&\nNODE_PID=\$!/, "NODE_PID is the node check it just started");
+    assert.match(code, /&\n {2}SEND_PID=\$!/, "SEND_PID is the zoho-cli send it just started");
     assert.match(code, /_pid_alive\(\) \{ ps -p "\$1"/, "foreign pids are probed with ps");
   });
 
@@ -1163,6 +1168,102 @@ describe("factory-watchdog.sh", () => {
       const r = run(`touch ${JSON.stringify(marker)}`, { FACTORY_WATCHDOG: "0" });
       assert.equal(r.status, 0);
       assert.equal(existsSync(marker), false);
+    });
+
+    it("runs the check from FACTORY_WATCHDOG_FACTORY_ROOT and keeps its logs there", () => {
+      const argsFile = join(dir, "args");
+      const root = join(dir, "factory");
+      const r = run(`echo "$@" > ${JSON.stringify(argsFile)}; exit 0`, {
+        FACTORY_WATCHDOG_FACTORY_ROOT: root,
+        FACTORY_WATCHDOG_LOG: "",
+        FACTORY_WATCHDOG_STATE: "",
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const args = readFileSync(argsFile, "utf8");
+      assert.ok(args.startsWith(`${root}/scripts/lib/tick-watchdog.mjs check`), args);
+      assert.ok(args.includes(`--state-file ${root}/logs/factory/tick-watchdog.json`), args);
+      assert.ok(args.includes(`--log-file ${root}/logs/factory/tick-watchdog.log`), args);
+    });
+
+    // ADR-0115: node blocked by a macOS prompt can't email, so the wrapper does,
+    // through a zoho-cli on the internal disk.
+    describe("frozen-volume alert", () => {
+      // The node stub: a zoho-cli send is recorded (and exits SEND_RC); the
+      // check hangs while <dir>/frozen exists, else exits 0.
+      function stub() {
+        const sends = JSON.stringify(join(dir, "sends"));
+        const frozen = JSON.stringify(join(dir, "frozen"));
+        return [
+          'if [[ "$1" == *zoho-cli.mjs ]]; then',
+          // node <zoho-cli> send --to <to> --subject <s> --body-file <f>
+          `  { echo "SUBJECT: $6"; echo "TO: $4"; cat "$8"; echo "---"; } >> ${sends}`,
+          '  echo "cwd=$PWD" >> ' + sends,
+          `  exit "\${SEND_RC:-0}"`,
+          "fi",
+          `if [[ -e ${frozen} ]]; then exec sleep 30; fi`,
+          "exit 0",
+        ].join("\n");
+      }
+      const opts = () => ({
+        FACTORY_WATCHDOG_TIMEOUT_SEC: "1",
+        FACTORY_WATCHDOG_ZOHO_CLI: join(dir, "lib", "zoho-cli.mjs"),
+        SUPPORT_ADMIN_EMAIL: "ops@example.test",
+      });
+      const sends = () =>
+        existsSync(join(dir, "sends")) ? readFileSync(join(dir, "sends"), "utf8") : "";
+      const subjects = () => sends().match(/^SUBJECT: .*$/gm) ?? [];
+
+      it("emails once from the second timeout in a row, then once on recovery", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        assert.equal(run(stub(), opts()).status, 0);
+        assert.deepEqual(subjects(), [], "no email after a single timeout");
+        assert.equal(
+          readFileSync(join(dir, "tick-watchdog-node-timeouts"), "utf8").split("\n")[0],
+          "1",
+        );
+
+        const r2 = run(stub(), opts());
+        assert.equal(r2.status, 0, r2.stderr);
+        assert.equal(subjects().length, 1);
+        assert.match(subjects()[0], /Drafto factory frozen: a macOS prompt is waiting/);
+        assert.match(sends(), /removable volume/);
+        assert.match(sends(), /click Allow/);
+        assert.match(sends(), new RegExp(`cwd=${dir}`), "sent from $HOME, not the factory volume");
+        assert.match(r2.stderr, /emailed the frozen-volume alert after 2 node timeouts/);
+
+        assert.equal(run(stub(), opts()).status, 0);
+        assert.equal(subjects().length, 1, "one alert per incident");
+
+        rmSync(join(dir, "frozen"));
+        assert.equal(run(stub(), opts()).status, 0);
+        assert.equal(subjects().length, 2);
+        assert.match(subjects()[1], /Drafto factory recovered/);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts")), false);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), false);
+
+        assert.equal(run(stub(), opts()).status, 0);
+        assert.equal(subjects().length, 2, "nothing more once recovered");
+      });
+
+      it("retries an alert that could not be sent", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        const r = run(stub(), { ...opts(), SEND_RC: "1" });
+        assert.match(r.stderr, /could not be sent; retrying next run/);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), false);
+        run(stub(), opts());
+        assert.equal(subjects().length, 2, "the failed send and its retry");
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), true);
+      });
+
+      it("a recovery with no alert sent clears the streak quietly", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        rmSync(join(dir, "frozen"));
+        run(stub(), opts());
+        assert.deepEqual(subjects(), []);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts")), false);
+      });
     });
   });
 });

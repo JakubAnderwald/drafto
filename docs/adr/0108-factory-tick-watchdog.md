@@ -1,6 +1,6 @@
 # 0108 — A Separate Watchdog Alerts on a Stuck Factory Tick, and Never Kills It
 
-- **Status**: Accepted
+- **Status**: Accepted. Extended by [0115](./0115-unattended-claude-stable-path.md): the wrapper runs from the internal disk and emails on its own when the node check keeps timing out.
 - **Date**: 2026-11-28
 - **Authors**: Jakub Anderwald, with Claude Code
 
