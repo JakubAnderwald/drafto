@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1212,6 +1213,16 @@ describe("factory-watchdog.sh", () => {
       const sends = () =>
         existsSync(join(dir, "sends")) ? readFileSync(join(dir, "sends"), "utf8") : "";
       const subjects = () => sends().match(/^SUBJECT: .*$/gm) ?? [];
+      const pendings = () =>
+        readdirSync(dir).filter((f) =>
+          f.startsWith("tick-watchdog-node-timeouts.recovered-pending."),
+        );
+      const freezeAndAlert = () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        run(stub(), opts());
+        rmSync(join(dir, "frozen"));
+      };
 
       it("emails once from the second timeout in a row, then once on recovery", () => {
         writeFileSync(join(dir, "frozen"), "");
@@ -1265,17 +1276,17 @@ describe("factory-watchdog.sh", () => {
         const r = run(stub(), { ...opts(), SEND_RC: "1" });
         assert.match(r.stderr, /recovered email could not be sent; retrying next run/);
         assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), false);
-        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.recovered-pending")), true);
+        assert.equal(pendings().length, 1);
 
         writeFileSync(join(dir, "frozen"), "");
         run(stub(), opts());
         run(stub(), opts());
-        const frozen = subjects().filter((x) => /frozen/.test(x));
+        const frozen = subjects().filter((x) => /Drafto factory frozen/.test(x));
         assert.equal(frozen.length, 2, "freeze 2 is alerted too");
 
         rmSync(join(dir, "frozen"));
         run(stub(), opts());
-        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.recovered-pending")), false);
+        assert.equal(pendings().length, 0);
         assert.match(subjects().at(-1), /recovered/);
       });
 
@@ -1296,6 +1307,41 @@ describe("factory-watchdog.sh", () => {
         // Release the orphaned writer: it gets the line it was trying to write.
         const drained = spawnSync("cat", [fifo], { encoding: "utf8", timeout: 5_000 });
         assert.match(drained.stdout, /node check did not finish in 1s/);
+      });
+
+      it("keeps each unsent recovered email until its own send succeeds", () => {
+        freezeAndAlert();
+        run(stub(), { ...opts(), SEND_RC: "1" }); // incident 1's recovery fails
+        freezeAndAlert(); // incident 2: its alert goes out (SEND_RC unset)
+        // incident 2 completes; both recovered emails fail this time
+        run(stub(), { ...opts(), SEND_RC: "1" });
+        assert.equal(pendings().length, 2, "one pending file per incident");
+        run(stub(), opts());
+        assert.equal(pendings().length, 0);
+        const recovered = subjects().filter((x) => /recovered/.test(x));
+        // 1 failed + 2 failed + 2 sent
+        assert.equal(recovered.length, 5);
+      });
+
+      it("a check that errored doesn't count as a recovery", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        run(stub(), opts());
+        rmSync(join(dir, "frozen"));
+        const failing = stub().replace(/exit 0$/, "exit 1");
+        const r = run(failing, opts());
+        assert.match(r.stderr, /check itself failed \(rc=1\)/);
+        assert.equal(subjects().filter((x) => /recovered/.test(x)).length, 0);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), true);
+        run(stub(), opts());
+        assert.equal(subjects().filter((x) => /recovered/.test(x)).length, 1);
+      });
+
+      it("creates the streak file's directory", () => {
+        const streak = join(dir, "missing", "deeper", "streak");
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), { ...opts(), FACTORY_WATCHDOG_FROZEN_STREAK: streak });
+        assert.equal(readFileSync(streak, "utf8").split("\n")[0], "1");
       });
 
       it("a recovery with no alert sent clears the streak quietly", () => {

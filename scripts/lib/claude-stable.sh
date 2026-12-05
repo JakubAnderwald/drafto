@@ -39,7 +39,8 @@ prefer_stable_claude() {
   fi
   # Move the dir to the front, dropping any copy of it further down.
   local rest=":$PATH:"
-  rest="${rest//:$CLAUDE_STABLE_DIR:/:}"
+  # Quoted, so the dir is matched literally, never as a glob pattern.
+  rest="${rest//":$CLAUDE_STABLE_DIR:"/:}"
   rest="${rest#:}"
   rest="${rest%:}"
   export PATH="$CLAUDE_STABLE_DIR${rest:+:$rest}"

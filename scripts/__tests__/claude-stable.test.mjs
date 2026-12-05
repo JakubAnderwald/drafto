@@ -163,6 +163,16 @@ describe("claude-stable-sync.sh", () => {
     },
   );
 
+  it("never keeps a copy silently because it equals an unverified source", () => {
+    const src = writeVersion("2.1.335", "build-335");
+    pointInstallerAt(src);
+    mkdirSync(destDir, { recursive: true });
+    writeFileSync(join(destDir, "claude"), "build-335");
+    const r = run({ FAKE_CS_VERIFY: "3" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /REFUSED/);
+  });
+
   it("exits 0 with a note when there is no installed claude", () => {
     const r = run();
     assert.equal(r.status, 0, r.stderr);
@@ -182,6 +192,14 @@ describe("lib/claude-stable.sh prefer_stable_claude", () => {
   let home;
   let stable;
 
+  // A factory session exports DISABLE_AUTOUPDATER=1 itself; the tests must not
+  // inherit it.
+  function helperEnv(extra) {
+    const env = hermeticEnv({ HOME: home, ...extra });
+    if (!("DISABLE_AUTOUPDATER" in extra)) delete env.DISABLE_AUTOUPDATER;
+    return env;
+  }
+
   // Runs the helper in a clean bash and prints PATH and DISABLE_AUTOUPDATER.
   function prefer(path, extra = {}) {
     const r = spawnSync(
@@ -191,7 +209,7 @@ describe("lib/claude-stable.sh prefer_stable_claude", () => {
         `set -euo pipefail; export PATH=${JSON.stringify(path)}; source ${JSON.stringify(helperPath)}; ` +
           `prefer_stable_claude; echo "$PATH"; echo "\${DISABLE_AUTOUPDATER:-unset}"`,
       ],
-      { encoding: "utf8", env: hermeticEnv({ HOME: home, ...extra }) },
+      { encoding: "utf8", env: helperEnv(extra) },
     );
     assert.equal(r.status, 0, r.stderr);
     const [outPath, autoupdater] = r.stdout.trim().split("\n");
@@ -244,6 +262,14 @@ describe("lib/claude-stable.sh prefer_stable_claude", () => {
     const out = prefer(`${home}/.local/bin/:/usr/bin:/bin`);
     assert.equal(out.path, `${stable}:${home}/.local/bin/:/usr/bin:/bin`);
     assert.equal(out.autoupdater, "1");
+  });
+
+  it("matches the stable dir literally, never as a glob pattern", () => {
+    const odd = join(dir, "claude[12]");
+    exe(join(odd, "claude"));
+    mkdirSync(join(dir, "claude1"));
+    const out = prefer(`${home}/.local/bin:${dir}/claude1:/usr/bin`, { CLAUDE_STABLE_DIR: odd });
+    assert.equal(out.path, `${odd}:${home}/.local/bin:${dir}/claude1:/usr/bin`);
   });
 
   it("honours CLAUDE_STABLE_DIR", () => {

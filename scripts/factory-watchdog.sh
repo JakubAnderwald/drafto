@@ -65,7 +65,8 @@ TIMEOUT_SEC="${FACTORY_WATCHDOG_TIMEOUT_SEC:-240}"
 # Frozen-volume alert (ADR-0115): its bookkeeping lives on the internal disk too.
 FROZEN_STREAK_FILE="${FACTORY_WATCHDOG_FROZEN_STREAK:-$(dirname "$STDOUT_LOG")/tick-watchdog-node-timeouts}"
 FROZEN_ALERTED_FILE="$FROZEN_STREAK_FILE.alerted"
-FROZEN_RECOVERED_PENDING="$FROZEN_STREAK_FILE.recovered-pending"
+# One file per alerted incident whose "recovered" email hasn't gone out yet.
+FROZEN_RECOVERED_PREFIX="$FROZEN_STREAK_FILE.recovered-pending."
 FROZEN_ALERT_AFTER="${FACTORY_WATCHDOG_FROZEN_ALERT_AFTER:-2}"
 ZOHO_CLI="${FACTORY_WATCHDOG_ZOHO_CLI:-$PRIMARY_ROOT/scripts/lib/zoho-cli.mjs}"
 SEND_TIMEOUT_SEC="${FACTORY_WATCHDOG_SEND_TIMEOUT_SEC:-90}"
@@ -139,7 +140,10 @@ _frozen_timeout() {
   [[ "$count" =~ ^[0-9]+$ ]] || count=0
   [[ -n "$since" ]] || since="$(_ts)"
   count=$((count + 1))
-  { printf '%s\n%s\n' "$count" "$since" >"$FROZEN_STREAK_FILE"; } 2>/dev/null || true
+  if ! { mkdir -p "$(dirname "$FROZEN_STREAK_FILE")" &&
+    printf '%s\n%s\n' "$count" "$since" >"$FROZEN_STREAK_FILE"; } 2>/dev/null; then
+    echo "[$(_ts)] tick-watchdog: can't write $FROZEN_STREAK_FILE; the frozen-volume alert can't count timeouts" >&2
+  fi
   ((count >= FROZEN_ALERT_AFTER)) || return 0
   [[ -e "$FROZEN_ALERTED_FILE" ]] && return 0
 
@@ -164,28 +168,31 @@ If it names a versioned build (…/claude/versions/<n>), that job doesn't use th
   fi
 }
 
-# Called after the node check finished: close an open streak at once, so a
-# new freeze is alerted afresh, and send the "recovered" email when one was
-# alerted. A recovered email that fails stays pending on its own marker and is
-# retried; it never holds back the next freeze's alert.
+# Called after a check that completed (rc 0 or 3): close an open streak at
+# once, so a new freeze is alerted afresh, and send a "recovered" email for
+# each alerted incident. Each incident's recovered email has its own pending
+# file, removed only once that email is sent; a failed one is retried and never
+# holds back another incident's alert or recovery.
 _frozen_recovered() {
   if [[ -e "$FROZEN_STREAK_FILE" ]]; then
     if [[ -e "$FROZEN_ALERTED_FILE" ]]; then
       local since=""
       { read -r _ && read -r since; } <"$FROZEN_STREAK_FILE" 2>/dev/null || true
-      { echo "${since:-an unknown time}" >"$FROZEN_RECOVERED_PENDING"; } 2>/dev/null || true
+      { echo "${since:-an unknown time}" >"$FROZEN_RECOVERED_PREFIX$(date +%s).$$"; } 2>/dev/null || true
     fi
     rm -f "$FROZEN_STREAK_FILE" "$FROZEN_ALERTED_FILE" 2>/dev/null || true
   fi
-  [[ -e "$FROZEN_RECOVERED_PENDING" ]] || return 0
-  local since
-  since=$(cat "$FROZEN_RECOVERED_PENDING" 2>/dev/null || echo "an unknown time")
-  if _send_email "Drafto factory recovered: the watchdog's check runs again" \
-    "The factory watchdog's check finished again at $(_ts), after timing out since $since. The factory volume is answering, and ticks resume on their own."; then
-    rm -f "$FROZEN_RECOVERED_PENDING" 2>/dev/null || true
-  else
-    echo "[$(_ts)] tick-watchdog: the recovered email could not be sent; retrying next run" >&2
-  fi
+  local pending since
+  for pending in "$FROZEN_RECOVERED_PREFIX"*; do
+    [[ -e "$pending" ]] || continue
+    since=$(cat "$pending" 2>/dev/null || echo "an unknown time")
+    if _send_email "Drafto factory recovered: the watchdog's check runs again (frozen since $since)" \
+      "The factory watchdog's check finished again at $(_ts), after timing out since $since. The factory volume is answering, and ticks resume on their own."; then
+      rm -f "$pending" 2>/dev/null || true
+    else
+      echo "[$(_ts)] tick-watchdog: the recovered email could not be sent; retrying next run" >&2
+    fi
+  done
 }
 
 # Everything that touches the factory volume runs in this child, under the
@@ -235,7 +242,11 @@ done
 
 _rc=0
 wait "$NODE_PID" || _rc=$?
-_frozen_recovered
+# Only a check that completed proves the volume answers: 0 (all fine) or 3 (it
+# found a stuck tick). A launch or check error keeps an open incident open.
+if [[ "$_rc" == 0 || "$_rc" == 3 ]]; then
+  _frozen_recovered
+fi
 case "$_rc" in
   0) ;;
   3) echo "[$(_ts)] tick-watchdog: a factory tick is stuck (details on the line above)" >&2 ;;

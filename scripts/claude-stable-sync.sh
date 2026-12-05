@@ -51,14 +51,16 @@ if [[ -z "$src" || ! -f "$src" || ! -x "$src" ]]; then
   exit 0
 fi
 
-dest="$DEST_DIR/claude"
-if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
-  exit 0 # already current: the common case, kept silent
-fi
-
+# Verified on every run, before the "already current" shortcut: a copy is
+# only ever trusted because the binary it equals passes the check now.
 if ! anthropic_signed "$src"; then
   log "REFUSED $src: not signed by Anthropic ($EXPECTED_ID, team $EXPECTED_TEAM); keeping the current copy"
   exit 1
+fi
+
+dest="$DEST_DIR/claude"
+if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
+  exit 0 # already current: the common case, kept silent
 fi
 
 umask 022
