@@ -1079,7 +1079,7 @@ describe("factory-watchdog.sh", () => {
     for (const line of kills) {
       assert.match(
         line,
-        /kill -(?:0|KILL) "\$(?:NODE_PID|SEND_PID)"/,
+        /kill -(?:0|KILL) "\$(?:NODE_PID|SEND_PID|LOG_PID)"/,
         `unexpected kill: ${line.trim()}`,
       );
     }
@@ -1254,6 +1254,48 @@ describe("factory-watchdog.sh", () => {
         run(stub(), opts());
         assert.equal(subjects().length, 2, "the failed send and its retry");
         assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), true);
+      });
+
+      it("a failed recovered email never holds back the next freeze's alert", () => {
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        run(stub(), opts());
+        assert.equal(subjects().length, 1, "freeze 1 alerted");
+        rmSync(join(dir, "frozen"));
+        const r = run(stub(), { ...opts(), SEND_RC: "1" });
+        assert.match(r.stderr, /recovered email could not be sent; retrying next run/);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.alerted")), false);
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.recovered-pending")), true);
+
+        writeFileSync(join(dir, "frozen"), "");
+        run(stub(), opts());
+        run(stub(), opts());
+        const frozen = subjects().filter((x) => /frozen/.test(x));
+        assert.equal(frozen.length, 2, "freeze 2 is alerted too");
+
+        rmSync(join(dir, "frozen"));
+        run(stub(), opts());
+        assert.equal(existsSync(join(dir, "tick-watchdog-node-timeouts.recovered-pending")), false);
+        assert.match(subjects().at(-1), /recovered/);
+      });
+
+      it("a log on the frozen volume can't hold the run (or its lock)", () => {
+        // A FIFO with no reader blocks a writer the way a frozen volume does.
+        const fifo = join(dir, "frozen-log");
+        assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+        writeFileSync(join(dir, "frozen"), "");
+        const started = Date.now();
+        const r = run(stub(), { ...opts(), FACTORY_WATCHDOG_LOG: fifo });
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(Date.now() - started < 20_000, "the run ended despite the blocked log write");
+        assert.equal(existsSync(join(dir, "self.lock")), false, "the lock is released");
+        assert.equal(
+          readFileSync(join(dir, "tick-watchdog-node-timeouts"), "utf8").split("\n")[0],
+          "1",
+        );
+        // Release the orphaned writer: it gets the line it was trying to write.
+        const drained = spawnSync("cat", [fifo], { encoding: "utf8", timeout: 5_000 });
+        assert.match(drained.stdout, /node check did not finish in 1s/);
       });
 
       it("a recovery with no alert sent clears the streak quietly", () => {

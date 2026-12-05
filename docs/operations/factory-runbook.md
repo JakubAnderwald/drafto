@@ -1791,7 +1791,7 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>[ -d /Volumes/DraftoFactory/drafto-factory ] || { echo $(date) build volume not mounted, skipping; exit 0; }; exec /bin/bash /Users/jakub/code/drafto/scripts/factory-watchdog.sh</string>
+        <string>/sbin/mount | /usr/bin/grep -q ' on /Volumes/DraftoFactory (' || { echo $(date) build volume not mounted, skipping; exit 0; }; exec /bin/bash /Users/jakub/code/drafto/scripts/factory-watchdog.sh</string>
     </array>
     <key>StartInterval</key>
     <integer>600</integer>
@@ -1812,7 +1812,7 @@ One email per stuck tick. The tick's signature is its pid plus the lock's start 
 </plist>
 ```
 
-The wrapper runs from the primary checkout on the internal disk, and `FACTORY_WATCHDOG_FACTORY_ROOT` points it at the factory checkout. The node check runs that checkout's `tick-watchdog.mjs`, so it is updated by the factory's self-update, and the check's state and tree log stay in that checkout's `logs/factory/`. The wrapper sits on the internal disk because while a macOS prompt freezes the factory volume, bash can't even read a wrapper stored there ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)).
+The wrapper runs from the primary checkout on the internal disk, and `FACTORY_WATCHDOG_FACTORY_ROOT` points it at the factory checkout. The node check runs that checkout's `tick-watchdog.mjs`, so it is updated by the factory's self-update, and the check's state and tree log stay in that checkout's `logs/factory/`. The wrapper sits on the internal disk because while a macOS prompt freezes the factory volume, bash can't even read a wrapper stored there ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)). For the same reason, the "is the volume mounted" gate reads the mount table rather than the volume. Inside the wrapper, every access to the volume (the log directory, the node check, the timeout's log line) runs in a child with a time limit, so a frozen volume can't hold the run or its lock.
 
 Optional `EnvironmentVariables`:
 
@@ -1824,7 +1824,7 @@ Optional `EnvironmentVariables`:
 
 The recipient is `SUPPORT_ADMIN_EMAIL` from `~/drafto-secrets/support-env.sh`, as for the loop.
 
-**When node itself is frozen.** If the node check times out in two runs in a row (about 20 min), the wrapper emails `Drafto factory frozen: a macOS prompt is waiting (since …)` once per incident. It sends through `/Users/jakub/code/drafto/scripts/lib/zoho-cli.mjs`, from `$HOME`, capped at 90 s. When a check finishes again it sends `Drafto factory recovered: …`. The streak and the "already alerted" marker are `logs/tick-watchdog-node-timeouts` and `logs/tick-watchdog-node-timeouts.alerted` in the primary checkout. A send that fails is retried on the next run. See [macOS removable-volume prompts](#macos-removable-volume-prompts-and-the-stable-claude-copy) for what to do.
+**When node itself is frozen.** If the node check times out in two runs in a row, the wrapper emails `Drafto factory frozen: a macOS prompt is waiting (since …)` once per incident. It sends through `/Users/jakub/code/drafto/scripts/lib/zoho-cli.mjs`, from `$HOME`, capped at 90 s. When a check finishes again it sends `Drafto factory recovered: …`. The streak and the "already alerted" marker are `logs/tick-watchdog-node-timeouts` and `logs/tick-watchdog-node-timeouts.alerted` in the primary checkout. The email arrives with the second timed-out run: about 15–30 min into a freeze, because a run that times out takes 4 min and launchd starts the next one 10 min after the last start, skipping a start while a run is still going. A send that fails is retried on the next run. A "recovered" email that fails stays pending in `logs/tick-watchdog-node-timeouts.recovered-pending` and is retried, without holding back the alert for a later freeze. See [macOS removable-volume prompts](#macos-removable-volume-prompts-and-the-stable-claude-copy) for what to do.
 
 Load it and smoke-test it:
 
@@ -1869,7 +1869,7 @@ rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 
 **The fix: one stable copy.**
 
-- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. It copies only a binary signed by Anthropic (identifier `com.anthropic.claude-code`, team `Q6L2SF6YDW`), and replaces the file atomically.
+- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. It copies only a binary that `codesign --verify --strict` accepts against a fixed requirement (identifier `com.anthropic.claude-code`, Apple anchor, team `Q6L2SF6YDW`), never against the requirement the binary declares about itself. It replaces the file atomically.
 - `scripts/lib/claude-stable.sh` puts that dir first on PATH for the factory, support and nightly scripts, and sets `DISABLE_AUTOUPDATER=1`.
 - The Useme scan gets the same dir through its plist's PATH.
 - The grant for the stable path is clicked once, and it holds across updates, because every Anthropic build meets the code requirement macOS stored with it.

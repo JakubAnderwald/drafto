@@ -28,10 +28,9 @@ const scripts = resolve(here, "..");
 const syncPath = join(scripts, "claude-stable-sync.sh");
 const helperPath = join(scripts, "lib", "claude-stable.sh");
 
-const GOOD_REQ =
-  'designated => identifier "com.anthropic.claude-code" and anchor apple generic and ' +
-  "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and " +
-  "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and " +
+// The fixed requirement the sync must verify against (never the binary's own).
+const REQUIREMENT =
+  '=identifier "com.anthropic.claude-code" and anchor apple generic and ' +
   "certificate leaf[subject.OU] = Q6L2SF6YDW";
 
 describe("claude-stable-sync.sh", () => {
@@ -54,7 +53,7 @@ describe("claude-stable-sync.sh", () => {
     symlinkSync(target, link);
   }
 
-  // A codesign stand-in: --verify exits FAKE_CS_VERIFY, -d -r- prints FAKE_CS_REQ.
+  // A codesign stand-in: records its args; --verify --strict -R exits FAKE_CS_VERIFY.
   function run(extraEnv = {}) {
     return spawnSync("/bin/bash", [syncPath], {
       encoding: "utf8",
@@ -64,7 +63,6 @@ describe("claude-stable-sync.sh", () => {
         CLAUDE_STABLE_DIR: destDir,
         CLAUDE_STABLE_CODESIGN: codesign,
         FAKE_CS_VERIFY: "0",
-        FAKE_CS_REQ: GOOD_REQ,
         ...extraEnv,
       }),
     });
@@ -82,8 +80,8 @@ describe("claude-stable-sync.sh", () => {
       codesign,
       [
         "#!/bin/bash",
-        'if [[ "$1" == "--verify" ]]; then exit "${FAKE_CS_VERIFY:-0}"; fi',
-        'if [[ "$1" == "-d" ]]; then echo "Executable=${@: -1}" >&2; echo "$FAKE_CS_REQ"; exit 0; fi',
+        `printf '%s\\n' "$*" >> ${JSON.stringify(join(dir, "codesign-calls"))}`,
+        'if [[ "$1 $2 $3" == "--verify --strict -R" ]]; then exit "${FAKE_CS_VERIFY:-0}"; fi',
         "exit 2",
       ].join("\n"),
     );
@@ -128,26 +126,42 @@ describe("claude-stable-sync.sh", () => {
     assert.deepEqual(readdirSync(destDir), ["claude"], "no temp file is left behind");
   });
 
-  for (const [label, env] of [
-    ["an unsigned or tampered binary", { FAKE_CS_VERIFY: "1" }],
-    [
-      "another identifier",
-      { FAKE_CS_REQ: GOOD_REQ.replace("com.anthropic.claude-code", "com.evil.claude") },
-    ],
-    ["another team", { FAKE_CS_REQ: GOOD_REQ.replace("Q6L2SF6YDW", "AAAAAAAAAA") }],
-    ["an ad-hoc signature", { FAKE_CS_REQ: 'designated => cdhash H"0123"' }],
-  ]) {
-    it(`refuses ${label} and keeps the current copy`, () => {
-      pointInstallerAt(writeVersion("2.1.335", "build-335"));
-      assert.equal(run().status, 0);
-      pointInstallerAt(writeVersion("2.1.337", "build-337"));
-      const r = run(env);
-      assert.equal(r.status, 1);
-      assert.match(r.stdout, /REFUSED/);
-      assert.equal(readFileSync(join(destDir, "claude"), "utf8"), "build-335");
-      assert.deepEqual(readdirSync(destDir), ["claude"]);
-    });
-  }
+  it("verifies the source and the copy against Anthropic's fixed requirement", () => {
+    pointInstallerAt(writeVersion("2.1.335", "build-335"));
+    assert.equal(run().status, 0);
+    const calls = readFileSync(join(dir, "codesign-calls"), "utf8").trim().split("\n");
+    assert.equal(calls.length, 2, "the source, then the copy before it is renamed into place");
+    for (const call of calls) {
+      assert.ok(call.startsWith(`--verify --strict -R ${REQUIREMENT} `), call);
+    }
+    assert.ok(calls[0].endsWith("/versions/2.1.335"), calls[0]);
+    assert.match(calls[1], /claude-stable\/bin\/\.claude\.tmp\.\d+$/);
+  });
+
+  it("refuses a binary that fails the requirement and keeps the current copy", () => {
+    pointInstallerAt(writeVersion("2.1.335", "build-335"));
+    assert.equal(run().status, 0);
+    pointInstallerAt(writeVersion("2.1.337", "build-337"));
+    const r = run({ FAKE_CS_VERIFY: "3" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /REFUSED/);
+    assert.equal(readFileSync(join(destDir, "claude"), "utf8"), "build-335");
+    assert.deepEqual(readdirSync(destDir), ["claude"]);
+  });
+
+  it(
+    "with the real codesign, refuses an Apple-signed binary that is not Anthropic's",
+    {
+      skip: process.platform !== "darwin" && "macOS only",
+    },
+    () => {
+      pointInstallerAt("/bin/ls");
+      const r = run({ CLAUDE_STABLE_CODESIGN: "/usr/bin/codesign" });
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stdout, /REFUSED \/bin\/ls/);
+      assert.equal(existsSync(join(destDir, "claude")), false);
+    },
+  );
 
   it("exits 0 with a note when there is no installed claude", () => {
     const r = run();
@@ -223,6 +237,13 @@ describe("lib/claude-stable.sh prefer_stable_claude", () => {
     const out = prefer(`${dir}/stub:${home}/.local/bin:/usr/bin:/bin`);
     assert.equal(out.path, `${dir}/stub:${home}/.local/bin:/usr/bin:/bin`);
     assert.equal(out.autoupdater, "unset");
+  });
+
+  it("recognises the installer's claude through a trailing slash on its PATH entry", () => {
+    exe(join(stable, "claude"));
+    const out = prefer(`${home}/.local/bin/:/usr/bin:/bin`);
+    assert.equal(out.path, `${stable}:${home}/.local/bin/:/usr/bin:/bin`);
+    assert.equal(out.autoupdater, "1");
   });
 
   it("honours CLAUDE_STABLE_DIR", () => {

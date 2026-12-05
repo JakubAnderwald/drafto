@@ -12,9 +12,11 @@
 # every Anthropic build satisfies, so replacing the file in place keeps it.
 #
 # The copy is made only from a binary that passes `codesign --verify --strict`
-# with Anthropic's designated requirement (identifier com.anthropic.claude-code,
-# team Q6L2SF6YDW). Anything else is refused: it would not match the stored
-# grant, and nothing else may land first on the factory's PATH.
+# against a FIXED requirement: identifier com.anthropic.claude-code, an Apple
+# anchor, and Anthropic's Developer ID team Q6L2SF6YDW. Never the requirement
+# the binary declares about itself, which a forged binary could write so that
+# it passes. Anything else is refused: it would not match the stored grant,
+# and nothing else may land first on the factory's PATH.
 #
 # The file is replaced atomically (copy to a temp name, verify, rename), so a
 # claude already running from the old copy keeps its inode.
@@ -29,6 +31,8 @@ DEST_DIR="${CLAUDE_STABLE_DIR:-$HOME/.local/share/claude-stable/bin}"
 CODESIGN="${CLAUDE_STABLE_CODESIGN:-/usr/bin/codesign}"
 EXPECTED_ID="com.anthropic.claude-code"
 EXPECTED_TEAM="Q6L2SF6YDW"
+# codesign's inline requirement syntax: a leading "=" means the text itself.
+REQUIREMENT="=identifier \"$EXPECTED_ID\" and anchor apple generic and certificate leaf[subject.OU] = $EXPECTED_TEAM"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] claude-stable-sync: $*"; }
 
@@ -36,14 +40,9 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] claude-stable-sync: $*"; }
 # prompt it exists to avoid.
 cd "$HOME"
 
-# Does <file> carry Anthropic's signature and designated requirement?
+# Is <file> validly signed AND does it satisfy Anthropic's fixed requirement?
 anthropic_signed() {
-  local file="$1" req
-  "$CODESIGN" --verify --strict "$file" >/dev/null 2>&1 || return 1
-  req=$("$CODESIGN" -d -r- "$file" 2>&1) || return 1
-  [[ "$req" == *"identifier \"$EXPECTED_ID\""* ]] || return 1
-  [[ "$req" == *"anchor apple generic"* ]] || return 1
-  [[ "$req" == *"certificate leaf[subject.OU] = $EXPECTED_TEAM"* ]] || return 1
+  "$CODESIGN" --verify --strict -R "$REQUIREMENT" "$1" >/dev/null 2>&1
 }
 
 src=$(readlink -f "$SRC_LINK" 2>/dev/null || true)

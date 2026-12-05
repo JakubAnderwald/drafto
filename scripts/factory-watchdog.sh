@@ -65,6 +65,7 @@ TIMEOUT_SEC="${FACTORY_WATCHDOG_TIMEOUT_SEC:-240}"
 # Frozen-volume alert (ADR-0115): its bookkeeping lives on the internal disk too.
 FROZEN_STREAK_FILE="${FACTORY_WATCHDOG_FROZEN_STREAK:-$(dirname "$STDOUT_LOG")/tick-watchdog-node-timeouts}"
 FROZEN_ALERTED_FILE="$FROZEN_STREAK_FILE.alerted"
+FROZEN_RECOVERED_PENDING="$FROZEN_STREAK_FILE.recovered-pending"
 FROZEN_ALERT_AFTER="${FACTORY_WATCHDOG_FROZEN_ALERT_AFTER:-2}"
 ZOHO_CLI="${FACTORY_WATCHDOG_ZOHO_CLI:-$PRIMARY_ROOT/scripts/lib/zoho-cli.mjs}"
 SEND_TIMEOUT_SEC="${FACTORY_WATCHDOG_SEND_TIMEOUT_SEC:-90}"
@@ -163,42 +164,69 @@ If it names a versioned build (…/claude/versions/<n>), that job doesn't use th
   fi
 }
 
-# Called after the node check finished: close an open streak.
+# Called after the node check finished: close an open streak at once, so a
+# new freeze is alerted afresh, and send the "recovered" email when one was
+# alerted. A recovered email that fails stays pending on its own marker and is
+# retried; it never holds back the next freeze's alert.
 _frozen_recovered() {
-  [[ -e "$FROZEN_STREAK_FILE" ]] || return 0
-  if [[ -e "$FROZEN_ALERTED_FILE" ]]; then
-    local since=""
-    { read -r _ && read -r since; } <"$FROZEN_STREAK_FILE" 2>/dev/null || true
-    if ! _send_email "Drafto factory recovered: the watchdog's check runs again" \
-      "The factory watchdog's check finished again at $(_ts), after timing out since ${since:-an unknown time}. The factory volume is answering, and ticks resume on their own."; then
-      echo "[$(_ts)] tick-watchdog: the recovered email could not be sent; retrying next run" >&2
-      return 0
+  if [[ -e "$FROZEN_STREAK_FILE" ]]; then
+    if [[ -e "$FROZEN_ALERTED_FILE" ]]; then
+      local since=""
+      { read -r _ && read -r since; } <"$FROZEN_STREAK_FILE" 2>/dev/null || true
+      { echo "${since:-an unknown time}" >"$FROZEN_RECOVERED_PENDING"; } 2>/dev/null || true
     fi
+    rm -f "$FROZEN_STREAK_FILE" "$FROZEN_ALERTED_FILE" 2>/dev/null || true
   fi
-  rm -f "$FROZEN_STREAK_FILE" "$FROZEN_ALERTED_FILE" 2>/dev/null || true
+  [[ -e "$FROZEN_RECOVERED_PENDING" ]] || return 0
+  local since
+  since=$(cat "$FROZEN_RECOVERED_PENDING" 2>/dev/null || echo "an unknown time")
+  if _send_email "Drafto factory recovered: the watchdog's check runs again" \
+    "The factory watchdog's check finished again at $(_ts), after timing out since $since. The factory volume is answering, and ticks resume on their own."; then
+    rm -f "$FROZEN_RECOVERED_PENDING" 2>/dev/null || true
+  else
+    echo "[$(_ts)] tick-watchdog: the recovered email could not be sent; retrying next run" >&2
+  fi
 }
 
-{ mkdir -p "$(dirname "$WATCHDOG_LOG")"; } 2>/dev/null || true
-
-node "$FACTORY_ROOT/scripts/lib/tick-watchdog.mjs" check \
-  --state-file "$WATCHDOG_STATE" \
-  --fallback-state-file "$WATCHDOG_FALLBACK_STATE" \
-  --log-file "$WATCHDOG_LOG" \
-  --stdout-log "$STDOUT_LOG" \
-  --to "$ALERT_TO" >&2 &
+# Everything that touches the factory volume runs in this child, under the
+# timeout below: on a frozen volume even a mkdir can wait indefinitely. The
+# subshell execs node, so NODE_PID is node's pid.
+{
+  { mkdir -p "$(dirname "$WATCHDOG_LOG")"; } 2>/dev/null || true
+  exec node "$FACTORY_ROOT/scripts/lib/tick-watchdog.mjs" check \
+    --state-file "$WATCHDOG_STATE" \
+    --fallback-state-file "$WATCHDOG_FALLBACK_STATE" \
+    --log-file "$WATCHDOG_LOG" \
+    --stdout-log "$STDOUT_LOG" \
+    --to "$ALERT_TO"
+} >&2 &
 NODE_PID=$!
 
 _waited=0
 while kill -0 "$NODE_PID" 2>/dev/null; do
   if ((_waited >= TIMEOUT_SEC)); then
     kill -KILL "$NODE_PID" 2>/dev/null || true
-    wait "$NODE_PID" 2>/dev/null || true
+    # A process blocked inside a macOS permission check may not die at once.
+    # Give it 5 s, then go on without it rather than wait unbounded.
+    for _ in 1 2 3 4 5; do
+      kill -0 "$NODE_PID" 2>/dev/null || break
+      sleep 1
+    done
     _msg="[$(_ts)] tick-watchdog: node check did not finish in ${TIMEOUT_SEC}s and was killed (pid $NODE_PID); node itself may be blocked by a macOS dialog. Check the Mac mini's screen."
     echo "$_msg" >&2
-    # Internal-disk bookkeeping and the alert first: the log below is on the
-    # factory volume, which may be what is frozen.
+    # Internal-disk bookkeeping and the alert first. The log line goes to the
+    # factory volume, which may be what is frozen, so it is written in the
+    # background, waited on for at most 5 s, and never holds this run (and
+    # with it the self-lock that every later run checks).
     _frozen_timeout
-    { echo "$_msg" >>"$WATCHDOG_LOG"; } 2>/dev/null || true
+    # Its own stdout/stderr go to /dev/null so an orphaned writer holds none of
+    # this run's descriptors open.
+    { echo "$_msg" >>"$WATCHDOG_LOG"; } </dev/null >/dev/null 2>&1 &
+    LOG_PID=$!
+    for _ in 1 2 3 4 5; do
+      kill -0 "$LOG_PID" 2>/dev/null || break
+      sleep 1
+    done
     exit 0
   fi
   sleep 1
