@@ -64,7 +64,7 @@ log "   local DB after sign-out: lastPulledAt='${BASE_PULLED:-unset}', notes/not
 step_begin A1 "Sign up a throwaway account in the app"
 press_contains_until 2 on_signup_screen "Don't have an account" || fail_step "could not open the sign-up screen"
 fill_field "Email" "$QA_EMAIL" || fail_step "could not fill the sign-up Email field"
-fill_field "Password" "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field"
+fill_password "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field (or the app never received it)"
 SIGNED_UP=1
 ax_press desc "Sign up" || fail_step "no Sign up button"
 outcome=""

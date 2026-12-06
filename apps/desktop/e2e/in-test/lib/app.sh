@@ -206,6 +206,39 @@ sign_out_via_menu() {
   confirm_sign_out 45 "${1:-synced}"
 }
 
+# fill_password <text> — fill the Password field and check that the APP holds the text.
+# The field is a secure NSTextField with a show/hide toggle (PasswordInput, #853). An
+# AX-focused paste into it can land in the native field without reaching React state: the
+# field shows the right number of dots, fill_field's length check passes, and the form still
+# says "Please enter your password" (seen on build 0.5.1 (109), intermittently). Showing the
+# password rebuilds the native field from React state (react-native-macos swaps the view when
+# secureTextEntry changes), so its visible value is exactly what the app holds. Retype in the
+# visible field until that matches, then hide it again. Builds without the toggle fall back to
+# fill_field alone.
+password_shown() { ax_has desc "Hide password"; }
+password_hidden() { ax_has desc "Show password"; }
+# The app's value: show the password (rebuilding the field from React state) and read it.
+password_app_value() {
+  password_shown || press_until 3 password_shown desc "Show password" > /dev/null || return 1
+  ax_find desc "Password" | jq -r '.value // ""'
+}
+fill_password() {
+  local text=$1 attempt
+  fill_field "Password" "$text" || return 1
+  password_hidden || password_shown || return 0
+  for attempt in 1 2 3; do
+    if [ "$(password_app_value)" = "$text" ]; then
+      press_until 3 password_hidden desc "Hide password" > /dev/null
+      return 0
+    fi
+    log "   the app did not receive the password (attempt $attempt); retyping it in the visible field"
+    fill_field "Password" "$text" || return 1
+    # Hide, so the next read rebuilds the field from React state again.
+    press_until 3 password_hidden desc "Hide password" > /dev/null
+  done
+  return 1
+}
+
 # log_in <check> — on the Log In screen, enter the throwaway credentials and
 # press "Log in" (AX focus + Space, which also ends the field's editing); <check>
 # is what success looks like.
@@ -213,7 +246,7 @@ log_in() {
   local check=$1 attempt
   for attempt in 1 2; do
     fill_field "Email" "$QA_EMAIL" || return 1
-    fill_field "Password" "$QA_PASSWORD" || return 1
+    fill_password "$QA_PASSWORD" || return 1
     ax_press desc "Log in"
     poll 25 "$check" && return 0
     on_login_screen || return 1
