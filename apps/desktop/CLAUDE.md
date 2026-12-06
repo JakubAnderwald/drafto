@@ -53,6 +53,14 @@ The Fastfile's `build_and_submit` does three things before CocoaPods runs:
 - A native bug in React Native goes in a `pnpm patch` under `patches/`, registered in the root
   `package.json`'s `pnpm.patchedDependencies` under a range key that covers the exact pinned version
   (`react-native-macos@~0.83.0`). Never patch it at runtime from `macos/Drafto-macOS/`.
+- Re-making the rnm patch with `pnpm patch react-native-macos@0.83.0` → `pnpm patch-commit` has three
+  traps (#973). `pnpm patch` didn't apply the existing patch to the copy it opens: apply it
+  yourself with `patch -p1 < <repo>/patches/react-native-macos@0.83.0.patch` before editing.
+  `pnpm patch-commit` adds a second `patchedDependencies` key for the exact version next to the
+  range key: delete just that added line from `package.json` (keep the `~0.83.0` key) and run
+  `pnpm install`, so only the lockfile hash changes. And
+  its diff can include stray `deleted file mode` entries (`CHANGELOG.md`, `scripts/…`): drop them,
+  run `pnpm install` again, and check that the patch has only the hunks you meant.
 - The rnm patch has two hunks: `RCTView.m` (#558) and `RCTUISecureTextField.mm` (#973,
   [ADR-0117]). The second makes the password field answer as an `NSSecureTextField`. Without it,
   text typed into a hidden password field never reaches the form, and hiding a focused password
