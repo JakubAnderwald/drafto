@@ -90,8 +90,10 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
     }
     click_window_element_exact "$submit" || true
     wait_for_ui
-    email_help=$(text_field_help "Email")
-    pw_help=$(text_field_help "Password")
+    if ! email_help=$(text_field_help "Email") || ! pw_help=$(text_field_help "Password"); then
+      fail "$screen: hidden password" "could not read the form's errors (is Drafto still running?)"
+      return 1
+    fi
     if [[ "$email_help" != *"valid email"* ]]; then
       fail "$screen: hidden password" "the submit did not run (Email shows no error: '$email_help')"
     elif [[ "$pw_help" == *"enter your password"* ]]; then
@@ -105,7 +107,7 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
   # end), deleting everything must reach the form ("Please enter your password." on submit), and
   # a key typed after that must reach it too (the error goes away).
   hide_after_typing_survives() {
-    local screen=$1 submit=$2 check="$1: hide after typing" state
+    local screen=$1 submit=$2 check="$1: hide after typing" state value pw_help
     dismiss_dev_error_sheet
     clear_text_field "Password" || { fail "$check" "could not focus and clear Password"; return 1; }
     click_window_element_exact "Show password" || true
@@ -128,11 +130,24 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
       fail "$check" "after hiding, a typed key did not append to the focused field (focused,length: $state)"
       return 1
     fi
+    # The length alone would also accept "x" typed at the start: reveal the dummy value and
+    # compare it exactly, then hide it again (focus stays in the field).
+    click_window_element_exact "Show password" || true
+    wait_for_ui
+    value=$(text_field_value "Password") || value="<unreadable>"
+    click_window_element_exact "Hide password" || true
+    wait_for_ui
+    if [ "$value" != "${E2E_DUMMY_PASSWORD}x" ]; then
+      fail "$check" "after hiding, the typed key did not go at the end (field holds '$value')"
+      return 1
+    fi
+    has_window_element_exact "Show password" || { fail "$check" "the field did not hide again"; return 1; }
     cliclick kd:cmd t:a ku:cmd kp:delete
     wait_for_ui
     click_window_element_exact "$submit" || true
     wait_for_ui
-    if [[ "$(text_field_help "Password")" != *"enter your password"* ]]; then
+    pw_help=$(text_field_help "Password") || { fail "$check" "could not read the form's errors (is Drafto still running?)"; return 1; }
+    if [[ "$pw_help" != *"enter your password"* ]]; then
       fail "$check" "deleting the re-hidden field's text did not reach the form (no 'Please enter your password.')"
       return 1
     fi
@@ -142,7 +157,9 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
     click_window_element_exact "$submit" || true
     wait_for_ui
     palette_took_keys "$check" && return 1
-    if [[ "$(text_field_help "Password")" == *"enter your password"* ]]; then
+    if ! drafto_running || ! pw_help=$(text_field_help "Password"); then
+      fail "$check" "could not read the form's errors (is Drafto still running?)"
+    elif [[ "$pw_help" == *"enter your password"* ]]; then
       fail "$check" "a key typed into the re-hidden field did not reach the form"
     else
       pass "$screen: hiding a focused, typed password keeps the app running, and the re-hidden field still updates the form"

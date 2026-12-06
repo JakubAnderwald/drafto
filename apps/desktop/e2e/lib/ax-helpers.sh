@@ -324,27 +324,44 @@ text_field_state() {
 }
 
 
-# Print the help text (AXHelp) of the direct child of window 1 described exactly $1, or nothing.
-# A text field's help is its Input's accessibilityHint, which is its error text while it shows
-# one ("Please enter your password.", "Enter a valid email address…").
+# Print the help text (AXHelp) of the direct child of window 1 described exactly $1 (empty when
+# it has none). A text field's help is its Input's accessibilityHint, which is its error text
+# while it shows one ("Please enter your password.", "Enter a valid email address…"). Returns 1
+# when the element can't be read (no such element, or Drafto is gone), so a failed lookup is
+# never mistaken for "no error".
 text_field_help() {
-  local desc=$1
+  ax_field_attr "$1" help
+}
+
+# Print the value of the direct child of window 1 described exactly $1. Returns 1 when it can't
+# be read. Only for fields showing dummy text: a revealed password field's value is its text.
+text_field_value() {
+  ax_field_attr "$1" value
+}
+
+# ax_field_attr <desc> <help|value>: print that attribute of the direct child of window 1
+# described exactly <desc>; returns 1 when the element can't be found or read.
+ax_field_attr() {
+  local desc=$1 attr=$2
   osascript -e "
   tell application \"System Events\"
     tell process \"Drafto\"
       repeat with el in (UI elements of window 1)
         try
-          if description of el is \"$desc\" then
-            set h to help of el
-            if h is missing value then return \"\"
-            return h
-          end if
+          set d to description of el
+        on error
+          set d to \"\"
         end try
+        if d is \"$desc\" then
+          set h to $attr of el
+          if h is missing value then return \"\"
+          return h
+        end if
       end repeat
-      return \"\"
+      error \"no element described $desc\"
     end tell
   end tell
-  " 2>/dev/null || true
+  " 2>/dev/null
 }
 
 # Click the text field of window 1 described exactly $1 and delete its text. Succeeds once the
