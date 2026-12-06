@@ -231,6 +231,9 @@ go_offline() {
   local fail=${1:-fail_step}
   LEG=$((LEG + 1))
   NET_RESTORED_FLAG="$RUN_DIR/net-restored-$LEG"
+  # --cleanup-only sources state.env before its net_on, so it touches this leg's
+  # flag (the one its watchdog reads) instead of net.sh's default.
+  printf 'NET_RESTORED_FLAG=%q\n' "$NET_RESTORED_FLAG" >> "$RUN_DIR/state.env"
   net_wait_idle 600 || "$fail" "a build or support run stayed active for 10 min; not taking the network down"
   net_off || "$fail" "could not disable the network services"
   poll 15 offline_now || "$fail" "Supabase still answers with the network services off"
@@ -436,7 +439,7 @@ if [ "$AFTER_LOCAL" != "$BASE_LOCAL" ]; then
   fail_step "the upgrade changed $(grep -c '^>' "$RUN_DIR/upgrade-diff.txt") note row(s)' updated_at/_status/_changed (diff in upgrade-diff.txt): they would re-sort and push"
 fi
 [ "$(db_pending)" = 0 ] || fail_step "$(db_pending) local change(s) pending after the upgrade"
-step_end PASS "all 59 notes have content_text; Search A's is its visible text; the link's URL isn't in Link note's; updated_at, _status and _changed identical to before the upgrade for all 59; 0 pending"
+offline_step_end "all 59 notes have content_text; Search A's is its visible text; the link's URL isn't in Link note's; updated_at, _status and _changed identical to before the upgrade for all 59; 0 pending"
 
 # ── C3. Offline searches: visible text only ─────────────────────────────────
 step_begin C3 "Offline: body words find their notes; structure, keys and URLs find nothing"
@@ -554,10 +557,11 @@ srv_title=$(sb_rest GET "notes?select=title&id=eq.$FIELD_ID" | jq -r '.[0].title
 [ "$srv_title" = "Field notes mac" ] || fail_step "server title of Field notes is '$srv_title'"
 sb_has_marker pelican && fail_step "the server still has 'pelican'"
 FINAL_SERVER=$(sb_snapshot)
-# Seeded notes other than the renamed one whose updated_at moved.
+# Seeded notes other than the renamed one that are missing from the server or
+# whose updated_at moved: every baseline pair but Field notes' must still be there.
 changed=$(jq -n --argjson a "$BASE_SERVER" --argjson b "$FINAL_SERVER" --arg f "$FIELD_ID" \
-  '[$b[] as $x | select($x[0] != $f and any($a[]; .[0] == $x[0]) and (any($a[]; . == $x) | not))] | length')
-[ "$changed" = 0 ] || fail_step "$changed seeded note(s) other than Field notes got a new server updated_at"
+  '[$a[] as $x | select($x[0] != $f and (any($b[]; . == $x) | not))] | length')
+[ "$changed" = 0 ] || fail_step "$changed seeded note(s) other than Field notes are missing from the server or got a new updated_at"
 step_end PASS "Synced in ${ELAPSED}s; the server has 'Field notes mac' and 'first flamingo', not 'pelican'; the other 58 seeded notes keep their updated_at"
 
 RUN_COMPLETE=1
