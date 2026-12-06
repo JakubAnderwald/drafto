@@ -2208,6 +2208,12 @@ export function classifyRun({
   return retryOr("error", "unavailable:error");
 }
 
+/** Did the guard vouch for the session whose run classifyRun called <outcome>? */
+export function guardVouched(outcome, exit) {
+  if (outcome === "salvaged") return true; // no exit.json: checkGuard said ok
+  return outcome === "reported" && exit?.guard?.ok === true;
+}
+
 export async function pollRun(inFlight, { now }, deps) {
   const exitFile = inFlight.runDir ? path.join(inFlight.runDir, "exit.json") : null;
   if (exitFile && deps.fs.existsSync(exitFile)) {
@@ -2378,6 +2384,13 @@ export async function runHousekeeping(opts, deps) {
   );
   const { parseShellOutput } = await import("./verify-report.mjs");
   const parsed = parseShellOutput(outputText);
+  // A follow-up issue the session proposed (ADR-0114): bash files it from the
+  // output file, after its own checks and secret scan.
+  const { extractFollowupBlock } = await import("./factory-followup.mjs");
+  const followup =
+    runDir && extractFollowupBlock(outputText) !== null
+      ? path.join(runDir, "shell-output.txt")
+      : null;
   const c = classifyRun({
     exit,
     parsed,
@@ -2412,6 +2425,10 @@ export async function runHousekeeping(opts, deps) {
     ...(sessionLimit ? { sessionLimit } : {}),
     ...(c.pauseLane ? { lanePaused: c.pauseLane.reason } : {}),
     ...(finished ? {} : { finishedElsewhere: true }),
+    // Only a session the guard vouched for may have its proposal filed: a
+    // finished report with the guard's ok, or output salvaged on the guard's
+    // word. An unguarded run's output is never a public write.
+    ...(followup && finished && guardVouched(c.outcome, exit) ? { followup } : {}),
     reaped,
   };
 }

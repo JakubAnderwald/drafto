@@ -103,7 +103,7 @@ describe("planner prompt — Proposed split is advice only", () => {
     assert.match(flat, /give each part a concrete title/);
     assert.match(
       flat,
-      /It is advice only: never file an issue for a part \(`gh issue create` stays refused\)/,
+      /It is advice only: never file an issue for a part \(`gh issue create` stays refused, and the parts are never follow-up blocks either: splitting is `\/split`'s job\)/,
     );
     assert.match(
       flat,

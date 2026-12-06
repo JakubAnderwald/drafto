@@ -170,6 +170,7 @@ function depsFor(w) {
     repo: {
       fetchMain: async () => {
         w.fetches++;
+        w.onFetch?.(w.fetches);
       },
       fetchTags: async () => {},
       revParse: async (ref) => (ref === "origin/main" ? w.head() : w.idx(ref) >= 0 ? ref : null),
@@ -582,14 +583,140 @@ describe("next: opening a train", () => {
     assert.deepEqual(state.train.cards, [40], "#41 waits until the session hands it over");
   });
 
-  it("opens one for cards alone, and never counts the Release issue as a card", async () => {
+  // ADR-0116: cards with nothing to ship close without a Release issue.
+  it("closes out cards alone without opening a Release issue, and never counts one as a card", async () => {
     const w = makeWorld();
     w.addCard(41);
+    w.commit({ files: ["scripts/factory-agent.sh", "docs/x.md"] });
     w.addIssue(899, { labels: ["release-train"], state: "CLOSED", status: "On Beta" });
     const state = bootState(w);
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.equal(state.train, null);
+    assert.equal(w.created.length, 0, "no Release issue just to close it");
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.issues.get(41).state, "CLOSED");
+    assert.equal(w.commentsOn(41).length, 1);
+    assert.match(w.commentsOn(41)[0].body, /No app changes are waiting for a release/);
+    assert.equal(w.status(899), "On Beta", "the closed Release issue is no card");
+    assert.equal(w.issues.get(899).state, "CLOSED");
+    assert.match(r.logs.join("\n"), /#41 has no app changes to ship; closed out to Released/);
+    const again = await step(w, state);
+    assert.equal(again.action, null);
+    assert.equal(w.commentsOn(41).length, 1, "nothing more once the card is out of On Beta");
+    assert.deepEqual(w.pushedTags, []);
+    assert.equal(state.lastProd.mobile.version, "1.7.0");
+  });
+
+  it("closes nothing when an app change reaches main while it decides", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    const state = bootState(w);
+    // The card's web change lands between the first main read and the board read.
+    w.onFetch = (n) => {
+      if (n === 2) w.commit({ files: ["apps/web/src/x.ts"] });
+    };
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.match(r.logs.join("\n"), /an app change reached main .* while closing out/);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.commentsOn(41).length, 0);
+    assert.equal(w.issues.get(41).state, "OPEN");
+    w.onFetch = null;
     await step(w, state);
+    assert.equal(state.train.issue, 900, "the next tick opens a train for it");
+    assert.deepEqual(state.train.platforms, { web: true, mobile: false, desktop: false });
     assert.deepEqual(state.train.cards, [41]);
-    assert.deepEqual(state.train.platforms, { web: false, mobile: false, desktop: false });
+  });
+
+  it("leaves an open no-app train collecting when an app change reaches main while it decides", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    await step(w, state);
+    const at = w.fetches;
+    w.onFetch = (n) => {
+      if (n === at + 2) w.commit({ files: ["apps/mobile/src/x.ts"] });
+    };
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.equal(state.train.state, "collecting");
+    assert.equal(state.train.approval, null);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(777).state, "OPEN");
+  });
+
+  it("posts the close-out comment once when the board move fails and is retried", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.moveFails.add("Released");
+    const state = bootState(w);
+    const r = await step(w, state);
+    assert.match(r.logs.join("\n"), /closing out #41 failed \(next tick retries\)/);
+    assert.equal(w.status(41), "On Beta");
+    await step(w, state);
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.commentsOn(41).length, 1);
+  });
+
+  it("closes out cards alone in a dry run only in the log", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    const state = bootState(w);
+    const r = await step(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.match(r.logs.join("\n"), /DRY RUN: no app changes; a real run would close out #41/);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.commentsOn(41).length, 0);
+    assert.equal(w.issues.get(41).state, "OPEN");
+  });
+
+  it("adopts an open Release issue with no app changes and closes it out, even from Approved", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.commit({ files: [".github/workflows/ci.yml"] });
+    w.addIssue(777, { labels: ["release-train"], status: "Approved" });
+    w.ownerComment(777, "/cut");
+    const state = bootState(w);
+    const r = await settle(w, state);
+    assert.equal(r.action, null);
+    assert.ok(r.dids.includes("opened release train #777"));
+    assert.ok(r.dids.includes("train released"));
+    assert.equal(state.train, null);
+    assert.equal(w.created.length, 0);
+    assert.equal(w.status(777), "Released");
+    assert.equal(w.issues.get(777).state, "CLOSED");
+    const all = w
+      .commentsOn(777)
+      .map((c) => c.body)
+      .join("\n");
+    assert.match(all, /🧹 \*\*No app changes\.\*\*/);
+    assert.match(all, /✅ \*\*Closed out\.\*\* No app changes/);
+    assert.doesNotMatch(all, /Cutting now/, "the old /cut is an earlier train's");
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.issues.get(41).state, "CLOSED");
+    assert.match(
+      w.commentsOn(41)[0].body,
+      /Closed out\*\* with release train #777: no app changes/,
+    );
+    assert.deepEqual(w.pushedTags, []);
+    assert.deepEqual(w.promotes, []);
+    assert.equal(state.pendingBump, null);
+    assert.equal(state.lastProd.web.sha, w.base, "nothing shipped, nothing moved");
+    assert.equal(state.history.at(-1).issue, 777);
+  });
+
+  it("never closes out a train whose only change is a migration (web, gated)", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.commit({ files: ["supabase/migrations/20261206000000_x.sql"] });
+    const state = bootState(w);
+    await step(w, state);
+    await step(w, state);
+    assert.equal(state.train.issue, 900);
+    assert.deepEqual(state.train.platforms, { web: true, mobile: false, desktop: false });
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(900).state, "OPEN");
   });
 
   it("adopts an open Release issue instead of opening a second one", async () => {
@@ -664,14 +791,14 @@ describe("next: collecting", () => {
     assert.equal((await step(w, state, { FACTORY_TRAIN_QUIET_MIN: "5" })).action.did, "cut");
   });
 
-  it("never cuts a train without app changes unless the operator says /cut", async () => {
-    const w = makeWorld();
-    w.addCard(41);
+  it("takes /cut from the repo owner only", async () => {
+    const w = shippingWorld();
+    w.commit({ files: ["apps/web/x.ts"], time: Math.floor((w.now - MIN) / 1000) });
     const state = bootState(w);
     await step(w, state);
     let r = await step(w, state);
     assert.equal(r.action, null);
-    assert.match(r.logs.join("\n"), /no app changes since the last release/);
+    assert.match(r.logs.join("\n"), /cutting once it has been quiet/);
     w.ownerComment(900, "/cut", "CONTRIBUTOR");
     assert.equal((await step(w, state)).action, null, "only the repo owner can cut");
     w.ownerComment(900, "/cut");
@@ -683,6 +810,42 @@ describe("next: collecting", () => {
       acks[0].body.includes(markerFor(`${state.train.id}:cut:${w.commentsOn(900)[1].id}`)),
       "the ack's marker is the train's own",
     );
+  });
+
+  it("closes out an open train with no app changes despite a pending bump PR", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    state.pendingBump = {
+      kind: "patch",
+      reason: "post-release",
+      apps: ["mobile"],
+      pr: 77,
+      targets: { mobile: "1.7.2" },
+    };
+    await settle(w, state);
+    assert.equal(state.train, null);
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.status(777), "Released");
+    assert.equal(state.pendingBump.pr, 77, "the bump is left for its own path");
+  });
+
+  it("only logs the close-out of an open train in a dry run", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    const r = await settle(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.match(
+      r.logs.join("\n"),
+      /DRY RUN: no app changes; a real run would close out release train #777 and #41/,
+    );
+    assert.equal(state.train.state, "collecting");
+    assert.equal(state.train.approval, null);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(777).state, "OPEN");
+    assert.equal(w.issues.get(41).state, "OPEN");
   });
 
   it("a /cut skips the quiet period and the CI check, once", async () => {
@@ -1554,22 +1717,24 @@ describe("next: releasing", () => {
     assert.deepEqual(w.pushedTags, [`prod/web@${sha.slice(0, 12)}`]);
   });
 
-  it("closes out a train with no app changes after /cut and the approval drag", async () => {
+  it("closes out a ready train with no app changes without the approval drag", async () => {
+    // A train cut empty by a /cut before ADR-0116: it sits in ready.
     const w = makeWorld();
     w.addCard(41, "infra card");
-    w.commit({ files: ["scripts/factory-agent.sh"] });
+    w.commit({ files: ["apps/web/x.ts"] });
     const state = bootState(w);
-    await step(w, state);
-    w.ownerComment(900, "/cut");
+    await settle(w, state);
+    const sha = state.train.cutSha;
+    w.deployments.set(sha, { id: "dpl_w", url: "w.vercel.app", state: "READY", sha });
     await settle(w, state);
     assert.equal(state.train.state, "ready");
-    assert.match(
-      w.posted.find((p) => p.body.includes("candidates are ready")).body,
-      /No app changes/,
-    );
-    w.drag(900, "Approved");
+    state.lastProd.web.sha = w.head();
+    state.train.platforms = { web: false, mobile: false, desktop: false };
+    state.train.candidates.web = null;
     const r = await settle(w, state);
     assert.equal(r.action, null);
+    assert.notEqual(w.status(900), "Approved");
+    assert.equal(w.status(900), "Released");
     assert.equal(state.train, null);
     assert.deepEqual(w.pushedTags, []);
     assert.deepEqual(w.promotes, []);
@@ -4270,6 +4435,30 @@ describe("createGithub (gh calls, exec injected)", () => {
       await assert.rejects(() => gh.issue(1), /gh issue view failed: HTTP 502/);
     } finally {
       _setExecFileForTests(null);
+    }
+  });
+});
+
+describe("card-scope (CLI)", () => {
+  it("classifies a file list from a path, with no state file or lock", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "card-scope-"));
+    try {
+      const f = join(dir, "files");
+      writeFileSync(f, "scripts/a.sh\ndocs/b.md\n");
+      const out = await main(["card-scope", "--files-file", f], {
+        env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: join(dir, "missing.json") },
+        deps: {},
+      });
+      assert.deepEqual(out, {
+        platforms: { web: false, mobile: false, desktop: false },
+        appChange: false,
+      });
+      assert.ok(!existsSync(join(dir, "missing.json")), "no state written");
+      writeFileSync(f, "apps/mobile/x.ts\n");
+      assert.equal((await main(["card-scope", "--files-file", f], { deps: {} })).appChange, true);
+      await assert.rejects(main(["card-scope"], { deps: {} }), /requires --files-file/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

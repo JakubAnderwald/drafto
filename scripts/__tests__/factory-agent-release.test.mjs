@@ -563,7 +563,7 @@ done`;
   // Phase D block, and skips both.
   it("hands a fresh merge to the release train before Released and Phase D", () => {
     const hook = releaseBlock.indexOf(
-      '    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then\n      release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"\n      continue\n    fi',
+      '    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then\n      if [[ "$CARD_APP_CHANGE" -eq 0 ]]; then\n        release_train_infra_merged "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"\n      else\n        release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"\n      fi\n      continue\n    fi',
     );
     const released = releaseBlock.indexOf(
       '    transition_status "$ITEM_ID" "$ISSUE_NUM" "Released" || true\n    node',

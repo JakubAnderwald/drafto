@@ -251,9 +251,11 @@ describe("implementer prompt — declined revisions and operator steps (ADR-0058
       /leave the PR untouched \(no commits, nothing left changed in the worktree\)/,
     );
     assert.match(flat, /emit `action=declined pr=<existing-url>`/);
+    // ADR-0114: the declined work is proposed as a follow-up issue, which
+    // bash files, instead of being left to the operator to file.
     assert.match(
       flat,
-      /reply on the issue saying what was outside the plan and that it needs a new issue/,
+      /reply on the issue saying what was outside the plan, propose it as a follow-up issue \(see \*\*Proposing a new issue\*\* below\) so the factory files it/,
     );
   });
 

@@ -99,36 +99,73 @@ export function defangMentions(text) {
 
 // One line for a public comment: model text, markers and mentions broken,
 // whitespace collapsed, cut at 300 characters.
-function oneLine(text) {
+export function oneLine(text) {
   const flat = defangMentions(defangMarkers(String(text ?? "")))
     .replace(/\s+/g, " ")
     .trim();
   return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
 }
 
-// The last BEGIN/END block in the splitter's output, or null. Lines are
-// compared trimmed, so a CRLF or an indented sentinel still counts.
-function lastBlock(text) {
+// The last <begin>/<end> block in a session's output, or null. Lines are
+// compared trimmed, so a CRLF or an indented sentinel still counts. Shared
+// with the follow-up issues (factory-followup.mjs, ADR-0114).
+export function lastSentinelBlock(text, begin, end) {
   const lines = String(text ?? "").split(/\r?\n/);
-  let end = -1;
+  let stop = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i].trim() === SPLIT_END) {
-      end = i;
+    if (lines[i].trim() === end) {
+      stop = i;
       break;
     }
   }
-  if (end === -1) return null;
-  for (let i = end - 1; i >= 0; i--) {
-    if (lines[i].trim() === SPLIT_BEGIN) return lines.slice(i + 1, end).join("\n");
+  if (stop === -1) return null;
+  for (let i = stop - 1; i >= 0; i--) {
+    if (lines[i].trim() === begin) return lines.slice(i + 1, stop).join("\n");
   }
   return null;
 }
 
+function lastBlock(text) {
+  return lastSentinelBlock(text, SPLIT_BEGIN, SPLIT_END);
+}
+
+// The JSON inside a sentinel block, with an optional ``` fence around it
+// stripped. Throws on invalid JSON.
+export function parseBlockJson(block) {
+  return JSON.parse(
+    String(block)
+      .trim()
+      .replace(/^```(?:json)?\s*\n/, "")
+      .replace(/\n```\s*$/, ""),
+  );
+}
+
 const CONTROL_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
+
+// Why a trimmed <title> can't be an issue title, or null when it can.
+export function checkIssueTitle(title, label) {
+  if (
+    typeof title !== "string" ||
+    title === "" ||
+    title.length > TITLE_MAX ||
+    CONTROL_RE.test(title)
+  ) {
+    return `${label} needs a one-line title of 1–${TITLE_MAX} characters`;
+  }
+  // bash passes it as `--title "$title"`: never let it read as a flag.
+  if (!/^[A-Za-z0-9]/.test(title)) return `${label}'s title must start with a letter or a digit`;
+  if (/drafto-factory|drafto-support/i.test(title)) {
+    return `${label}'s title carries a factory or support marker`;
+  }
+  return null;
+}
 // parseSpec's own heading test (splitSections in factory-bundle.mjs).
 const HEADING_RE = /^#{1,6}\s+(.+?)\s*$/;
 
-function checkBody(body, label) {
+// Why <body> can't be filed as an issue-form body, or null when it can:
+// every form heading exactly once and in order, no other heading, no marker,
+// no HTML comment, at most BODY_MAX characters.
+export function checkSpecBody(body, label) {
   if (typeof body !== "string" || body.trim() === "") return `${label} has no body`;
   if (body.length > BODY_MAX) return `${label}'s body is over ${BODY_MAX} characters`;
   if (/drafto-factory|drafto-support/i.test(body)) {
@@ -168,12 +205,7 @@ export function parseSplitOutput(text) {
   }
   let data;
   try {
-    data = JSON.parse(
-      block
-        .trim()
-        .replace(/^```(?:json)?\s*\n/, "")
-        .replace(/\n```\s*$/, ""),
-    );
+    data = parseBlockJson(block);
   } catch {
     return { ok: false, reason: "the splitter's block is not valid JSON" };
   }
@@ -196,21 +228,13 @@ export function parseSplitOutput(text) {
     if (!entry || typeof entry !== "object")
       return { ok: false, reason: `${label} is not an object` };
     const title = typeof entry.title === "string" ? entry.title.trim() : "";
-    if (title === "" || title.length > TITLE_MAX || CONTROL_RE.test(title)) {
-      return { ok: false, reason: `${label} needs a one-line title of 1–${TITLE_MAX} characters` };
-    }
-    // bash passes it as `--title "$title"`: never let it read as a flag.
-    if (!/^[A-Za-z0-9]/.test(title)) {
-      return { ok: false, reason: `${label}'s title must start with a letter or a digit` };
-    }
-    if (/drafto-factory|drafto-support/i.test(title)) {
-      return { ok: false, reason: `${label}'s title carries a factory or support marker` };
-    }
+    const titleProblem = checkIssueTitle(title, label);
+    if (titleProblem) return { ok: false, reason: titleProblem };
     const key = title.toLowerCase();
     if (seen.has(key))
       return { ok: false, reason: `two sub-cards have the title "${oneLine(title)}"` };
     seen.add(key);
-    const problem = checkBody(entry.body, label);
+    const problem = checkSpecBody(entry.body, label);
     if (problem) return { ok: false, reason: problem };
     const body = defangMentions(entry.body.replace(/\r\n/g, "\n").trim());
     cards.push({ title: defangMentions(title), body, spec: parseSpec(body) });

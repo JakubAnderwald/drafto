@@ -1255,6 +1255,20 @@ describe("buildFactoryInTestBundle", () => {
     }
   });
 
+  it("says when the device lane holds a Testing card (ADR-0113), never at In Test", () => {
+    assert.equal(buildFactoryInTestBundle(base).deviceLane, false);
+    assert.equal(buildFactoryInTestBundle({ ...base, stage: "testing" }).deviceLane, false);
+    assert.equal(
+      buildFactoryInTestBundle({ ...base, stage: "testing", deviceLane: true }).deviceLane,
+      true,
+    );
+    assert.equal(buildFactoryInTestBundle({ ...base, deviceLane: true }).deviceLane, false);
+    assert.equal(
+      buildFactoryInTestBundle({ ...base, stage: "testing", deviceLane: "yes" }).deviceLane,
+      false,
+    );
+  });
+
   it("surfaces host-validated screenshots from the body and comments", () => {
     const bundle = buildFactoryInTestBundle({
       ...base,

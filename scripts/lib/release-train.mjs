@@ -50,6 +50,8 @@
 //   promote-web [--dry-run]                         operator override: promote the web candidate now
 //   unstage-web [--dry-run]                         turning the train off: Vercel auto-assignment on,
 //                                                    main's head promoted, then webStaged cleared
+//   card-scope --files-file <path|->                one merged card's changed files, one per line
+//                                                    → {platforms, appChange} (ADR-0116); no state read
 
 import { execFile, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -114,6 +116,7 @@ import {
   parseKnobs,
   trainPlatforms,
   trainPlatformTriggers,
+  cardScope,
   trainFilesFromCommits,
   anyPlatform,
   storePlatformsOf,
@@ -1288,11 +1291,16 @@ async function openTrainStep(state, ctx) {
       return null;
     }
   }
-  const train = emptyTrain({ id: newTrainId(), openedAt: ctx.iso(), dryRun: ctx.dryRun });
-  applyWork(train, work);
   const open = (await github.openIssuesWithLabel(RELEASE_TRAIN_LABEL)).sort(
     (a, b) => a.number - b.number,
   );
+  // Nothing to build (ADR-0116): close the cards without opening a Release
+  // issue just to close it. An open one is adopted below and closes out in
+  // handleCollecting. (A support fix always has a platform, so with none there
+  // are only cards.)
+  if (!open.length && !anyPlatform(work.platforms)) return closeOutCards(state, ctx, work);
+  const train = emptyTrain({ id: newTrainId(), openedAt: ctx.iso(), dryRun: ctx.dryRun });
+  applyWork(train, work);
   if (open.length) {
     train.issue = open[0].number;
     ctx.log(`adopting the open Release issue #${train.issue}`);
@@ -1327,6 +1335,91 @@ async function openTrainStep(state, ctx) {
   return cont(`opened release train #${train.issue}`);
 }
 
+// On Beta cards when nothing since the last release changed an app: each gets
+// a comment and goes to Released, closed. No Release issue, no approval: there
+// is nothing to build or ship, and the factory already runs scripts/, docs and
+// CI changes from main (ADR-0116). A card that fails is left in On Beta and
+// tried again on the next tick.
+async function closeOutCards(state, ctx, work) {
+  const nums = work.cards.map((c) => c.number);
+  if (!(await stillNoAppChange(state, ctx))) return null;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      null,
+      ctx,
+      "close-out-cards",
+      `no app changes; a real run would close out #${nums.join(", #")} without a release`,
+    );
+    return null;
+  }
+  for (const n of nums) {
+    try {
+      await postOnce(ctx, {
+        issue: n,
+        markers: {},
+        // Per main head: a card reopened and closed out again later gets its own.
+        key: `noapp-closeout:${sha12(work.head)}`,
+        body: "✅ **Closed out.** No app changes are waiting for a release, so this card moves to **Released** without one. Its change is on `main`.",
+      });
+      await closeCard(null, ctx, n);
+      ctx.log(`#${n} has no app changes to ship; closed out to Released without a release train`);
+    } catch (err) {
+      ctx.log(`closing out #${n} failed (next tick retries): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+// A train with no app changes (ADR-0116): its cards close out and the Release
+// issue closes, with no cut builds and no approval drag. finishTrain does the
+// work; with no platforms it pushes no tags, leaves lastProd alone and opens no
+// version bump. <sha> stands in for the cut.
+async function closeOutWithoutRelease(state, train, ctx, sha) {
+  const cards = train.cards.length ? ` and #${train.cards.join(", #")}` : "";
+  if (!(await stillNoAppChange(state, ctx))) return null;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      train,
+      ctx,
+      "close-out",
+      `no app changes; a real run would close out release train #${train.issue}${cards} without a release`,
+    );
+    return null;
+  }
+  train.cutSha ??= sha;
+  train.cutAt ??= ctx.iso();
+  train.approval = { at: ctx.iso(), sha: train.cutSha, auto: "no-app-changes" };
+  train.state = "releasing";
+  ctx.log(
+    `release train #${train.issue} has no app changes; closing it${cards} out without a release`,
+  );
+  await ctx.save();
+  await commentOnce(
+    train,
+    ctx,
+    "auto-close",
+    "🧹 **No app changes.** There is nothing to build or approve, so the factory closes these cards out now, without a release.",
+  );
+  return finishTrain(state, train, ctx);
+}
+
+// The close-outs decide from a main read before the board's On Beta cards
+// were. A card merged and moved to On Beta in between would be closed with its
+// app change unshipped, so main is read again first: a card's merge comes
+// before its move, so every card already read is in this range. If an app
+// change turns up, nothing closes; the next tick collects it normally.
+async function stillNoAppChange(state, ctx) {
+  await ctx.deps.repo.fetchMain();
+  const head = await requireHead(ctx);
+  const range = await unreleasedCommits(state, ctx, head);
+  if (!anyPlatform(trainPlatforms(trainFilesFromCommits(range.commits, range.inRange))))
+    return true;
+  ctx.log(
+    `an app change reached main (${sha12(head)}) while closing out; collecting it on the next tick`,
+  );
+  return false;
+}
+
 async function findCutCommand(train, ctx) {
   const comments = await ctx.deps.github.comments(train.issue);
   return comments.find((c) => isCutCommand(c) && !train.markers[`cut:${c.id}`]) ?? null;
@@ -1338,6 +1431,9 @@ async function handleCollecting(state, train, ctx) {
   const head = await requireHead(ctx);
   applyWork(train, await collectWork(state, ctx, head, train));
   await syncBody(state, ctx);
+  // Ahead of the post-release bump wait: a bump PR for the last release has
+  // nothing to do with cards that ship nothing.
+  if (!anyPlatform(train.platforms)) return closeOutWithoutRelease(state, train, ctx, head);
   if (!train.cutRequested) {
     const cmd = await findCutCommand(train, ctx);
     if (cmd) {
@@ -1353,12 +1449,6 @@ async function handleCollecting(state, train, ctx) {
     return null;
   }
   if (!train.cutRequested) {
-    if (!anyPlatform(train.platforms)) {
-      ctx.log(
-        "no app changes since the last release; nothing to cut (an operator /cut closes the cards out)",
-      );
-      return null;
-    }
     const ageMin = (ctx.nowMs() - (await repo.commitTime(head)) * 1000) / MIN;
     if (ageMin < ctx.knobs.quietMin) {
       ctx.log(
@@ -1884,6 +1974,8 @@ async function handleBuilding(state, train, ctx) {
 async function handleReady(state, train, ctx, issue) {
   const r = await recutCheck(state, train, ctx);
   if (r) return r;
+  // A train cut with no app changes (an operator /cut) needs no drag either.
+  if (!anyPlatform(train.platforms)) return closeOutWithoutRelease(state, train, ctx, train.cutSha);
   const item = await ctx.deps.board.itemFor(train.issue);
   if (item?.itemId) train.itemId = item.itemId;
   if (item?.status !== COLUMN.approved) {
@@ -3204,6 +3296,12 @@ export async function main(argv, { env = process.env, deps } = {}) {
   const bare = new Set(raw.filter((a) => BARE_FLAGS.includes(a)));
   const { flags, positional } = parseFlags(raw.filter((a) => !BARE_FLAGS.includes(a)));
   if (positional.length) throw new Error(`unexpected argument: ${positional[0]}`);
+  // Pure: no state file, no lock, no I/O but the file list.
+  if (sub === "card-scope") {
+    const src = flags["files-file"];
+    if (!src) throw new Error("card-scope requires --files-file <path|->");
+    return cardScope(readFileSync(src === "-" ? 0 : src, "utf8"));
+  }
   const file = statePathFrom(flags, env);
   const io = deps ?? createDefaultDeps({ env });
   const knobs = parseKnobs(env, {
@@ -3323,7 +3421,7 @@ export async function main(argv, { env = process.env, deps } = {}) {
     case "-h":
       return {
         usage:
-          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web> [flags]; see the header of scripts/lib/release-train.mjs",
+          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web|card-scope> [flags]; see the header of scripts/lib/release-train.mjs",
       };
     default:
       throw new Error(`Unknown subcommand: ${sub}`);

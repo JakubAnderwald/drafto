@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as nodeFs from "node:fs";
 import {
+  appendFileSync,
   chmodSync,
   cpSync,
   existsSync,
@@ -38,6 +39,11 @@ import {
   buildEnv,
   buildExpoValues,
   classifyDeviceRun,
+  checkHostStall,
+  makeChecks,
+  onRunCap,
+  lateText,
+  HOST_STALL_GRACE_MS,
   deviceAccountProblem,
   deviceLockPath,
   deviceRootFor,
@@ -64,6 +70,7 @@ import {
   runStop,
   runSupervise,
   saveLedger,
+  stoppedRunOutcome,
   takePidLock,
   PGIDS_FILE,
   SIGN_IN_PRELUDE,
@@ -71,6 +78,8 @@ import {
   flowDependsOnEarlier,
   killLingeringGroups,
   isAdbDrop,
+  countAdbDrop,
+  isSetupFlow,
   warmUpYaml,
   ensureDeviceWorktrees,
   installEnv,
@@ -896,6 +905,97 @@ describe("supervisor", () => {
     });
   });
 
+  it("a step returning over 10 min past deadlineAt is a host stall, not the time limit", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd) => {
+      if (path.basename(cmd) === "maestro") {
+        const { deadlineAt } = readJson(path.join(runDir, "meta.json"));
+        h.clock = Date.parse(deadlineAt) + (15 * 60 + 41) * 60_000;
+      }
+      return null;
+    };
+    const r = await start();
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:host-stall");
+    assert.equal(output.platforms.android.hostStall.lateMin, 941);
+    assert.equal(output.hostStall.by, "step");
+    assert.equal(output.hostStall.lateMin, 941);
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(exit.interrupt, "stopped:host-stall");
+    assert.deepEqual(exit.hostStall, output.hostStall);
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /host stall: a step returned 15 h 41 m late \(deadline \S+, now \S+\)/,
+    );
+    assert.ok(emuKilled());
+    assert.deepEqual(classifyDeviceRun({ exit, output }), {
+      state: "timeout:host-stall",
+      refund: "none",
+    });
+  });
+
+  it("an adb drop in a step that returns past the grace window is still counted", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd, args, opts) => {
+      if (path.basename(cmd) !== "maestro") return null;
+      const { deadlineAt } = readJson(path.join(runDir, "meta.json"));
+      h.clock = Date.parse(deadlineAt) + (15 * 60 + 41) * 60_000;
+      appendFileSync(opts.stdoutFile, "java.io.IOException: device offline\n");
+      return { code: 1, stdout: "", timedOut: false };
+    };
+    const r = await start({ platforms: "android" });
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:host-stall");
+    assert.equal(output.platforms.android.adbDrops.total, 1);
+  });
+
+  it("a stop signal landing past the grace window reads as a host stall", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd) => {
+      if (path.basename(cmd) === "maestro") {
+        const { deadlineAt } = readJson(path.join(runDir, "meta.json"));
+        h.clock = Date.parse(deadlineAt) + HOST_STALL_GRACE_MS + 60_000;
+        process.emit("SIGTERM");
+      }
+      return null;
+    };
+    const r = await start();
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:host-stall");
+    assert.equal(output.hostStall.by, "signal");
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(classifyDeviceRun({ exit, output }).state, "timeout:host-stall");
+  });
+
+  it("a stop signal 9 min past deadlineAt stays an ordinary stop", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    let runDir;
+    h.onRun = (cmd) => {
+      if (path.basename(cmd) === "maestro") {
+        const { deadlineAt } = readJson(path.join(runDir, "meta.json"));
+        h.clock = Date.parse(deadlineAt) + 9 * 60_000;
+        process.emit("SIGTERM");
+      }
+      return null;
+    };
+    const r = await start();
+    runDir = r.runDir;
+    h.deps.pid = SUP_PID;
+    const output = await runSupervise({ runDir }, { deps: h.deps });
+    assert.equal(output.platforms.android.state, "stopped:signal");
+    assert.equal(output.hostStall, undefined);
+    assert.equal(readJson(path.join(runDir, "exit.json")).hostStall, null);
+  });
+
   it("a missing AVD, keystore or simulator is unavailable, not a failure", async () => {
     h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
     rmSync(h.knobs.keystore);
@@ -1059,6 +1159,209 @@ describe("housekeeping and stop", () => {
     assert.equal(done.state, "stopped");
     assert.equal((await loadLedger(ledgerPath(h.repoRoot))).inFlight, null);
   });
+
+  it("a stop at the device lane's ceiling (hold-cap) gives the attempt back", async () => {
+    await start();
+    h.alive.add(SUP_PID);
+    const out = await runStop({ repoRoot: h.repoRoot, issue: "874", reason: "hold-cap" }, h.deps);
+    assert.equal(out.state, "stopping");
+    assert.equal(out.refund, "attempt");
+    h.alive.delete(SUP_PID);
+  });
+
+  const STALL_EXIT = {
+    interrupt: "stopped:host-stall",
+    timedOut: true,
+    hostStall: { by: "signal", lateMin: 941 },
+  };
+
+  it("a stalled run the overdue SIGTERM reached, then a hold-cap stop: recorded as the stall", async () => {
+    const r = await start();
+    h.alive.add(SUP_PID);
+    const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+    // The first tick after the wake: the overdue SIGTERM, no exit.json yet.
+    const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(941) }, h.deps);
+    assert.equal(first.state, "overdue");
+    assert.equal(first.signal, "SIGTERM");
+    // Later in the same tick the card is promoted at its device ceiling.
+    const stop = await runStop(
+      { repoRoot: h.repoRoot, issue: "874", reason: "hold-cap", now: at(941) },
+      h.deps,
+    );
+    assert.equal(stop.state, "stopping");
+    // The supervisor found the stall and wrote it to exit.json.
+    h.alive.delete(SUP_PID);
+    writeFileSync(path.join(r.runDir, "exit.json"), JSON.stringify(STALL_EXIT));
+    const done = await runHousekeeping({ repoRoot: h.repoRoot, now: at(946) }, h.deps);
+    assert.equal(done.state, "stopped");
+    assert.equal(done.outcome, "timeout:host-stall");
+    assert.equal(done.refund, "none");
+    const ledger = await loadLedger(ledgerPath(h.repoRoot));
+    assert.equal(ledger.inFlight, null);
+    assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    // A timeout variant: the attempt stays spent.
+    assert.equal(attemptsFor(ledger, "874", SHA), 1);
+  });
+
+  it("a hold-cap stop of a stalled run whose supervisor already exited: recorded as the stall", async () => {
+    const r = await start();
+    writeFileSync(path.join(r.runDir, "exit.json"), JSON.stringify(STALL_EXIT));
+    const out = await runStop({ repoRoot: h.repoRoot, issue: "874", reason: "hold-cap" }, h.deps);
+    assert.equal(out.state, "stopped");
+    assert.equal(out.outcome, "timeout:host-stall");
+    assert.equal(out.refund, "none");
+    const ledger = await loadLedger(ledgerPath(h.repoRoot));
+    assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    assert.equal(attemptsFor(ledger, "874", SHA), 1);
+  });
+
+  it("stoppedRunOutcome: only a host stall in exit.json overrides the stop", () => {
+    assert.deepEqual(stoppedRunOutcome(null, "hold-cap", "attempt"), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
+    assert.deepEqual(stoppedRunOutcome({ interrupt: "stopped:hold-cap" }, "hold-cap", "attempt"), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
+    assert.deepEqual(
+      stoppedRunOutcome({ interrupt: "failed:timeout", timedOut: true }, "hold-cap", "attempt"),
+      { state: "stopped:hold-cap", refund: "attempt" },
+    );
+    assert.deepEqual(stoppedRunOutcome(STALL_EXIT, "hold-cap", "attempt"), {
+      state: "timeout:host-stall",
+      refund: "none",
+    });
+    assert.deepEqual(
+      stoppedRunOutcome({ hostStall: { by: "run-cap", lateMin: 30 } }, "left-column", "none"),
+      { state: "timeout:host-stall", refund: "none" },
+    );
+  });
+});
+
+describe("host stall (fake clock)", () => {
+  const deadlineAt = "2026-12-01T10:00:00Z";
+  const fakeCtx = (lateMin) => {
+    const lines = [];
+    const kills = [];
+    return {
+      lines,
+      kills,
+      ctx: {
+        meta: { deadlineAt },
+        status: { timedOut: false, terminated: false, child: { pid: 4242 }, session: null },
+        output: {},
+        deps: {
+          nowMs: () => Date.parse(deadlineAt) + lateMin * 60_000,
+          kill: (pid, sig) => {
+            kills.push([pid, sig]);
+            return true;
+          },
+          groupAlive: () => false,
+          isPidAlive: () => false,
+          killGraceMs: 1,
+        },
+        log: (l) => lines.push(l),
+      },
+    };
+  };
+
+  it("the run cap firing 15 h 41 m late records a host stall and logs the gap", () => {
+    const { ctx, lines, kills } = fakeCtx(15 * 60 + 41);
+    onRunCap(ctx);
+    assert.equal(ctx.status.timedOut, true);
+    assert.equal(ctx.status.hostStall.by, "run-cap");
+    assert.equal(ctx.status.hostStall.lateMin, 941);
+    assert.equal(ctx.status.hostStall.deadlineAt, deadlineAt);
+    assert.deepEqual(ctx.output.hostStall, ctx.status.hostStall);
+    assert.deepEqual(lines, [
+      `host stall: the run cap fired 15 h 41 m late (deadline ${deadlineAt}, now 2026-12-02T01:41:00.000Z)`,
+    ]);
+    assert.ok(kills.some(([pid]) => pid === -4242));
+  });
+
+  it("the run cap firing 9 min late is the plain time limit", () => {
+    const { ctx, lines } = fakeCtx(9);
+    onRunCap(ctx);
+    assert.equal(ctx.status.timedOut, true);
+    assert.equal(ctx.status.hostStall, undefined);
+    assert.equal(ctx.output.hostStall, undefined);
+    assert.deepEqual(lines, ["run cap reached; stopping the run"]);
+  });
+
+  it("checkHostStall: the first detection sticks; no deadline, no stall", () => {
+    const { ctx, lines } = fakeCtx(30);
+    assert.equal(checkHostStall(ctx, "step"), true);
+    assert.equal(checkHostStall(ctx, "signal"), true);
+    assert.equal(ctx.status.hostStall.by, "step");
+    assert.equal(lines.length, 1);
+    const none = fakeCtx(30).ctx;
+    none.meta = {};
+    assert.equal(checkHostStall(none, "step"), false);
+    assert.equal(HOST_STALL_GRACE_MS, 10 * 60_000);
+    assert.equal(lateText(941), "15 h 41 m");
+    assert.equal(lateText(12), "12 m");
+  });
+
+  it("a run cap that fired in time stays the time limit when a later check is late", async () => {
+    const { ctx } = fakeCtx(11);
+    ctx.watchHostStall = true;
+    ctx.status.timedOut = true;
+    makeChecks(ctx);
+    assert.equal(await ctx.interruptReason(), "failed:timeout");
+    assert.equal(ctx.status.hostStall, undefined);
+  });
+
+  it("a check more than 10 min past the deadline, with no cap fired, is a stall", async () => {
+    const { ctx, lines } = fakeCtx(11);
+    ctx.watchHostStall = true;
+    makeChecks(ctx);
+    assert.equal(await ctx.interruptReason(), "stopped:host-stall");
+    assert.equal(ctx.status.hostStall.by, "check");
+    assert.equal(ctx.status.hostStall.lateMin, 11);
+    assert.match(lines[0], /^host stall: the supervisor noticed its deadline 11 m late /);
+  });
+
+  it("only the check after a step records 'a step returned'", async () => {
+    const { ctx, lines } = fakeCtx(11);
+    ctx.watchHostStall = true;
+    makeChecks(ctx);
+    await assert.rejects(ctx.checkpoint("step"), /stopped:host-stall/);
+    assert.equal(ctx.status.hostStall.by, "step");
+    assert.match(lines[0], /^host stall: a step returned 11 m late /);
+  });
+
+  it("a running step's poll that finds the stall records a plain check, not a step", async () => {
+    const { ctx, lines, kills } = fakeCtx(0);
+    let clock = Date.parse(deadlineAt) - 60_000;
+    ctx.deps.nowMs = () => clock;
+    ctx.deps.memoryPressure = async () => 1;
+    ctx.meta.paths = { betaLocks: [] };
+    ctx.watchHostStall = true;
+    ctx.pollMs = 5;
+    ctx.deps.run = async (cmd, args, opts) => {
+      opts.onChild?.({ pid: 8200 });
+      // The host sleeps mid-step, past the deadline; the step is still running.
+      clock = Date.parse(deadlineAt) + (15 * 60 + 41) * 60_000;
+      await new Promise((res) => setTimeout(res, 60));
+      return { code: 0, stdout: "", timedOut: false };
+    };
+    makeChecks(ctx);
+    await assert.rejects(guardedRun(ctx, "/bin/maestro", [], {}), /stopped:host-stall/);
+    assert.equal(ctx.status.hostStall.by, "check");
+    assert.equal(ctx.status.hostStall.lateMin, 941);
+    assert.match(lines[0], /^host stall: the supervisor noticed its deadline 15 h 41 m late /);
+    assert.ok(kills.some(([pid]) => pid === -8200));
+  });
+
+  it("a selftest (no run cap, no watchHostStall) never reads as a stall", async () => {
+    const { ctx } = fakeCtx(200);
+    ctx.meta.paths = { betaLocks: [] };
+    ctx.deps.memoryPressure = async () => 1;
+    makeChecks(ctx);
+    assert.equal(await ctx.interruptReason(), null);
+    assert.equal(ctx.status.hostStall, undefined);
+  });
 });
 
 describe("classifyDeviceRun", () => {
@@ -1077,6 +1380,15 @@ describe("classifyDeviceRun", () => {
       refund: "none",
     });
     assert.equal(classifyDeviceRun({ exit: { interrupt: "failed:timeout" } }).state, "timeout");
+    assert.equal(
+      classifyDeviceRun({ exit: { interrupt: "failed:timeout", timedOut: true, hostStall: null } })
+        .state,
+      "timeout",
+    );
+    assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:host-stall" } }), {
+      state: "timeout:host-stall",
+      refund: "none",
+    });
     assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:left-column" } }), {
       state: "stopped:left-column",
       refund: "none",
@@ -1097,6 +1409,18 @@ describe("classifyDeviceRun", () => {
         refund: "attempt",
       });
     }
+    // The card reaching the device lane's ceiling in Testing (hold-cap,
+    // FACTORY_VERIFY_DEVICE_HOLD_MAX_MIN) isn't the card's doing either: the
+    // attempt is given back, and the stop sticks (no retry state).
+    assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:hold-cap" } }), {
+      state: "stopped:hold-cap",
+      refund: "attempt",
+    });
+    // Nor is a fail-open promotion after a broken decision (decide-error).
+    assert.deepEqual(classifyDeviceRun({ exit: { interrupt: "stopped:decide-error" } }), {
+      state: "stopped:decide-error",
+      refund: "attempt",
+    });
     assert.equal(
       classifyDeviceRun({
         exit: {},
@@ -1497,12 +1821,76 @@ describe("review fixes", () => {
       );
       const base = h.deps.psCommand;
       h.deps.psCommand = async (pid) => (pid === 7300 ? "emulator -avd drafto-factory" : base(pid));
-      const now = new Date(Date.parse(r.deadlineAt) + 25 * 60_000).toISOString();
-      const out = await runHousekeeping({ repoRoot: h.repoRoot, now }, h.deps);
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      // The first tick to find it overdue SIGTERMs, even 25 min past.
+      const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(25) }, h.deps);
+      assert.equal(first.state, "overdue");
+      assert.equal(first.signal, "SIGTERM");
+      assert.ok(h.kills.some((k) => k.pid === -SUP_PID && k.signal === "SIGTERM"));
+      assert.ok(h.kills.some((k) => k.pid === -7300 && k.signal === "SIGTERM"));
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // Still there five minutes later: SIGKILL, to its recorded groups too.
+      h.kills.length = 0;
+      const out = await runHousekeeping({ repoRoot: h.repoRoot, now: at(30) }, h.deps);
       assert.equal(out.state, "overdue");
       assert.equal(out.signal, "SIGKILL");
       assert.ok(h.kills.some((k) => k.pid === -SUP_PID && k.signal === "SIGKILL"));
       assert.ok(h.kills.some((k) => k.pid === -7300 && k.signal === "SIGKILL"));
+    });
+
+    it("a wedged supervisor the ticks find overdue in time is SIGKILLed at 20 min, as before", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      const signals = [];
+      for (const min of [10, 15, 20]) {
+        signals.push(
+          (await runHousekeeping({ repoRoot: h.repoRoot, now: at(min) }, h.deps)).signal,
+        );
+      }
+      assert.deepEqual(signals, ["SIGTERM", "SIGTERM", "SIGKILL"]);
+      const ledger = await loadLedger(ledgerPath(h.repoRoot));
+      assert.equal(ledger.inFlight.overdueAt, at(10).replace(/\.\d{3}Z$/, "Z"));
+    });
+
+    it("after a host stall the first overdue tick SIGTERMs, so the run is collected as a stall", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      // 15 h 41 m past the deadline: pollRun alone would SIGKILL.
+      const at = (min) => new Date(Date.parse(r.deadlineAt) + min * 60_000).toISOString();
+      const first = await runHousekeeping({ repoRoot: h.repoRoot, now: at(941) }, h.deps);
+      assert.equal(first.signal, "SIGTERM");
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // A tick under STOP_ESCALATE_MS later still doesn't SIGKILL.
+      const again = await runHousekeeping({ repoRoot: h.repoRoot, now: at(945) }, h.deps);
+      assert.equal(again.signal, "SIGTERM");
+      assert.ok(!h.kills.some((k) => k.signal === "SIGKILL"));
+      // The supervisor wound down and wrote exit.json: a host stall, not lost.
+      h.alive.delete(SUP_PID);
+      writeFileSync(
+        path.join(r.runDir, "exit.json"),
+        JSON.stringify({
+          interrupt: "stopped:host-stall",
+          timedOut: true,
+          hostStall: { by: "run-cap", lateMin: 941 },
+        }),
+      );
+      const done = await runHousekeeping({ repoRoot: h.repoRoot, now: at(946) }, h.deps);
+      assert.equal(done.outcome, "timeout:host-stall");
+      const ledger = await loadLedger(ledgerPath(h.repoRoot));
+      assert.equal(ledger.inFlight, null);
+      assert.equal(ledger.last["874"].state, "timeout:host-stall");
+    });
+
+    it("a dry-run housekeeping of an overdue run neither signals nor records it", async () => {
+      const r = await start();
+      h.alive.add(SUP_PID);
+      const now = new Date(Date.parse(r.deadlineAt) + 25 * 60_000).toISOString();
+      const out = await runHousekeeping({ repoRoot: h.repoRoot, now, dryRun: true }, h.deps);
+      assert.equal(out.state, "overdue");
+      assert.equal(out.signal, "SIGKILL");
+      assert.deepEqual(h.kills, []);
+      assert.equal((await loadLedger(ledgerPath(h.repoRoot))).inFlight.overdueAt, undefined);
     });
 
     it("stop kills the recorded groups when the supervisor is already gone", async () => {
@@ -1739,6 +2127,70 @@ describe("review fixes", () => {
       const { output } = await startAndSupervise({ platforms: "ios" });
       assert.equal(smokeRuns, 1);
       assert.doesNotMatch(output.platforms.ios.flows[0].failure ?? "", /adb drop/);
+    });
+
+    // A fake Maestro that appends to its log, as runStep does: drops in the
+    // warm-up's first attempt, the sign-in prelude and the smoke flow's first
+    // try. The smoke flow's retry reuses its log and passes.
+    const dropOnce = () => {
+      const seen = new Set();
+      return (cmd, args, opts) => {
+        if (path.basename(cmd) !== "maestro") return null;
+        const flow = path.basename(args[3]);
+        const dropping = [
+          path.basename(WARMUP_FLOW),
+          path.basename(SIGN_IN_PRELUDE),
+          "android-all.yaml",
+          "ios-all.yaml",
+        ].includes(flow);
+        if (!dropping || seen.has(flow)) {
+          appendFileSync(opts.stdoutFile, "ok\n");
+          return { code: 0, stdout: "", timedOut: false };
+        }
+        seen.add(flow);
+        appendFileSync(opts.stdoutFile, "java.io.IOException: device offline\n");
+        const code = flow === path.basename(SIGN_IN_PRELUDE) ? 0 : 1;
+        return { code, stdout: "", timedOut: false };
+      };
+    };
+
+    it("counts every Android adb drop of the run, setup steps apart, a retry's log once", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+      h.onRun = dropOnce();
+      const { output } = await startAndSupervise({ platforms: "android" });
+      assert.deepEqual(output.platforms.android.adbDrops, { total: 3, setup: 2 });
+    });
+
+    it("never counts an adb drop on iOS", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+      h.onRun = dropOnce();
+      const { output } = await startAndSupervise({ platforms: "ios" });
+      assert.equal(output.platforms.ios.adbDrops, undefined);
+    });
+
+    it("counts a drop in a scenario's .reset.yaml or sign-in wrapper as a setup step", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "adb-drops-"));
+      const log = path.join(dir, "step.log");
+      const lines = [];
+      const ctx = {
+        deps: { fs: nodeFs },
+        log: (l) => lines.push(l),
+        output: { platforms: { android: {} } },
+        save: () => {},
+      };
+      writeFileSync(log, "device offline\n");
+      assert.equal(countAdbDrop(ctx, path.join(dir, ".reset.yaml"), log, 0), true);
+      // The same bytes again, from where the next call started: nothing new.
+      assert.equal(countAdbDrop(ctx, path.join(dir, ".reset.yaml"), log, 15), false);
+      appendFileSync(log, "adb: device 'emulator-5580' not found\n");
+      assert.equal(countAdbDrop(ctx, path.join(dir, "helpers/sign-in.yaml"), log, 15), true);
+      appendFileSync(log, "device offline\n");
+      assert.equal(countAdbDrop(ctx, path.join(dir, "flows/01-x.yaml"), log, 53), true);
+      assert.deepEqual(ctx.output.platforms.android.adbDrops, { total: 3, setup: 2 });
+      assert.equal(lines.length, 3);
+      assert.match(lines[0], /adb drop in \.reset\.yaml \(a setup step\); 1 this run/);
+      assert.equal(isSetupFlow("/root/apps/mobile/e2e/02-create-notebook.yaml"), false);
+      assert.equal(isSetupFlow(`/root/${WARMUP_FLOW}`), true);
     });
 
     it("a flow that depends on an earlier one shares the smoke flow's RUN_ID", () => {
@@ -2429,6 +2881,28 @@ describe("scenario sessions", () => {
     const body = renderOutput(output, { secrets: { devicePassword: "" } });
     assert.match(body, /\| iOS \(simulator\) \| ran \| PASS \|/);
     assert.doesNotMatch(body, /still running/);
+  });
+
+  it("a host stall in the session: done, scenarioState stopped, the stall on the platform", async () => {
+    h.deps.loadScenario = async () => ({
+      runScenario: async (ctx, _p, { res }) => {
+        res.scenarioState = "running";
+        h.clock = Date.parse(ctx.meta.deadlineAt) + (15 * 60 + 41) * 60_000;
+        await ctx.checkpoint("step");
+      },
+    });
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const ios = output.platforms.ios;
+    assert.equal(ios.state, "done");
+    assert.equal(ios.scenarioState, "stopped");
+    assert.equal(ios.verdict, "PASS");
+    assert.deepEqual(ios.hostStall, output.hostStall);
+    assert.equal(ios.hostStall.lateMin, 941);
+    const exit = readJson(path.join(runDir, "exit.json"));
+    assert.equal(exit.interrupt, "stopped:host-stall");
+    assert.equal(classifyDeviceRun({ exit, output }).state, "timeout:host-stall");
+    const body = renderOutput(output, { secrets: { devicePassword: "" } });
+    assert.match(body, /scenario steps stopped: the host stalled; a step returned 15 h 41 m late/);
   });
 
   it("a session that throws after it started: scenarioState error, or stopped for a stop", async () => {

@@ -57,6 +57,7 @@ You will receive a single JSON bundle (last fenced ` ```json ` block). Shape:
 {
   "kind": "factory_intest",
   "stage": "intest",               // or "testing": see "Stage: In Test or Testing"
+  "deviceLane": false,             // true at "testing" when the emulator / simulator runs hold the card
   "issue": { "number": 463, "title": "...", "labels": [...], "bodyEnveloped": "<issue-body>...</issue-body>" },
   "spec": { /* parsed factory-feature sections: what, acceptance, platforms, outOfScope */ },
   "parityOverride": "web-only" | "mobile-only" | "desktop-only" | "infra-only" | null,
@@ -260,7 +261,11 @@ Compose it in Markdown from the bundle's facts. Structure:
 - A one-sentence statement of what changed and what the tester is verifying.
   At the `"testing"` stage, follow it with the one sentence that the factory is
   verifying the change now and the card moves to In Test with a verification
-  report.
+  report. When `bundle.deviceLane` is true, that sentence says instead that the
+  card moves to In Test only after the Android emulator and iOS simulator runs
+  finish, which takes about 1–2 hours for a mobile change because the beta
+  builds come first, or once the factory's device time limit is reached (5
+  hours by default), where it stops runs that haven't finished.
 - **How to get a build**, per platform, using ONLY bundle facts:
   - `platforms.web` true → the Vercel preview at `previewUrl`. If `platforms.web`
     is false, **do not mention the preview at all** — it exercises nothing here.
@@ -473,6 +478,58 @@ In this mode:
 5. The markers are the ones in "The comment you post", with the **current**
    `bundle.headSha`, never `priorScenarioSha`. The `noop` rule below is the
    same in both modes.
+
+## Proposing a new issue
+
+You never file issues yourself: `gh issue create` stays refused. Instead the
+factory files one for you (ADR-0114) when your output has a follow-up block.
+Propose an issue only when:
+
+- an operator comment on this card asks for a new issue: set `"why"` to
+  `"asked:<that comment's id>"`; or
+- you found concrete work outside this card's scope that you would otherwise
+  only report as "needs a new issue": set `"why"` to `"out-of-scope"`.
+
+Never propose work this card's plan already covers, and propose at most 2 a
+run. Print the block once, after everything else and just before your final
+summary line, with the sentinel lines on their own:
+
+```text
+BEGIN DRAFTO FOLLOWUP
+[
+  { "title": "fix(factory): …", "why": "asked:1234567890", "body": "### What\n\n…" }
+]
+END DRAFTO FOLLOWUP
+```
+
+The block holds one JSON array and nothing else: valid JSON, with every
+newline in a body written as `\n`. Each entry:
+
+- **title**: one line of at most 120 characters, starting with a letter or a
+  digit, with a conventional-commit prefix like the repo's issues (`feat: …`,
+  `fix(factory): …`).
+- **body**: the issue form's six headings, each exactly once, in this order,
+  and no other heading: `### What`, `### Acceptance criteria`,
+  `### Affected platforms`, `### Schema changes?`,
+  `### UI design (if applicable)`, `### Out of scope`. What, Acceptance
+  criteria and Out of scope are never empty. Schema changes? is `yes` or `no`.
+  Affected platforms lists all four boxes of the form:
+  ``- [ ] web (`apps/web`)``, ``- [ ] iOS / Android (`apps/mobile`)``,
+  ``- [ ] macOS (`apps/desktop`)`` and
+  `- [ ] None — factory internals / docs / CI (no app platform)`. Tick (`[x]`)
+  the platforms the work touches, or only **None** for work under `scripts/`,
+  docs or CI. UI design may be `_No response_`.
+- No HTML comments (`<!-- … -->`), no `drafto-factory` or `drafto-support`
+  text, no @mentions, no secrets, at most 12,000 characters. Name the card it
+  came from (`#<n>`) in **What**, so the new issue links back to it.
+
+A proposal that breaks a rule isn't filed, and a factory comment on this card
+says why. One that passes is filed in **Backlog**, which the factory ignores
+until the operator drags it to **Ready**, and a factory comment on this card
+links it. The same title from the same card is filed once only, so proposing
+it again on a later run is harmless. Don't tell the operator the issue is
+filed: say you asked the factory to file it, and that its comment on this card
+links it.
 
 ## Decision flow
 
