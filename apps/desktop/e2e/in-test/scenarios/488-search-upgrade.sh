@@ -400,7 +400,7 @@ poll 30 drafto_gone || fail_step "Drafto did not quit"
   echo "  │   TestFlight → Drafto → Previous builds → the build numbered ($TARGET_BUILD) → Install."
   echo "  │   Don't press Update: it installs the newest build, which may not be this card's."
   echo "  │   Don't open Drafto: this run opens it with the network off."
-  echo "  │ Waiting up to 20 minutes for $APP to become build $TARGET_BUILD…"
+  echo "  │ Waiting up to 20 minutes for $APP to become build ${TARGET_BUILD}…"
   echo "  └──────────────────────────────────────────────────────────────────────────────"
   echo
 } >&2
