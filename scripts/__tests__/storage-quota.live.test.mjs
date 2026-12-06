@@ -25,6 +25,10 @@
 //   - the API roles can call neither orphaned_attachment_objects() nor the
 //     30-day purge, cleanup_trashed_notes().
 //
+// And from supabase/migrations/20261206000001_revoke_cleanup_rpc_execute.sql:
+//   - the API roles can't call the 30-day note history purge,
+//     cleanup_note_content_history(), either (issue #513).
+//
 // Opt-in: it runs only when NEXT_PUBLIC_SUPABASE_ANON_KEY and
 // SUPABASE_SERVICE_ROLE_KEY are exported and NEXT_PUBLIC_SUPABASE_URL's origin
 // is exactly the dev project over HTTPS. The CI scripts job exports none of
@@ -535,7 +539,7 @@ describe(
     );
 
     it(
-      "keeps the orphan listing and the 30-day purge out of the API roles' reach",
+      "keeps the orphan listing and both 30-day purges out of the API roles' reach",
       { timeout: 30_000 },
       async () => {
         for (const [who, auth] of [
@@ -547,11 +551,13 @@ describe(
             [401, 403, 404].includes(orphans.status),
             `${who} orphaned_attachment_objects: ${formatResponse(orphans)}`,
           );
-          const purge = await rpc("cleanup_trashed_notes", auth);
-          assert.ok(
-            [401, 403, 404].includes(purge.status),
-            `${who} cleanup_trashed_notes: ${formatResponse(purge)}`,
-          );
+          for (const fn of ["cleanup_trashed_notes", "cleanup_note_content_history"]) {
+            const purge = await rpc(fn, auth);
+            assert.ok(
+              [401, 403, 404].includes(purge.status),
+              `${who} ${fn}: ${formatResponse(purge)}`,
+            );
+          }
         }
       },
     );
