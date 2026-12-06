@@ -218,7 +218,9 @@ drafto_gone() { [ -z "$(drafto_pid)" ]; }
 # offline_step_end <evidence> — PASS while the Mac is still offline, else WARN:
 # the watchdog brought the network back, so a sync could have run mid-step.
 offline_step_end() {
-  if offline_now; then
+  # Past the watchdog's deadline the network is back, even if the first request after
+  # a re-enable still times out and offline_now says otherwise.
+  if [ $(($(date +%s) - LEG_T0)) -lt "$NET_WATCHDOG_S" ] && offline_now; then
     step_end PASS "$1; still offline $(($(date +%s) - LEG_T0)) s into the offline leg"
   else
     step_end WARN "$1; but the network was back $(($(date +%s) - LEG_T0)) s into the offline leg (watchdog ${NET_WATCHDOG_S} s), so a sync may have run"
@@ -256,9 +258,10 @@ go_offline() {
     idle | no-factory) ;;
     *) "$fail" "the factory's device lane is '${lane:-unreadable}': not taking the network down under it" ;;
   esac
+  # The watchdog's clock starts inside net_off, so start the leg's clock just before it.
+  LEG_T0=$(date +%s)
   net_off || "$fail" "could not disable the network services"
   poll 15 offline_now || "$fail" "Supabase still answers with the network services off"
-  LEG_T0=$(date +%s)
 }
 offline_now() { ! curl -s -o /dev/null -m 3 -H @"$RUN_DIR/.hdr-anon" "$SB_URL/auth/v1/health"; }
 
