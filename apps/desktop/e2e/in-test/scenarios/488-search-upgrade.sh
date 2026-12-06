@@ -258,7 +258,7 @@ fi
 sleep 2
 
 # ── A1. Sign up and sign in ─────────────────────────────────────────────────
-step_begin A1 "Sign up a throwaway account on the old build $OLD_VERSION ($OLD_BUILD) and sign in"
+step_begin A1 "Sign up a throwaway account on the old build $OLD_VERSION ($OLD_BUILD)"
 press_contains_until 2 on_signup_screen "Don't have an account" || fail_step "could not open the sign-up screen"
 fill_field "Email" "$QA_EMAIL" || fail_step "could not fill the sign-up Email field"
 fill_password "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field"
@@ -288,24 +288,16 @@ for attempt in 1 2; do
   done
 done
 [ -n "$outcome" ] || fail_step "Sign up created no account; screen reads: $(ocr_text | redact)"
-if [ "$outcome" = created ] && ! on_main_screen; then
-  # Prod asks for e-mail confirmation: stand in for the link with scoped SQL.
-  row=$(sql_user_row)
-  [ -n "$(jq -r '.email_confirmed_at // empty' <<< "$row")" ] ||
-    sb_sql "update auth.users set email_confirmed_at = now() where email = '$QA_EMAIL' and email_confirmed_at is null returning id" > /dev/null ||
-    fail_step "could not confirm the e-mail"
-  # Without a confirmation step the app signs straight in: give it a moment.
-  if ! poll 8 on_main_screen; then
-    press_contains_until 2 on_login_screen "Back to login" ||
-      press_contains_until 2 on_login_screen "Already have an account" ||
-      fail_step "could not get back to the login screen"
-    log_in on_main_screen || fail_step "main window did not open after logging in; screen reads: $(ocr_text | redact)"
-  fi
-fi
+# Prod asks for e-mail confirmation: stand in for the link with scoped SQL. The app
+# isn't signed in until A2b, after the seed (see there).
+row=$(sql_user_row)
+[ -n "$(jq -r '.email_confirmed_at // empty' <<< "$row")" ] ||
+  sb_sql "update auth.users set email_confirmed_at = now() where email = '$QA_EMAIL' and email_confirmed_at is null returning id" > /dev/null ||
+  fail_step "could not confirm the e-mail"
 sb_login || fail_step "GoTrue login as the throwaway account failed: $SB_LOGIN_ERR"
 QA_UID=$SB_UID
 printf 'QA_UID=%q\n' "$QA_UID" >> "$RUN_DIR/state.env"
-step_end PASS "signed in as the throwaway account ($outcome after sign-up); user $QA_UID"
+step_end PASS "account created ($outcome after sign-up), e-mail confirmed; user $QA_UID"
 
 # ── A2. Seed ────────────────────────────────────────────────────────────────
 step_begin A2 "Seed 3 notebooks and 59 notes as the user, with fixed past dates"
@@ -345,6 +337,28 @@ resp=$(sb_rest POST notes "$notes") || fail_step "seed notes insert failed: $(he
 [ "$(sb_count notes)" = 59 ] || fail_step "server has $(sb_count notes) notes after seeding, expected 59"
 FIELD_ID=$(jq -r 'map(select(.title == "Field notes")) | first | .id' <<< "$resp")
 step_end PASS "server has 3 notebooks / 59 notes: Search A, Search B ($NB_Q), Field notes, Link note ($NB_OLD), Bulk note 1–55 ($NB_BULK)"
+
+# ── A2b. Sign the app in after the seed ─────────────────────────────────────
+step_begin A2b "Sign the old build in, so its first sync is a full pull"
+# The seed's dates are in the past, and a pull asks only for rows with
+# updated_at after the last one (fetchTable in src/db/sync.ts), so a device that
+# synced before the seed would never see it. If the app signed straight in at
+# sign-up (and synced the empty account), sign it out: desktop sign-out resets
+# the local database, so the next sign-in pulls everything.
+fresh=yes
+if on_main_screen; then
+  fresh=no
+  settle 30 || fail_step "the empty account never read Synced (now '$(sync_help)')"
+  sign_out_via_menu || fail_step "could not sign the empty account out (confirmation: ${SIGN_OUT_COPY:-unread})"
+fi
+if ! on_login_screen; then
+  press_contains_until 2 on_login_screen "Back to login" ||
+    press_contains_until 2 on_login_screen "Already have an account" ||
+    fail_step "could not get to the login screen; screen reads: $(ocr_text | redact)"
+fi
+[ -z "$(db_last_pulled)" ] || fail_step "the local database already has a lastPulledAt before signing in"
+log_in on_main_screen || fail_step "main window did not open after logging in; screen reads: $(ocr_text | redact)"
+step_end PASS "logged in on a database with no lastPulledAt (signed in at sign-up and signed out first: $([ "$fresh" = no ] && echo yes || echo no))"
 
 # ── A3. Sync on the old build ───────────────────────────────────────────────
 step_begin A3 "The old build pulls the seed"
