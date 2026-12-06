@@ -206,37 +206,28 @@ sign_out_via_menu() {
   confirm_sign_out 45 "${1:-synced}"
 }
 
-# fill_password <text> — fill the Password field and check that the APP holds the text.
-# The field is a secure NSTextField with a show/hide toggle (PasswordInput, #853). An
-# AX-focused paste into it can land in the native field without reaching React state: the
-# field shows the right number of dots, fill_field's length check passes, and the form still
-# says "Please enter your password" (seen on build 0.5.1 (109), intermittently). Showing the
-# password rebuilds the native field from React state (react-native-macos swaps the view when
-# secureTextEntry changes), so its visible value is exactly what the app holds. Retype in the
-# visible field until that matches, then hide it again. Builds without the toggle fall back to
-# fill_field alone.
+# fill_password <text> — fill the Password field so the APP gets the text.
+# The field is a secure NSTextField with a show/hide toggle (PasswordInput, #853). On build
+# 0.5.1 (109), text put into the HIDDEN field (an AX-focused paste, or a click and System
+# Events keystrokes) shows up as dots of the right length but never reaches React state: the
+# form then says "Please enter your password" (5/5 pastes, 3/3 click-and-type runs). The same
+# paste into the VISIBLE field reaches it (5/5). So this shows the password, fills the plain
+# field and hides it again. Showing it does NOT rebuild the field from React state (the native
+# text is carried over), so it can't tell what the app holds: the form's own validation can
+# (password_rejected, after a submit). Builds without the toggle get fill_field alone.
 password_shown() { ax_has desc "Hide password"; }
 password_hidden() { ax_has desc "Show password"; }
-# The app's value: show the password (rebuilding the field from React state) and read it.
-password_app_value() {
-  password_shown || press_until 3 password_shown desc "Show password" > /dev/null || return 1
-  ax_find desc "Password" | jq -r '.value // ""'
-}
+password_rejected() { ocr_has "enter your password"; }
 fill_password() {
-  local text=$1 attempt
+  local text=$1
+  if password_hidden; then
+    press_until 3 password_shown desc "Show password" > /dev/null || return 1
+  fi
   fill_field "Password" "$text" || return 1
-  password_hidden || password_shown || return 0
-  for attempt in 1 2 3; do
-    if [ "$(password_app_value)" = "$text" ]; then
-      press_until 3 password_hidden desc "Hide password" > /dev/null
-      return 0
-    fi
-    log "   the app did not receive the password (attempt $attempt); retyping it in the visible field"
-    fill_field "Password" "$text" || return 1
-    # Hide, so the next read rebuilds the field from React state again.
-    press_until 3 password_hidden desc "Hide password" > /dev/null
-  done
-  return 1
+  # Hide it again so the window captures don't show it.
+  if password_shown; then
+    press_until 3 password_hidden desc "Hide password" > /dev/null || return 1
+  fi
 }
 
 # log_in <check> — on the Log In screen, enter the throwaway credentials and
@@ -249,6 +240,7 @@ log_in() {
     fill_password "$QA_PASSWORD" || return 1
     ax_press desc "Log in"
     poll 25 "$check" && return 0
+    password_rejected && log "   the app did not get the password (form: \"Please enter your password\")"
     on_login_screen || return 1
     log "   login submit had no effect (attempt $attempt); screen reads: $(ocr_text | redact)"
   done

@@ -257,12 +257,19 @@ sleep 2
 step_begin A1 "Sign up a throwaway account on the old build $OLD_VERSION ($OLD_BUILD) and sign in"
 press_contains_until 2 on_signup_screen "Don't have an account" || fail_step "could not open the sign-up screen"
 fill_field "Email" "$QA_EMAIL" || fail_step "could not fill the sign-up Email field"
-fill_password "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field (or the app never received it)"
+fill_password "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field"
 SIGNED_UP=1
 ax_press desc "Sign up" || fail_step "no Sign up button"
 outcome=""
 for attempt in 1 2; do
-  [ "$attempt" = 2 ] && ax_press desc "Sign up"
+  if [ "$attempt" = 2 ]; then
+    log "   sign-up submit had no effect; screen reads: $(ocr_text | redact)"
+    # The form lost the password (see fill_password): fill it again before the retry.
+    if password_rejected; then
+      fill_password "$QA_PASSWORD" || fail_step "could not fill the sign-up Password field again"
+    fi
+    ax_press desc "Sign up"
+  fi
   end=$(($(date +%s) + 12))
   while [ "$(date +%s)" -lt "$end" ]; do
     if on_main_screen; then
