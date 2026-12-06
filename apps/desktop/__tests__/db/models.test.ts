@@ -1,6 +1,10 @@
+import type { Collection, Model } from "@nozbe/watermelondb";
+import type { RawRecord } from "@nozbe/watermelondb/RawRecord";
+
 import { Note } from "@/db/models/note";
 import { Notebook } from "@/db/models/notebook";
 import { Attachment } from "@/db/models/attachment";
+import { notesTable } from "@/db/schema";
 
 describe("Notebook model", () => {
   it("has correct table name", () => {
@@ -33,6 +37,41 @@ describe("Note model", () => {
         attachments: { type: "has_many", foreignKey: "note_id" },
       }),
     );
+  });
+
+  describe("contentText field (ADR-0110)", () => {
+    // A Note over a raw record, as WatermelonDB builds one: the stub collection
+    // carries only the schema the @field setter sanitizes against.
+    function noteWithRaw(raw: Record<string, unknown>): Note {
+      const collection = { schema: notesTable } as unknown as Collection<Model>;
+      return new Note(collection, {
+        id: "note-1",
+        _status: "synced",
+        _changed: "",
+        ...raw,
+      } as RawRecord);
+    }
+
+    it("reads the content_text column", () => {
+      const note = noteWithRaw({ content: '[{"type":"paragraph"}]', content_text: "Hello" });
+      expect(note.contentText).toBe("Hello");
+      expect(note.content).toBe('[{"type":"paragraph"}]');
+    });
+
+    it("reads a null content_text as null", () => {
+      expect(noteWithRaw({ content_text: null }).contentText).toBeNull();
+    });
+
+    it("writes the content_text column and marks it changed", () => {
+      const note = noteWithRaw({ content_text: null });
+      // @field setters only run inside a create/update builder.
+      note._isEditing = true;
+      note.contentText = "Hello world";
+      note._isEditing = false;
+
+      expect(note._raw).toEqual(expect.objectContaining({ content_text: "Hello world" }));
+      expect((note._raw as unknown as { _changed: string })._changed).toBe("content_text");
+    });
   });
 });
 

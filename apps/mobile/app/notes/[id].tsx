@@ -51,6 +51,7 @@ import type { ContentBaseline, TipTapDoc, TipTapNode } from "@drafto/shared";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import type { Note, Attachment } from "@/db";
+import { contentTextFor } from "@/db/content-text";
 
 function isImageMimeType(mimeType: string | null | undefined): boolean {
   return typeof mimeType === "string" && mimeType.startsWith("image/");
@@ -249,6 +250,7 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
         if (isNoOpContentSave(contentBaselines, payload, record.content)) return false;
         await record.update((r) => {
           r.content = payload.content;
+          r.contentText = contentTextFor(payload.content);
         });
         return true;
       });
@@ -411,10 +413,12 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
         imageStatus.refresh();
         const blocks = contentToBlocknote(appended);
         const migrated = migrateSignedUrlsToAttachmentUrls(blocks);
+        const serialized = JSON.stringify(migrated);
         await database.write(async () => {
           const record = await database.get<Note>("notes").find(noteId);
           await record.update((r) => {
-            r.content = JSON.stringify(migrated);
+            r.content = serialized;
+            r.contentText = contentTextFor(serialized);
           });
         });
         sync();

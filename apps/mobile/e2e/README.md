@@ -116,7 +116,7 @@ bash apps/mobile/e2e/run-nested-lists-e2e.sh
 | `10-swipe-hint.yaml`          | One-time swipe hints on each list, Trash tap menu (S-03)       |
 | `11-sign-out-confirm.yaml`    | Sign Out asks first; Cancel (and Android back) stays in (S-02) |
 | `12-signup-email.yaml`        | Sign-up checks the email first, errors inline (11035 M-02)     |
-| `search.yaml`                 | Open search, type query, dismiss                               |
+| `search.yaml`                 | Open search, type query, a raw-JSON key finds nothing, dismiss |
 
 ### Android-only
 
@@ -139,7 +139,7 @@ bash apps/mobile/e2e/run-nested-lists-e2e.sh
 | `ios-all.yaml`                              | Combined flow: password toggle + login + notebooks + notes + nav + sign-out cancel |
 | `ios-only/05-offline-mode.yaml`             | Offline note creation, cold start, sync on reconnect; phased, Mac offline          |
 | `ios-only/06-offline-notebook-sync.yaml`    | Offline notebook + note creation, sync verification; phased, Mac offline           |
-| `ios-only/search.yaml`                      | Search, a result's sheet, and both close buttons                                   |
+| `ios-only/search.yaml`                      | Search, a result's sheet, both close buttons, a raw-JSON key finds nothing         |
 | `ios-only/07-attach-image.yaml`             | iPhone: attach a photo, toast below header, "All synced"                           |
 | `ios-only/08-fab-above-home-indicator.yaml` | Notebook "+" above the home indicator (M-01, host check)                           |
 | `ios-only/09-attach-image-offline.yaml`     | Images show offline and attach offline; phased, Mac offline (M-02, host check)     |

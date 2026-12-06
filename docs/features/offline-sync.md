@@ -12,7 +12,7 @@ app remains fully functional without a network connection.
 
 Shipped on iOS, Android, and macOS. The web app is not part of this sync loop —
 it reads and writes Supabase directly. Mobile and desktop share the same
-WatermelonDB schema (version 2), the same row mappers, and the same
+WatermelonDB schema (version 4), the same row mappers, and the same
 `synchronize()` driver, so sync behavior is identical on all three native
 platforms. `DatabaseProvider` owns sync scheduling ([ADR-0048](../adr/0048-local-writes-trigger-debounced-sync.md)).
 A sync runs on login, app-foreground, network reconnect, every 30 s when there
@@ -160,7 +160,7 @@ the network.
 
 | Concern                                | Path                                                                                                           |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Mobile schema (version 2)              | `apps/mobile/src/db/schema.ts`                                                                                 |
+| Mobile schema (version 4)              | `apps/mobile/src/db/schema.ts`                                                                                 |
 | Mobile migrations                      | `apps/mobile/src/db/migrations.ts`                                                                             |
 | Mobile WatermelonDB instance           | `apps/mobile/src/db/index.ts`                                                                                  |
 | Mobile models                          | `apps/mobile/src/db/models/{notebook,note,attachment}.ts`                                                      |
@@ -343,9 +343,15 @@ it. This file is hand-maintained, not generated: when a column changes, update
 **Conflict resolution (per ADR 0010, refined by ADR 0048):**
 
 - The `conflictResolver` callback in `syncDatabase()` returns the `resolved`
-  record WatermelonDB hands it unchanged. That record takes the remote values,
-  except for the columns this device changed since its last push, which keep
-  their local values (the next push then writes them to the server).
+  record WatermelonDB hands it. That record takes the remote values, except for
+  the columns this device changed since its last push, which keep their local
+  values (the next push then writes them to the server). One adjustment: when
+  this device changed a note's `content`, the callback re-derives the local-only
+  `content_text` from the resolved `content`
+  ([ADR-0110](../adr/0110-native-search-derived-content-text.md)). An edit that
+  keeps the visible text (bold, a heading, an image) leaves `content_text` out
+  of the changed columns, so without this the resolution would pair local
+  `content` with the remote `content_text`.
 - WatermelonDB calls the resolver for every pulled record that differs from its
   local copy, including the echo of this device's own push (new `updated_at`,
   jsonb keys re-sorted). So the callback counts only `isVisibleRemoteChange`
@@ -366,6 +372,10 @@ it. This file is hand-maintained, not generated: when a column changes, update
   `toVersion`.
 - Add or update the corresponding Supabase migration under `supabase/migrations/`
   so the server row shape still matches what the mappers expect.
+- Exception: a local-only derived column (such as `notes.content_text`, the
+  searchable text of `content`, [ADR-0110](../adr/0110-native-search-derived-content-text.md))
+  has no Supabase column. The pull mapper derives it, and the push functions'
+  explicit column lists must keep it out.
 - Never remove a column in a single release — downlevel clients will crash when
   they receive an unknown field. Add in one release, stop reading in the next,
   drop one after.

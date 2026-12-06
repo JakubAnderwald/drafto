@@ -19,6 +19,8 @@ export const notesTable = tableSchema({
     { name: "user_id", type: "string" },
     { name: "title", type: "string" },
     { name: "content", type: "string", isOptional: true },
+    // Local-only plain text of `content`, for search (ADR-0110). Never synced.
+    { name: "content_text", type: "string", isOptional: true },
     { name: "is_trashed", type: "boolean" },
     { name: "trashed_at", type: "number", isOptional: true },
     { name: "created_at", type: "number" },
@@ -44,6 +46,6 @@ export const attachmentsTable = tableSchema({
 });
 
 export const schema = appSchema({
-  version: 3,
+  version: 4,
   tables: [notebooksTable, notesTable, attachmentsTable],
 });

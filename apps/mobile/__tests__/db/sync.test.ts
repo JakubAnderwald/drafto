@@ -33,6 +33,27 @@ const mockDb = {
   get: () => ({ query: () => ({ fetch: () => Promise.resolve([]) }) }),
 } as unknown as Parameters<typeof syncDatabase>[0];
 
+// A note body as the server's jsonb holds it: BlockNote blocks whose
+// structural tokens ("paragraph", "default", "textColor", a link's URL) must
+// not reach the local search column (ADR-0110), only the text the user typed.
+// Mirror of the fixture in apps/desktop/__tests__/db/sync-mappers.test.ts.
+const BLOCKNOTE_CONTENT = [
+  {
+    id: "block-1",
+    type: "paragraph",
+    props: { textColor: "default", backgroundColor: "default", textAlignment: "left" },
+    content: [
+      { type: "text", text: "Hello", styles: {} },
+      {
+        type: "link",
+        href: "https://example.com/paragraph",
+        content: [{ type: "text", text: "world", styles: { bold: true } }],
+      },
+    ],
+    children: [],
+  },
+];
+
 // Mirror of apps/desktop/__tests__/db/sync.test.ts's remoteChangeCount suite.
 describe("remoteChangeCount (the 'updated from another device' toast)", () => {
   type Raw = Record<string, unknown>;
@@ -82,15 +103,73 @@ describe("remoteChangeCount (the 'updated from another device' toast)", () => {
   it("ignores a dirty local record and the echo of its previous push", async () => {
     // The note was edited again after its last push. WatermelonDB keeps the
     // locally changed column, so the resolved record shows the local text.
-    const dirty = { ...LOCAL_NOTE, _status: "updated", _changed: "content", content: "[]" };
+    const dirty = {
+      ...LOCAL_NOTE,
+      _status: "updated",
+      _changed: "content",
+      content: "[]",
+      content_text: "",
+    };
     const echo = { ...LOCAL_NOTE, content: CONTENT_FROM_JSONB, updated_at: 2_000 };
-    const resolved = { ...echo, _status: "updated", _changed: "content", content: "[]" };
+    const resolved = {
+      ...echo,
+      _status: "updated",
+      _changed: "content",
+      content: "[]",
+      content_text: "",
+    };
     await expect(countFor([["notes", dirty, echo, resolved]])).resolves.toBe(0);
   });
 
   it("counts a title changed on another device", async () => {
     const remote = { ...LOCAL_NOTE, title: "Shopping", updated_at: 2_000 };
     await expect(countFor([["notes", LOCAL_NOTE, remote, remote]])).resolves.toBe(1);
+  });
+
+  it("re-derives content_text when this device's content wins the conflict", async () => {
+    // A bold toggle changes content but not the visible text, so only content is
+    // in _changed, and WatermelonDB's resolution took the remote content_text.
+    const BOLD =
+      '[{"type":"paragraph","content":[{"type":"text","text":"hi","styles":{"bold":true}}],"children":[]}]';
+    const dirty = {
+      ...LOCAL_NOTE,
+      _status: "updated",
+      _changed: "content",
+      content: BOLD,
+      content_text: "hi",
+    };
+    const remote = {
+      ...LOCAL_NOTE,
+      content: '[{"type":"text","text":"bye"}]',
+      content_text: "bye",
+      updated_at: 2_000,
+    };
+    const resolved = { ...remote, _status: "updated", _changed: "content", content: BOLD };
+    let returned: unknown;
+    mockSynchronize.mockImplementation(async (opts: Record<string, unknown>) => {
+      const resolver = opts.conflictResolver as (...args: Resolution) => unknown;
+      returned = resolver("notes", dirty, remote, resolved);
+    });
+    await syncDatabase(mockDb);
+    expect(returned).toEqual({ ...resolved, content_text: "hi" });
+  });
+
+  it("keeps the remote content_text when content didn't change locally", async () => {
+    const dirty = { ...LOCAL_NOTE, _status: "updated", _changed: "title", title: "Mine" };
+    const remote = {
+      ...LOCAL_NOTE,
+      content: '[{"type":"text","text":"bye"}]',
+      content_text: "bye",
+      updated_at: 2_000,
+    };
+    const resolved = { ...remote, _status: "updated", _changed: "title", title: "Mine" };
+    let returned: unknown;
+    mockSynchronize.mockImplementation(async (opts: Record<string, unknown>) => {
+      const resolver = opts.conflictResolver as (...args: Resolution) => unknown;
+      returned = resolver("notes", dirty, remote, resolved);
+    });
+    await syncDatabase(mockDb);
+    expect(returned).toBe(resolved);
   });
 
   it("never counts attachments", async () => {
@@ -144,15 +223,18 @@ describe("pullChanges", () => {
 
   /** Every cursor filter the pull applied, as `[table, column, iso]`. */
   let cursors: [string, string, string][];
+  /** What the server returns per table; a test may swap a table's rows. */
+  let serverRows: Record<string, unknown[]>;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockSynchronize.mockReset();
     resetSyncState();
     cursors = [];
+    serverRows = { ...ROWS };
     mockSupabaseFrom.mockImplementation((table: string) => ({
       select: () => {
-        const result = Promise.resolve({ data: ROWS[table], error: null });
+        const result = Promise.resolve({ data: serverRows[table], error: null });
         return Object.assign(result, {
           gt: (column: string, iso: string) => {
             cursors.push([table, column, iso]);
@@ -219,6 +301,107 @@ describe("pullChanges", () => {
     expect(mockSynchronize).toHaveBeenCalledWith(
       expect.objectContaining({ sendCreatedAsUpdated: true }),
     );
+  });
+
+  describe("content_text (ADR-0110)", () => {
+    async function pulledNote(content: unknown): Promise<Record<string, unknown>> {
+      serverRows.notes = [{ ...NOTE, content }];
+      const { changes } = await pull(null);
+      expect(changes.notes.updated).toHaveLength(1);
+      return changes.notes.updated[0] as Record<string, unknown>;
+    }
+
+    it("holds only the note's visible text, not the BlockNote JSON", async () => {
+      const note = await pulledNote(BLOCKNOTE_CONTENT);
+
+      expect(note.content).toBe(JSON.stringify(BLOCKNOTE_CONTENT));
+      expect(note.content_text).toBe("Hello world");
+      for (const token of ["paragraph", "default", "example.com"]) {
+        expect(note.content_text).not.toContain(token);
+      }
+    });
+
+    it("is null for a note with null content", async () => {
+      const note = await pulledNote(null);
+
+      expect(note.content).toBeNull();
+      expect(note.content_text).toBeNull();
+    });
+
+    it("is empty, not null, for a note with no typed text", async () => {
+      // Empty text marks the row as already extracted, so the launch backfill
+      // (which fills only null content_text) leaves it alone.
+      const note = await pulledNote(NOTE.content);
+
+      expect(note.content_text).toBe("");
+    });
+
+    it("keeps a bare JSON value as its raw text, as the editor shows it", async () => {
+      const note = await pulledNote("just words");
+
+      expect(note.content).toBe('"just words"');
+      expect(note.content_text).toBe('"just words"');
+    });
+  });
+});
+
+describe("pushChanges: notes", () => {
+  type Changes = { created: unknown[]; updated: unknown[]; deleted: string[] };
+  type PushChanges = (params: { changes: Record<string, Changes> }) => Promise<unknown>;
+
+  const NO_CHANGES: Changes = { created: [], updated: [], deleted: [] };
+  const LOCAL_NOTE = {
+    notebook_id: "nb-1",
+    user_id: "user-1",
+    title: "Hello",
+    content: JSON.stringify(BLOCKNOTE_CONTENT),
+    content_text: "Hello world",
+    is_trashed: false,
+    trashed_at: null,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSynchronize.mockReset();
+    resetSyncState();
+  });
+
+  // content_text is local-only: public.notes has no such column, so sending it
+  // would fail every push.
+  it("never pushes the local-only content_text of a created or updated note", async () => {
+    const upsert = jest.fn().mockResolvedValue({ error: null });
+    const update = jest.fn(() => ({ eq: jest.fn().mockResolvedValue({ error: null }) }));
+    mockSupabaseFrom.mockReturnValue({ upsert, update });
+    mockSynchronize.mockImplementation(async (opts: { pushChanges: PushChanges }) => {
+      await opts.pushChanges({
+        changes: {
+          notebooks: NO_CHANGES,
+          notes: {
+            created: [{ ...LOCAL_NOTE, id: "local-1", remote_id: "note-1" }],
+            updated: [{ ...LOCAL_NOTE, id: "local-2", remote_id: "note-2" }],
+            deleted: [],
+          },
+          attachments: NO_CHANGES,
+        },
+      });
+    });
+
+    await syncDatabase(mockDb);
+
+    expect(mockSupabaseFrom).toHaveBeenCalledWith("notes");
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const [createdRows] = upsert.mock.calls[0] as [Record<string, unknown>[]];
+    expect(createdRows).toEqual([
+      expect.objectContaining({ id: "note-1", title: "Hello", content: BLOCKNOTE_CONTENT }),
+    ]);
+    expect(createdRows[0]).not.toHaveProperty("content_text");
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const [updatedRow] = update.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(updatedRow).toEqual(
+      expect.objectContaining({ title: "Hello", content: BLOCKNOTE_CONTENT }),
+    );
+    expect(updatedRow).not.toHaveProperty("content_text");
   });
 });
 
