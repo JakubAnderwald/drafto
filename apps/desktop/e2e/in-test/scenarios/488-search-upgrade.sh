@@ -60,6 +60,17 @@ PRODUCTION_SUMMARY="  • signs the Drafto app out of its current account (only 
 
 db_schema_version() { db_q "pragma user_version"; }
 
+# The factory's device lane state (idle, running, …), empty when it can't be read. The
+# offline legs take the whole Mac's network, emulator and simulator included.
+device_lane_state() {
+  [ -f "$FACTORY_DIR/scripts/lib/device-lane.mjs" ] || {
+    echo "no-factory"
+    return 0
+  }
+  (cd "$FACTORY_DIR" && perl -e 'alarm 20; exec @ARGV' node scripts/lib/device-lane.mjs status 2> /dev/null) |
+    jq -r '.state // empty' 2> /dev/null
+}
+
 scenario_preflight() {
   local comments marker_build marker_sha head labels installed version status
   if [ -n "$CARD_ISSUE" ]; then
@@ -95,10 +106,10 @@ scenario_preflight() {
     pf fail "local database schema is '${version:-unreadable}', expected 3: the old build should be on v3"
   fi
   if [ -f "$FACTORY_DIR/scripts/lib/device-lane.mjs" ]; then
-    status=$(cd "$FACTORY_DIR" && perl -e 'alarm 20; exec @ARGV' node scripts/lib/device-lane.mjs status 2> /dev/null | jq -r '.state // empty' 2> /dev/null)
+    status=$(device_lane_state)
     case $status in
       idle) pf ok "the factory's device lane is idle" ;;
-      "") pf info "couldn't read the device lane's state from $FACTORY_DIR" ;;
+      "") pf fail "couldn't read the device lane's state from $FACTORY_DIR, so going offline might break a run" ;;
       *) pf fail "the factory's device lane is '$status': going offline would break its run — wait for it to finish" ;;
     esac
   else
@@ -235,6 +246,13 @@ go_offline() {
   # flag (the one its watchdog reads) instead of net.sh's default.
   printf 'NET_RESTORED_FLAG=%q\n' "$NET_RESTORED_FLAG" >> "$RUN_DIR/state.env"
   net_wait_idle 600 || "$fail" "a build or support run stayed active for 10 min; not taking the network down"
+  # Read the device lane right before going offline: it may have started since preflight.
+  local lane
+  lane=$(device_lane_state)
+  case $lane in
+    idle | no-factory) ;;
+    *) "$fail" "the factory's device lane is '${lane:-unreadable}': not taking the network down under it" ;;
+  esac
   net_off || "$fail" "could not disable the network services"
   poll 15 offline_now || "$fail" "Supabase still answers with the network services off"
   LEG_T0=$(date +%s)

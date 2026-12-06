@@ -51,11 +51,20 @@ menu_closed() { ! menu_open; }
 delete_panel_open() { ax_has id delete-account-input || ax_has desc "Type DELETE to confirm"; }
 editor_present() { ax_dump | jq -e 'any(.[]; .role == "AXWebArea" and .desc == "RichTextEditor")' > /dev/null; }
 
-# redact — replace the throwaway e-mail in OCR'd screen text before logging it.
+# redact — make OCR'd screen text safe to log: the throwaway e-mail and password are
+# replaced, and while the password field shows its text (fill_password leaves it shown)
+# the screen text is withheld altogether, because OCR can misread the password so that
+# an exact replacement misses it.
 redact() {
   local t
   t=$(cat)
-  printf '%s' "${t//"$QA_EMAIL"/<email>}"
+  if ax_has desc "Hide password"; then
+    printf '%s' "(screen text withheld: the password field is showing its text)"
+    return 0
+  fi
+  t=${t//"$QA_EMAIL"/<email>}
+  [ -n "${QA_PASSWORD:-}" ] && t=${t//"$QA_PASSWORD"/<password>}
+  printf '%s' "$t"
 }
 
 # testIDs surface as AXIdentifier (verified for app-menu-trigger); lookups fall
