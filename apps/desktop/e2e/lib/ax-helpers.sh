@@ -323,3 +323,97 @@ text_field_state() {
   " 2>/dev/null || true
 }
 
+
+# Print the help text (AXHelp) of the direct child of window 1 described exactly $1 (empty when
+# it has none). A text field's help is its Input's accessibilityHint, which is its error text
+# while it shows one ("Please enter your password.", "Enter a valid email address…"). Returns 1
+# when the element can't be read (no such element, or Drafto is gone), so a failed lookup is
+# never mistaken for "no error".
+text_field_help() {
+  ax_field_attr "$1" help
+}
+
+# Print the value of the direct child of window 1 described exactly $1. Returns 1 when it can't
+# be read. Only for fields showing dummy text: a revealed password field's value is its text.
+text_field_value() {
+  ax_field_attr "$1" value
+}
+
+# ax_field_attr <desc> <help|value>: print that attribute of the direct child of window 1
+# described exactly <desc>; returns 1 when the element can't be found or read.
+ax_field_attr() {
+  local desc=$1 attr=$2
+  osascript -e "
+  tell application \"System Events\"
+    tell process \"Drafto\"
+      repeat with el in (UI elements of window 1)
+        try
+          set d to description of el
+        on error
+          set d to \"\"
+        end try
+        if d is \"$desc\" then
+          set h to $attr of el
+          if h is missing value then return \"\"
+          return h
+        end if
+      end repeat
+      error \"no element described $desc\"
+    end tell
+  end tell
+  " 2>/dev/null
+}
+
+# Click the text field of window 1 described exactly $1 and delete its text. Succeeds once the
+# field holds focus and is empty (one retry).
+clear_text_field() {
+  local desc=$1 attempt
+  for attempt in 1 2; do
+    click_window_element_exact "$desc" || return 1
+    cliclick kd:cmd t:a ku:cmd kp:delete
+    wait_for_ui
+    [ "$(text_field_state "$desc")" = "true,0" ] && return 0
+  done
+  return 1
+}
+
+# Whether a Drafto process is still running (an uncaught AppKit exception terminates it).
+drafto_running() {
+  pgrep -xq Drafto
+}
+
+# Whether macOS's Emoji & Symbols palette is open. With "Press fn/🌐 to show Emoji & Symbols" on,
+# it has opened in the middle of cliclick's typing (seen on the Mac mini, macOS 27.2.1, Polish
+# Pro layout), and its search field then takes every keystroke meant for the app.
+character_palette_open() {
+  local n
+  n=$(osascript -e 'tell application "System Events" to if exists process "CharacterPalette" then tell process "CharacterPalette" to return count of windows' 2>/dev/null || true)
+  [ -n "$n" ] && [ "$n" != 0 ]
+}
+
+# Close the Emoji & Symbols palette if it is open (Escape in the palette).
+close_character_palette() {
+  local attempt
+  for attempt in 1 2 3; do
+    character_palette_open || return 0
+    osascript -e 'tell application "System Events" to tell process "CharacterPalette" to key code 53' 2>/dev/null || true
+    sleep 1
+  done
+  ! character_palette_open
+}
+
+# Dismiss a React Native error sheet (a debug build's red box, such as #878's "Module provider
+# TenTapKeyboard cannot be found") if one is over window 1. The form under it still shows in the
+# accessibility tree, but the sheet takes every click and keystroke.
+dismiss_dev_error_sheet() {
+  osascript -e '
+  tell application "System Events"
+    tell process "Drafto"
+      if (count of sheets of window 1) is 0 then return
+      try
+        click (first button of sheet 1 of window 1 whose name starts with "Dismiss")
+      end try
+    end tell
+  end tell
+  ' 2>/dev/null || true
+}

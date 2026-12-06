@@ -146,3 +146,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0114](./0114-factory-follow-up-issues.md)                                     | Every Factory Stage Can Propose a Follow-up Issue; the Factory Files It         | Accepted           | 2026-12-01 |
 | [0115](./0115-unattended-claude-stable-path.md)                                | Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path         | Accepted           | 2026-12-05 |
 | [0116](./0116-no-app-change-cards-skip-the-release-train.md)                   | Cards With No App Changes Skip the Release Train                                | Accepted           | 2026-12-06 |
+| [0117](./0117-macos-secure-field-answers-as-nssecuretextfield.md)              | The macOS Secure Text Field Answers as an NSSecureTextField (rnm Patch)         | Accepted           | 2026-12-06 |
