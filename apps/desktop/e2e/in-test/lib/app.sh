@@ -55,10 +55,15 @@ editor_present() { ax_dump | jq -e 'any(.[]; .role == "AXWebArea" and .desc == "
 # replaced, and while the password field shows its text (fill_password leaves it shown)
 # the screen text is withheld altogether, because OCR can misread the password so that
 # an exact replacement misses it.
+# PASSWORD_REVEALED (set by fill_password once it shows the password) covers a race: the
+# text is captured before this runs, and a log-in can finish in between, taking the
+# "Hide password" control with it. So once revealed, any captured text that has the
+# field's "Password" label is withheld too, judged on the same snapshot as the password.
+PASSWORD_REVEALED=0
 redact() {
   local t
   t=$(cat)
-  if ax_has desc "Hide password"; then
+  if { [ "$PASSWORD_REVEALED" = 1 ] && grep -qi "password" <<< "$t"; } || ax_has desc "Hide password"; then
     printf '%s' "(screen text withheld: the password field is showing its text)"
     return 0
   fi
@@ -234,6 +239,7 @@ password_rejected() { ocr_has "enter your password"; }
 fill_password() {
   local text=$1
   if password_hidden; then
+    PASSWORD_REVEALED=1
     press_until 3 password_shown desc "Show password" > /dev/null || return 1
   fi
   fill_field "Password" "$text"

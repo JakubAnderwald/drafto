@@ -179,7 +179,10 @@ search_for() {
   # The query runs 300 ms after the last keystroke: wait for the spinner to go,
   # then for two identical reads.
   sleep 1
-  poll 10 search_not_loading || log "   the search spinner was still up after 10 s"
+  if ! poll 10 search_not_loading; then
+    log "   the search spinner was still up 10 s after typing '$q'"
+    return 1
+  fi
   end=$(($(date +%s) + 8))
   prev=$(search_titles)
   while [ "$(date +%s)" -lt "$end" ]; do
