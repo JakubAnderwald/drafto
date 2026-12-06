@@ -55,15 +55,15 @@ editor_present() { ax_dump | jq -e 'any(.[]; .role == "AXWebArea" and .desc == "
 # replaced, and while the password field shows its text (fill_password leaves it shown)
 # the screen text is withheld altogether, because OCR can misread the password so that
 # an exact replacement misses it.
-# PASSWORD_REVEALED (set by fill_password once it shows the password) covers a race: the
-# text is captured before this runs, and a log-in can finish in between, taking the
-# "Hide password" control with it. So once revealed, any captured text that has the
-# field's "Password" label is withheld too, judged on the same snapshot as the password.
+# PASSWORD_REVEALED is set by fill_password when it shows the password, and cleared by
+# log_in once the app has left the form (the field is gone then). While it is set, all
+# captured text is withheld. That doesn't depend on what OCR read, or on a lookup made
+# after the capture, when a log-in may already have taken the form away.
 PASSWORD_REVEALED=0
 redact() {
   local t
   t=$(cat)
-  if { [ "$PASSWORD_REVEALED" = 1 ] && grep -qi "password" <<< "$t"; } || ax_has desc "Hide password"; then
+  if [ "$PASSWORD_REVEALED" = 1 ] || ax_has desc "Hide password"; then
     printf '%s' "(screen text withheld: the password field is showing its text)"
     return 0
   fi
@@ -254,7 +254,11 @@ log_in() {
     fill_field "Email" "$QA_EMAIL" || return 1
     fill_password "$QA_PASSWORD" || return 1
     ax_press desc "Log in"
-    poll 25 "$check" && return 0
+    if poll 25 "$check"; then
+      # Signed in: the password field is gone, so screen text is safe to log again.
+      PASSWORD_REVEALED=0
+      return 0
+    fi
     password_rejected && log "   the app did not get the password (form: \"Please enter your password\")"
     on_login_screen || return 1
     log "   login submit had no effect (attempt $attempt); screen reads: $(ocr_text | redact)"
