@@ -1,3 +1,35 @@
+diff --git a/Libraries/Text/TextInput/Singleline/macOS/RCTUISecureTextField.mm b/Libraries/Text/TextInput/Singleline/macOS/RCTUISecureTextField.mm
+index 6f332dc1701cada0aff0e9a2678fa7bdcea0ef85..cf14666d09db2649c644b16e001adfacc645742c 100644
+--- a/Libraries/Text/TextInput/Singleline/macOS/RCTUISecureTextField.mm
++++ b/Libraries/Text/TextInput/Singleline/macOS/RCTUISecureTextField.mm
+@@ -78,6 +78,27 @@ + (Class)cellClass
+   return RCTUISecureTextFieldCell.class;
+ }
+ 
++// Drafto patch (#973, ADR-0117), a port of microsoft/react-native-macos#3141 (fixes #3138).
++// AppKit's secure field editor (NSSecureTextView) requires its delegate to be an NSSecureTextField,
++// and throws as the field takes focus when it is not ("NSSecureTextFieldCell is not secure because
++// the secure field editor's delegate must be an NSSecureTextField!"). This class subclasses
++// RCTUITextField to share its behaviour, but its cell is an NSSecureTextFieldCell, which masks the
++// text and turns on secure keyboard input, so it answers as an NSSecureTextField.
++// Unpatched, a programmatic focus() crashes the app, and a click logs the exception and leaves the
++// field editor without its delegate, so typed text never reaches onChange.
++- (BOOL)isKindOfClass:(Class)aClass
++{
++  return aClass == [NSSecureTextField class] || [super isKindOfClass:aClass];
++}
++
++// Taken for an NSSecureTextField, the field is also asked this by NSSecureTextView as it draws, and
++// an unanswered message throws there. NSSecureTextField answers from a flag that is off unless its
++// private setter turns it on, so this answers NO, as an NSSecureTextField does by default.
++- (BOOL)_shouldShowIndicators
++{
++  return NO;
++}
++
+ @end
+ 
+ #endif // TARGET_OS_OSX
 diff --git a/React/Views/RCTView.m b/React/Views/RCTView.m
 index 7b009661bb820a49b25d94c0521650b1efdce10d..43caf543cd880066be71186f0841c321e0b52521 100644
 --- a/React/Views/RCTView.m

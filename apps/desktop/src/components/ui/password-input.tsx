@@ -20,6 +20,13 @@ export type PasswordInputProps = Omit<InputProps, "secureTextEntry" | "rightIcon
  * at the end: AppKit selects the whole text of a field that becomes first responder, and the
  * next keystroke would replace the password. When the field did not have focus (keyboard or
  * VoiceOver users on the toggle itself), focus stays where it is.
+ *
+ * The hidden state is react-native-macos's `RCTUISecureTextField`. Unpatched, AppKit refuses it
+ * the secure field editor, because it is not an `NSSecureTextField`. A click then logs an
+ * exception and leaves the field editor without its delegate, so typed text never reaches
+ * `onChangeText`, and the programmatic `focus()` below crashes the app. The rnm patch
+ * (`patches/react-native-macos@0.83.0.patch`, #973, ADR-0117) makes the field answer as an
+ * `NSSecureTextField`, which makes both safe.
  */
 export const PasswordInput = forwardRef<TextInput, PasswordInputProps>(function PasswordInput(
   { testID, editable, value, onFocus, onBlur, ...props },

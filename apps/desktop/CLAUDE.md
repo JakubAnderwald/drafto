@@ -53,6 +53,11 @@ The Fastfile's `build_and_submit` does three things before CocoaPods runs:
 - A native bug in React Native goes in a `pnpm patch` under `patches/`, registered in the root
   `package.json`'s `pnpm.patchedDependencies` under a range key that covers the exact pinned version
   (`react-native-macos@~0.83.0`). Never patch it at runtime from `macos/Drafto-macOS/`.
+- The rnm patch has two hunks: `RCTView.m` (#558) and `RCTUISecureTextField.mm` (#973,
+  [ADR-0117]). The second makes the password field answer as an `NSSecureTextField`. Without it,
+  text typed into a hidden password field never reaches the form, and hiding a focused password
+  crashes the app. Drop the hunk once an rnm release fixes microsoft/react-native-macos#3138
+  (upstream fix #3141). Until then, check it on every rnm bump with Desktop E2E TEST 0b.
 - `@react-native-community/cli` and `@react-native-community/cli-platform-ios` move together, never
   one alone. `use_native_modules!` runs the core's `config`, which builds the macOS config through
   `cli-platform-ios`. A split version is an untested combination.
@@ -70,3 +75,4 @@ Full detail: [ADR-0067] · [`../../docs/operations/builds-and-releases.md`](../.
 
 [ADR-0027]: ../../docs/adr/0027-desktop-react-version-locked-to-react-native-macos.md
 [ADR-0067]: ../../docs/adr/0067-desktop-moves-to-react-native-macos-0-83.md
+[ADR-0117]: ../../docs/adr/0117-macos-secure-field-answers-as-nssecuretextfield.md
