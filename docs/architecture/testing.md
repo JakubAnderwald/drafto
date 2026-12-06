@@ -204,20 +204,23 @@ The editor's image render status views (`editor-image-rendered` / `editor-image-
   - Quit the TestFlight build before you launch the debug build. Both are named Drafto and share the bundle id `eu.drafto.mobile`, and the runner finds the app by name (`process "Drafto"`), so with both running it may drive either one. `pgrep -fl Drafto.app/Contents/MacOS/Drafto` should then list one process, and not under `/Applications`.
   - **On a machine where the TestFlight build holds real data (the Mac mini), build the debug app under its own bundle id.** A shared bundle id also means a shared sandbox container, `~/Library/Containers/eu.drafto.mobile/`. A debug build (dev Supabase) would open the TestFlight build's local database and stored session (prod), and signing out there wipes that database. Build with `xcodebuild` and an ad-hoc signature instead of `pnpm macos`. The Debug configuration signs with the App Store distribution profile, which pins `eu.drafto.mobile`, so a changed bundle id fails the build, and the profile won't launch locally anyway (#878):
 
+    Set `ISSUE` to the issue you're testing; every path and the bundle id below use it.
+
     ```bash
-    cd apps/desktop/macos && bundle exec pod install
+    ISSUE=973
+    cd apps/desktop && bundle install && cd macos && bundle exec pod install
     xcodebuild -workspace Drafto.xcworkspace -scheme Drafto-macOS -configuration Debug \
-      -derivedDataPath "$TMPDIR/dd-<issue>" PRODUCT_BUNDLE_IDENTIFIER=eu.drafto.mobile.dev<issue> \
+      -derivedDataPath "$TMPDIR/dd-$ISSUE" PRODUCT_BUNDLE_IDENTIFIER="eu.drafto.mobile.dev$ISSUE" \
       CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= DEVELOPMENT_TEAM= build
     ```
 
     Then start Metro in a second terminal, where it stays in the foreground: `cd apps/desktop && pnpm start`. Back in the first terminal, launch the app:
 
     ```bash
-    open -n "$TMPDIR/dd-<issue>/Build/Products/Debug/Drafto.app"
+    open -n "$TMPDIR/dd-$ISSUE/Build/Products/Debug/Drafto.app"
     ```
 
-    The app then lives in `~/Library/Containers/eu.drafto.mobile.dev<issue>/`, and signing in to dev works (the keychain accepts the ad-hoc signature). The process is still named `Drafto`, so quit the TestFlight build all the same. Delete the container when you're done. A first, cold build takes several minutes. Used for #821 (`eu.drafto.mobile.qa821`) and #973.
+    The app then lives in `~/Library/Containers/eu.drafto.mobile.dev$ISSUE/`, and signing in to dev works (the keychain accepts the ad-hoc signature). The process is still named `Drafto`, so quit the TestFlight build all the same. Delete the container when you're done. A first, cold build takes several minutes. Used for #821 (`eu.drafto.mobile.qa821`) and #973.
 - **A production `.app` runs the suite against production.** Release builds read `apps/desktop/.env.production`, which points at the prod project (`tbmjbxxseonkciqovnpl`). The run signs in there and creates an `E2E Notebook <timestamp>` notebook with a note. Its teardown tries to delete that notebook, but a failed delete doesn't count as a failed check, so read its `Cleanup:` line even after a run that exits 0. Whatever a run leaves behind stays on prod, because the web suite's `purge-stale` cleanup only touches dev. Against a production build, TEST 9 (Metro) skips rather than fails.
 - If the app shows the login screen, the runner signs in with `E2E_TEST_EMAIL` and `E2E_TEST_PASSWORD`, the same env contract as the web suite. If the app is already signed in, it runs as that account. It reads the two variables from the environment, not from a file, so export them first, from the repo root:
 
@@ -230,7 +233,7 @@ The editor's image render status views (`editor-image-rendered` / `editor-image-
 - It drives the real cursor and keyboard, and it overwrites the clipboard (TEST 4 pastes the notebook name). Leave the Mac alone while it runs. It exits with the number of failed checks.
 - On the Mac mini (macOS 27.2.1, Polish Pro layout, fn/🌐 set to show Emoji & Symbols), the Emoji & Symbols palette has opened in the middle of cliclick's typing, and its search field then takes every keystroke, so a field "loses" its input. TEST 0b checks for the palette and reports it as an environment fault, not an app failure. If other tests lose typed text, look for the palette on screen, or set System Settings → Keyboard → "Press 🌐 key to" to "Do Nothing" while the suite runs. On a debug build, #878's "Module provider TenTapKeyboard cannot be found" red box can also come back as a sheet over the window: the form under it still shows in the accessibility tree, but the sheet takes every click and keystroke. TEST 0b presses its Dismiss button first; other tests don't, so look for it when clicks stop landing.
 - **Don't edit `run-e2e.sh` or `lib/ax-helpers.sh` while a run is going.** Bash reads a script as it runs it, so an edit mid-run makes it run mismatched lines (#973 saw `syntax error near unexpected token` at a line that was fine).
-- **When you debug a run, never read a text field's value through accessibility** (`value of …`, `axq` dumps of a field's value). The runner types the real `E2E_TEST_PASSWORD`, and a failed sign-in can leave it in the Email field, where it reads as plain text. Read the length (`text_field_state`) or the error hint (`text_field_help`) instead.
+- **When you debug a run, never print or save a text field's value read through accessibility** (`value of …`, the `value` key of an `axq dump`). The runner types the real `E2E_TEST_PASSWORD`, and a failed sign-in can leave it in the Email field, where it reads as plain text. Read the length (`text_field_state`) or the error hint (`text_field_help`) instead, and drop `value` from an `axq dump` before anything prints it (`jq 'map(del(.value))'`).
 - **If System Events suddenly finds no window in any app**, the screen is locked: AppleScript reports `window 1` as an invalid index for every process. Check `CGSSessionScreenIsLocked` in `CGSessionCopyCurrentDictionary()` before you debug the app.
 - It saves full-screen screenshots to `/tmp/drafto_e2e_*.png` and leaves them there. They show whatever was on screen, notes included, so delete them after the run: `rm -f /tmp/drafto_e2e_*.png`.
 
@@ -241,16 +244,23 @@ Ways to find out what the app is doing without a debugger, found while driving #
 - **AppKit exceptions the event loop catches never crash the app, and leave no crash report.** They are logged, though. Search the unified log:
 
   ```bash
-  /usr/bin/log show --start "2026-12-06 10:00:00" --predicate 'process == "Drafto" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS[c] "Assertion failure" OR eventMessage CONTAINS[c] "raised" OR eventMessage CONTAINS[c] "unrecognized selector")' --style compact
+  /usr/bin/log show --last 2h --predicate 'process == "Drafto" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS[c] "Assertion failure" OR eventMessage CONTAINS[c] "raised" OR eventMessage CONTAINS[c] "unrecognized selector")' --style compact
   ```
 
-  Compare its timestamps with a harness log's. In #973, `-becomeFirstResponder raised on RCTUISecureTextField` was logged at the same second the In-Test harness reported that its password fill hadn't landed, which settled the diagnosis before any code changed. For live output, use `/usr/bin/log stream --level debug --predicate 'process == "Drafto"'`.
+  Widen `--last` (or use `--start "YYYY-MM-DD HH:MM:SS"`, a time before the incident) to reach further back. Compare its timestamps with a harness log's. In #973, `-becomeFirstResponder raised on RCTUISecureTextField` was logged at the same second the In-Test harness reported that its password fill hadn't landed, which settled the diagnosis before any code changed. For live output, use `/usr/bin/log stream --level debug --predicate 'process == "Drafto"'`.
 
 - **Write `/usr/bin/log`, not `log`.** In zsh, `log` is a shell builtin (`log: too many arguments`).
 - **When something breaks without a code change, check what else changed.** `system_profiler SPInstallHistoryDataType` lists macOS updates with their install dates. Each archive's `Info.plist` gives the Xcode and SDK it was built with: `defaults read ~/Library/Developer/Xcode/Archives/<date>/<name>.xcarchive/Products/Applications/Drafto.app/Contents/Info.plist DTXcode` (and `DTSDKName`). #973 started right after the Mac mini moved to macOS 27.2.1, with the SDK unchanged.
 - **Check upstream before you write a native fix.** `gh search issues --repo microsoft/react-native-macos "<AppKit message>"` and `gh search prs …` found #973's bug (#3138) and its fix (#3141) in a minute. ADR-0117 ports that fix.
-- **The AX helpers in `apps/desktop/e2e/lib/ax-helpers.sh` only search window 1's direct children and its scroll areas' rows.** Elements nested deeper, such as the App menu's items, are invisible to them. The In-Test harness's `axq` dumps the whole tree: `swiftc -O -o "$TMPDIR/axq" apps/desktop/e2e/in-test/lib/axq.swift && "$TMPDIR/axq" "$(pgrep -x Drafto)" dump 40 | jq '.[] | {desc, role, x, y}'`.
-- **To see what is on screen without capturing the rest of the desktop**, capture just its window by ID: `screencapture -x -o -l"$("$TMPDIR/axq" "$(pgrep -x Drafto)" wid)" "$TMPDIR/drafto-window.png"` (the In-Test harness's `win_capture` does the same). It captures the window's own contents even when other windows overlap it. A full-screen capture shows the operator's other apps. Delete the file afterwards.
+- **The AX helpers in `apps/desktop/e2e/lib/ax-helpers.sh` only search window 1's direct children and its scroll areas' rows.** Elements nested deeper, such as the App menu's items, are invisible to them. The In-Test harness's `axq` dumps the whole tree. `pgrep -x Drafto` also matches an iOS simulator's Drafto, so pick the macOS process the way `drafto_pid` in `apps/desktop/e2e/in-test/lib/ax.sh` does:
+
+  ```bash
+  swiftc -O -o "$TMPDIR/axq" apps/desktop/e2e/in-test/lib/axq.swift
+  PID=$(for p in $(pgrep -x Drafto); do [[ "$(ps -o comm= -p "$p")" != */CoreSimulator/* ]] && echo "$p" && break; done)
+  "$TMPDIR/axq" "$PID" dump 40 | jq 'map(del(.value)) | .[] | {desc, role, x, y}'
+  ```
+
+- **To see what is on screen without capturing the rest of the desktop**, capture just its window by ID: `screencapture -x -o -l"$("$TMPDIR/axq" "$PID" wid)" "$TMPDIR/drafto-window.png"`, with `PID` from the bullet above (the In-Test harness's `win_capture` does the same). It captures the window's own contents even when other windows overlap it. A full-screen capture shows the operator's other apps. Delete the file afterwards.
 
 ### Mobile / desktop unit tests
 
