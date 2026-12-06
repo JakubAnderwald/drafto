@@ -154,6 +154,15 @@ Copy `458-sync-gating.sh`. Set `SCENARIO`, `SCENARIO_TITLE`, `QA_TAG`, `ISSUE`, 
 - **Record WARN for a known, unrelated bug** (cite the issue) and FAIL for a regression in the change under test. Keep checking what the change is responsible for even when a step's UI expectation can't be met. The #458 A2 step still asserts "no pull while unapproved".
 - **Take baselines before the action that could break.** For example, the "never pulls while unapproved" baseline is recorded after sign-out, before sign-up.
 - **Scope every production write** to the throwaway account's exact e-mail or user id. Never use a pattern or an unqualified `DELETE` ([production data safety](./migrations.md)).
+- **Show each oracle failing before you trust it.** Run every check once where it must fail, such as on the old build or with input known to be broken, and see it fail. A check that can't fail reports PASS on a broken app. In #488, reading the password field after **Show password** looked like a check that the app held the password. But the toggle carries the native text over, so it passed while the app held nothing, and two conclusions rested on it (see the password bullet under [Driving the app](#driving-the-app-what-works-on-rn-macos-081)). #488's B1 step is the pattern: on the old build it records the bug the new checks must not see.
+- **Seed before the app's first sync.** A pull asks only for rows whose `updated_at` is after `lastPulledAt` (`fetchTable` in `apps/desktop/src/db/sync.ts`). Rows seeded with past dates after a device has synced never reach it. Seed through REST, then sign the app in, so its first sync is a full pull. If it signed in at sign-up, sign it out first: desktop sign-out resets the local database. #488's A2b step does this.
+- **A local-database upgrade needs a run that starts on the old build.** WatermelonDB migrations and backfills run only when a build is installed over an older one. CI, the factory's device lane and debug builds all start from a fresh install, so none of them exercise the upgrade. `488-search-upgrade.sh` is the template: preflight requires the older build and schema, the old build is seeded and baselined, and the run waits for the operator to install the card's build, then opens it offline.
+- **Rehearse before a person runs it.** Every full-run failure costs the operator a round trip and a throwaway account. Before asking for one:
+  - run `bash -n` and `--preflight`;
+  - exercise every new helper against the running app in ways that send nothing, such as searches, or the form's validation with an invalid e-mail.
+
+  `scripts/__tests__/desktop-e2e-shell-lint.test.mjs` parses every script under `apps/desktop/e2e/` and catches the bash 3.2 name bug under [Shell gotchas](#shell-gotchas).
+
 - **A scenario that needs no account can skip `lib/harness.sh`.** The harness always creates a production throwaway account. `861-native-appearance.sh` sources only `common.sh`, `ax.sh` and `app.sh` and supplies its own preflight, confirmation and `EXIT` trap. It restores what it changed, the app theme and macOS's appearance, in that trap.
 
 ## Driving the app: what works on RN macOS 0.81
@@ -216,17 +225,19 @@ These are measured behaviours of the TestFlight build, not guesses:
 
 Remove a line once its fix ships, and turn the WARN back into a PASS/FAIL check.
 
-| Issue | Effect on a scenario                                                                                                                   |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| #675  | After Sign up with e-mail confirmation on, the app shows no feedback and stays on the form                                             |
-| #676  | "Check approval status" never shows "still pending approval": the screen is replaced by a spinner during the check and loses its state |
-| #677  | The indicator reads "Synced" while local edits are unsynced, and shows "N pending" only after a failed sync                            |
+| Issue | Effect on a scenario                                                                                                                                                                                                                                                  |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #675  | After Sign up with e-mail confirmation on, the app shows no feedback and stays on the form                                                                                                                                                                            |
+| #676  | "Check approval status" never shows "still pending approval": the screen is replaced by a spinner during the check and loses its state                                                                                                                                |
+| #677  | The indicator reads "Synced" while local edits are unsynced, and shows "N pending" only after a failed sync                                                                                                                                                           |
+| #973  | Text put into the hidden password field never reaches the form, and hiding a focused password field crashes the app. `fill_password` shows the password and leaves it shown. `run-e2e.sh` still types into the hidden field, so its sign-in fails until the fix ships |
 
 ## Shell gotchas
 
 - **macOS bash is 3.2:** no associative arrays, no `${var,,}`.
 - **Numbers follow the locale.** Under pl_PL, `awk 'BEGIN { printf "%.4f", x }'` prints `0,0037`, which the Swift helpers can't parse. `lib/common.sh` exports `LC_NUMERIC=C` for every scenario and unsets `LC_ALL`, which would override it, after copying it into `LC_CTYPE` (and into `LANG` if `LANG` is unset). The rest of the locale stays, because matching the `✓` menu checkmark needs UTF-8.
 - **`pipefail` breaks `cmd | grep -q`:** `grep -q` exits early, the writer gets SIGPIPE, and the pipeline fails. Match on captured output instead.
+- **Brace a variable that a non-ASCII character follows.** Under a UTF-8 locale, bash 3.2 reads the character's first byte as part of the name. So `"build $TARGET_BUILD…"` dies under `set -u` with `TARGET_BUILD?: unbound variable`. Write `${TARGET_BUILD}…`. `scripts/__tests__/desktop-e2e-shell-lint.test.mjs` fails on an unbraced one.
 - **A function named `log` shadows `/usr/bin/log`.** Call the binary by its path.
 - **zsh treats `"$var:a…"` as a path modifier.** In `git show "origin/$B:apps/…"` the `:a` expands. Write `${B}`.
 - **The network watchdog** is a detached `sudo -n -b nohup` shell. It re-enables the same services after 120 s unless the run already did, so a killed run can't leave the Mac offline.
