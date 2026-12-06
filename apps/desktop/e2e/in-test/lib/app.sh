@@ -215,6 +215,10 @@ sign_out_via_menu() {
 # field and hides it again. Showing it does NOT rebuild the field from React state (the native
 # text is carried over), so it can't tell what the app holds: the form's own validation can
 # (password_rejected, after a submit). Builds without the toggle get fill_field alone.
+# It leaves the password SHOWN: hiding a focused password field crashes build 109
+# (NSInternalInconsistencyException, "the secure field editor's delegate must be an
+# NSSecureTextField! Delegate is: <RCTUISecureTextField>", #973). It is the throwaway
+# account's password, and the account is deleted at the end of the run.
 password_shown() { ax_has desc "Hide password"; }
 password_hidden() { ax_has desc "Show password"; }
 password_rejected() { ocr_has "enter your password"; }
@@ -223,11 +227,7 @@ fill_password() {
   if password_hidden; then
     press_until 3 password_shown desc "Show password" > /dev/null || return 1
   fi
-  fill_field "Password" "$text" || return 1
-  # Hide it again so the window captures don't show it.
-  if password_shown; then
-    press_until 3 password_hidden desc "Hide password" > /dev/null || return 1
-  fi
+  fill_field "Password" "$text"
 }
 
 # log_in <check> — on the Log In screen, enter the throwaway credentials and
