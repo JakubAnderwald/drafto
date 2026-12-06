@@ -6,6 +6,7 @@ import {
   parsePlaySteps,
   trainPlatformTriggers,
   trainPlatforms,
+  cardScope,
   isVersionBumpCommit,
   trainFilesFromCommits,
   anyPlatform,
@@ -202,6 +203,66 @@ describe("trainPlatformTriggers", () => {
     ]);
     assert.deepEqual(storePlatformsOf({ web: true }), []);
     assert.deepEqual(lanesOf({ mobile: false, desktop: true }), ["desktop"]);
+  });
+});
+
+describe("cardScope (one merged card, ADR-0116)", () => {
+  const none = { web: false, mobile: false, desktop: false };
+
+  it("finds no app change in scripts/, docs, CI and Claude config", () => {
+    for (const files of [
+      ["scripts/factory-agent.sh", "scripts/lib/x.mjs"],
+      ["docs/adr/0116-x.md", "README.md", "CLAUDE.md"],
+      [".github/workflows/ci.yml", ".claude/skills/x/SKILL.md"],
+      "scripts/a.sh\ndocs/b.md\n",
+    ]) {
+      assert.deepEqual(cardScope(files), { platforms: none, appChange: false }, String(files));
+    }
+  });
+
+  it("puts supabase/ on web, so migrations and config.toml keep their gates", () => {
+    for (const f of ["supabase/migrations/20261206_x.sql", "supabase/config.toml"]) {
+      assert.deepEqual(cardScope([f, "scripts/a.sh"]), {
+        platforms: { ...none, web: true },
+        appChange: true,
+      });
+    }
+  });
+
+  it("counts each app, shared code and root dependency files", () => {
+    assert.equal(cardScope(["apps/mobile/src/a.ts"]).platforms.mobile, true);
+    assert.equal(cardScope(["apps/desktop/src/a.ts"]).platforms.desktop, true);
+    assert.equal(cardScope(["apps/web/src/a.ts"]).platforms.web, true);
+    for (const f of [
+      "packages/shared/src/a.ts",
+      "package.json",
+      "pnpm-lock.yaml",
+      "patches/x.patch",
+    ]) {
+      assert.equal(cardScope([f]).appChange, true, f);
+    }
+  });
+
+  it("counts any file outside a known no-app place as an app change", () => {
+    for (const f of ["turbo.json", ".nvmrc", "index.js", "app.json", "vercel.json", "tools/x.ts"]) {
+      const r = cardScope(["scripts/a.sh", f]);
+      assert.deepEqual(r.platforms, none, f);
+      assert.equal(r.appChange, true, f);
+    }
+    for (const f of [
+      ".husky/pre-commit",
+      "support-attachments/a.png",
+      ".prettierrc",
+      "server.json",
+    ]) {
+      assert.equal(cardScope([f]).appChange, false, f);
+    }
+  });
+
+  it("treats an empty or blank list as unknown, never as no app change", () => {
+    for (const files of [[], "", "\n  \n", undefined]) {
+      assert.equal(cardScope(files).appChange, true, JSON.stringify(files));
+    }
   });
 });
 
@@ -701,6 +762,20 @@ describe("renderIssueBody", () => {
     assert.doesNotMatch(body, /DRY RUN/);
   });
 
+  it("says 'closing out', not 'releasing', for a train closing with no app changes", () => {
+    const t = fullTrain({
+      state: "releasing",
+      platforms: { web: false, mobile: false, desktop: false },
+      approval: { at: "x", sha: "y", auto: "no-app-changes" },
+    });
+    const body = renderIssueBody(t, {
+      lastProd: emptyTrainState().lastProd,
+      knobs: parseKnobs({}),
+    });
+    assert.match(body, /\*\*State:\*\* closing out — no app changes/);
+    assert.doesNotMatch(body, /the stores and drafto\.eu are being released/);
+  });
+
   it("is deterministic, shows the dry-run banner and the empty-train hint", () => {
     const t = fullTrain({
       state: "collecting",
@@ -713,7 +788,8 @@ describe("renderIssueBody", () => {
     const a = renderIssueBody(t, opts);
     assert.equal(hashText(a), hashText(renderIssueBody(t, opts)));
     assert.match(a, /> \*\*DRY RUN\*\* — nothing is shipped/);
-    assert.match(a, /Comment `\/cut` to close these cards out/);
+    assert.match(a, /The factory closes these cards out on its next tick, without a release/);
+    assert.doesNotMatch(a, /close these cards out with an empty train/);
   });
 
   it("shows each mobile store's version when a bootstrap left them apart", () => {

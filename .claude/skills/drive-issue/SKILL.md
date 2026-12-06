@@ -220,7 +220,7 @@ Tell the operator what to test and where. Ask with AskUserQuestion:
    - Run **no** post-merge betas. The train builds the candidates from `main` itself (tagged TestFlight and Play internal builds, plus the staged web deployment) and lists them on its Release issue.
    - Public-store release happens only through the Release issue, when the operator drags it to **Approved**. Never run a promote, rollout or prod lane from this session for a train card.
    - Version bumps: with the train on, the factory bumps versions; no feature PR bumps them.
-   - `node scripts/drive-issue.mjs release <n> --to "On Beta" --note "merged in #<p>; ships with the release train"`. This takes the label off. The train lists the card on the Release issue, posts its "Now live" note per platform and moves it to Released once it is live.
+   - `node scripts/drive-issue.mjs release <n> --to "On Beta" --note "merged in #<p>; ships with the release train"`. This takes the label off. The train lists the card on the Release issue, posts its "Now live" note per platform and moves it to Released once it is live. A card whose PR changed no app (only `scripts/`, docs, CI or `.claude/`) still goes to On Beta from here. When nothing else is unreleased, the train closes it out to Released on its next tick, with no approval (ADR-0116). If app changes are waiting, it rides that train like any other card.
 4. **With the train off**, the old flow:
    - **Post-merge betas** (pre-authorized; CLAUDE.md Release Authorization):
      - Note any version bump needed (`pnpm version:mobile|desktop patch|minor|major`, in its own PR).
