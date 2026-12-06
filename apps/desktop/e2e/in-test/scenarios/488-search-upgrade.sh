@@ -243,6 +243,10 @@ offline_now() { ! curl -s -o /dev/null -m 3 -H @"$RUN_DIR/.hdr-anon" "$SB_URL/au
 
 # ── 0. Sign the current account out ─────────────────────────────────────────
 step_begin 0 "Sign the current account out (only at Synced)"
+# Signed out but left on Sign up (say, after a manual check): go back to Log in.
+if on_signup_screen; then
+  press_contains_until 3 on_login_screen "Already have an account" || fail_step "on the Sign up screen and could not get back to Log in"
+fi
 if on_login_screen; then
   step_end PASS "already on the login screen"
 else
