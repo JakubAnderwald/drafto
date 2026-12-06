@@ -1017,6 +1017,8 @@ cd apps/desktop && npx react-native run-macos
 
 Works from any checkout after `pnpm install` and `bash scripts/worktree-bootstrap.sh`. If Xcode can't find `node`, see [the `NODE_BINARY` gotcha](#macos-dependency-preflight--node_binary): this command doesn't run the Fastfile, so delete `macos/.xcode.env.local` and run `pod install` in `apps/desktop/macos`, which writes it again.
 
+This builds with the bundle id `eu.drafto.mobile`, which shares the sandbox container, and so the local database and session, of the installed TestFlight build. On a machine whose TestFlight build holds real data, build under a bundle id of its own with an ad-hoc signature: [Desktop E2E](../architecture/testing.md#desktop-e2e) gives the `xcodebuild` command.
+
 ### macOS build prerequisites
 
 Same ASC API credentials as iOS (`ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`, `ASC_API_KEY_P8_PATH`).
