@@ -307,15 +307,23 @@ fill_field() {
 }
 
 # ocr_text — every line OCR reads in the Drafto window, joined with " | ".
+# Both OCR helpers delete their capture afterwards: it can show what's on screen,
+# a revealed password included.
 ocr_text() {
-  local img="$RUN_DIR/tmp-ocr.png"
+  local img="$RUN_DIR/tmp-ocr.png" rc
   win_capture "$img" && "$OCR" "$img" | jq -r '[.items[].text] | join(" | ")'
+  rc=$?
+  rm -f "$img"
+  return $rc
 }
 
 win_capture() { screencapture -x -o -l"$(drafto_wid)" "$1"; }
 
 # ocr_has <text> — case-insensitive text match anywhere in the Drafto window.
 ocr_has() {
-  local img="$RUN_DIR/tmp-ocr.png"
+  local img="$RUN_DIR/tmp-ocr.png" rc
   win_capture "$img" && "$OCR" "$img" "$1" > /dev/null
+  rc=$?
+  rm -f "$img"
+  return $rc
 }

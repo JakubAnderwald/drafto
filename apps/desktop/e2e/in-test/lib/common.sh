@@ -42,6 +42,11 @@ die() {
 # shot <label> — capture the Drafto window (works even when it is covered).
 shot() {
   SHOT_N=$((SHOT_N + 1))
+  # While fill_password has the password shown (lib/app.sh), a capture would show it.
+  if [ "${PASSWORD_REVEALED:-0}" = 1 ]; then
+    log "   (screenshot withheld while the password is shown: $1)"
+    return 0
+  fi
   local f
   f="$RUN_DIR/shots/$(printf '%02d' "$SHOT_N")-$1.png"
   win_capture "$f" 2> /dev/null || log "   (screenshot failed: $1)"

@@ -51,11 +51,25 @@ menu_closed() { ! menu_open; }
 delete_panel_open() { ax_has id delete-account-input || ax_has desc "Type DELETE to confirm"; }
 editor_present() { ax_dump | jq -e 'any(.[]; .role == "AXWebArea" and .desc == "RichTextEditor")' > /dev/null; }
 
-# redact — replace the throwaway e-mail in OCR'd screen text before logging it.
+# redact — make OCR'd screen text safe to log: the throwaway e-mail and password are
+# replaced, and while the password field shows its text (fill_password leaves it shown)
+# the screen text is withheld altogether, because OCR can misread the password so that
+# an exact replacement misses it.
+# PASSWORD_REVEALED is set by fill_password when it shows the password, and cleared by
+# log_in once the app has left the form (the field is gone then). While it is set, all
+# captured text is withheld. That doesn't depend on what OCR read, or on a lookup made
+# after the capture, when a log-in may already have taken the form away.
+PASSWORD_REVEALED=0
 redact() {
   local t
   t=$(cat)
-  printf '%s' "${t//"$QA_EMAIL"/<email>}"
+  if [ "$PASSWORD_REVEALED" = 1 ] || ax_has desc "Hide password"; then
+    printf '%s' "(screen text withheld: the password field is showing its text)"
+    return 0
+  fi
+  t=${t//"$QA_EMAIL"/<email>}
+  [ -n "${QA_PASSWORD:-}" ] && t=${t//"$QA_PASSWORD"/<password>}
+  printf '%s' "$t"
 }
 
 # testIDs surface as AXIdentifier (verified for app-menu-trigger); lookups fall
@@ -206,6 +220,31 @@ sign_out_via_menu() {
   confirm_sign_out 45 "${1:-synced}"
 }
 
+# fill_password <text> — fill the Password field so the APP gets the text.
+# The field is a secure NSTextField with a show/hide toggle (PasswordInput, #853). On build
+# 0.5.1 (109), text put into the HIDDEN field (an AX-focused paste, or a click and System
+# Events keystrokes) shows up as dots of the right length but never reaches React state: the
+# form then says "Please enter your password" (5/5 pastes, 3/3 click-and-type runs). The same
+# paste into the VISIBLE field reaches it (5/5). So this shows the password, fills the plain
+# field and hides it again. Showing it does NOT rebuild the field from React state (the native
+# text is carried over), so it can't tell what the app holds: the form's own validation can
+# (password_rejected, after a submit). Builds without the toggle get fill_field alone.
+# It leaves the password SHOWN: hiding a focused password field crashes build 109
+# (NSInternalInconsistencyException, "the secure field editor's delegate must be an
+# NSSecureTextField! Delegate is: <RCTUISecureTextField>", #973). It is the throwaway
+# account's password, and the account is deleted at the end of the run.
+password_shown() { ax_has desc "Hide password"; }
+password_hidden() { ax_has desc "Show password"; }
+password_rejected() { ocr_has "enter your password"; }
+fill_password() {
+  local text=$1
+  if password_hidden; then
+    PASSWORD_REVEALED=1
+    press_until 3 password_shown desc "Show password" > /dev/null || return 1
+  fi
+  fill_field "Password" "$text"
+}
+
 # log_in <check> — on the Log In screen, enter the throwaway credentials and
 # press "Log in" (AX focus + Space, which also ends the field's editing); <check>
 # is what success looks like.
@@ -213,9 +252,14 @@ log_in() {
   local check=$1 attempt
   for attempt in 1 2; do
     fill_field "Email" "$QA_EMAIL" || return 1
-    fill_field "Password" "$QA_PASSWORD" || return 1
+    fill_password "$QA_PASSWORD" || return 1
     ax_press desc "Log in"
-    poll 25 "$check" && return 0
+    if poll 25 "$check"; then
+      # Signed in: the password field is gone, so screen text is safe to log again.
+      PASSWORD_REVEALED=0
+      return 0
+    fi
+    password_rejected && log "   the app did not get the password (form: \"Please enter your password\")"
     on_login_screen || return 1
     log "   login submit had no effect (attempt $attempt); screen reads: $(ocr_text | redact)"
   done
