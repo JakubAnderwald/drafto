@@ -209,7 +209,11 @@ The editor's image render status views (`editor-image-rendered` / `editor-image-
     xcodebuild -workspace Drafto.xcworkspace -scheme Drafto-macOS -configuration Debug \
       -derivedDataPath "$TMPDIR/dd-<issue>" PRODUCT_BUNDLE_IDENTIFIER=eu.drafto.mobile.dev<issue> \
       CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= DEVELOPMENT_TEAM= build
-    cd .. && pnpm start          # Metro, in its own terminal
+    ```
+
+    Then start Metro in a second terminal, where it stays in the foreground: `cd apps/desktop && pnpm start`. Back in the first terminal, launch the app:
+
+    ```bash
     open -n "$TMPDIR/dd-<issue>/Build/Products/Debug/Drafto.app"
     ```
 
@@ -246,7 +250,7 @@ Ways to find out what the app is doing without a debugger, found while driving #
 - **When something breaks without a code change, check what else changed.** `system_profiler SPInstallHistoryDataType` lists macOS updates with their install dates. Each archive's `Info.plist` gives the Xcode and SDK it was built with: `defaults read ~/Library/Developer/Xcode/Archives/<date>/<name>.xcarchive/Products/Applications/Drafto.app/Contents/Info.plist DTXcode` (and `DTSDKName`). #973 started right after the Mac mini moved to macOS 27.2.1, with the SDK unchanged.
 - **Check upstream before you write a native fix.** `gh search issues --repo microsoft/react-native-macos "<AppKit message>"` and `gh search prs …` found #973's bug (#3138) and its fix (#3141) in a minute. ADR-0117 ports that fix.
 - **The AX helpers in `apps/desktop/e2e/lib/ax-helpers.sh` only search window 1's direct children and its scroll areas' rows.** Elements nested deeper, such as the App menu's items, are invisible to them. The In-Test harness's `axq` dumps the whole tree: `swiftc -O -o "$TMPDIR/axq" apps/desktop/e2e/in-test/lib/axq.swift && "$TMPDIR/axq" "$(pgrep -x Drafto)" dump 40 | jq '.[] | {desc, role, x, y}'`.
-- **To see what is on screen without capturing the rest of the desktop**, capture just the window: `screencapture -x -R<x>,<y>,<w>,<h>`, with the frame from `get {position, size} of window 1`. A full-screen capture shows the operator's other apps.
+- **To see what is on screen without capturing the rest of the desktop**, capture just its window by ID: `screencapture -x -o -l"$("$TMPDIR/axq" "$(pgrep -x Drafto)" wid)" "$TMPDIR/drafto-window.png"` (the In-Test harness's `win_capture` does the same). It captures the window's own contents even when other windows overlap it. A full-screen capture shows the operator's other apps. Delete the file afterwards.
 
 ### Mobile / desktop unit tests
 

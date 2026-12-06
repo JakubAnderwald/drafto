@@ -57,7 +57,8 @@ The Fastfile's `build_and_submit` does three things before CocoaPods runs:
   traps (#973). `pnpm patch` didn't apply the existing patch to the copy it opens: apply it
   yourself with `patch -p1 < <repo>/patches/react-native-macos@0.83.0.patch` before editing.
   `pnpm patch-commit` adds a second `patchedDependencies` key for the exact version next to the
-  range key: revert `package.json` and run `pnpm install`, so only the lockfile hash changes. And
+  range key: delete just that added line from `package.json` (keep the `~0.83.0` key) and run
+  `pnpm install`, so only the lockfile hash changes. And
   its diff can include stray `deleted file mode` entries (`CHANGELOG.md`, `scripts/…`): drop them,
   run `pnpm install` again, and check that the patch has only the hunks you meant.
 - The rnm patch has two hunks: `RCTView.m` (#558) and `RCTUISecureTextField.mm` (#973,
