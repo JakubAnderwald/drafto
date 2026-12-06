@@ -144,3 +144,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0113](./0113-factory-device-lane-holds-testing.md)                            | The Device Lane Holds a Testing Card Until Its Run Ends                         | Accepted           | 2026-12-01 |
 | [0114](./0114-factory-follow-up-issues.md)                                     | Every Factory Stage Can Propose a Follow-up Issue; the Factory Files It         | Accepted           | 2026-12-01 |
 | [0115](./0115-unattended-claude-stable-path.md)                                | Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path         | Accepted           | 2026-12-05 |
+| [0116](./0116-no-app-change-cards-skip-the-release-train.md)                   | Cards With No App Changes Skip the Release Train                                | Accepted           | 2026-12-06 |

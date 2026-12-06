@@ -281,6 +281,9 @@ node() {
         *) t "NODE factory-project $2" ;;
       esac ;;
     */state-cli.mjs) t "NODE state-cli $2 $3 $4" ;;
+    */release-train.mjs)
+      t "NODE release-train $2 $(tr '\n' ' ')"
+      printf '%s' "$CARD_SCOPE_OUT"; return "$CARD_SCOPE_RC" ;;
     */dispatch-release.mjs)
       t "NODE dispatch-release $2"
       case "$2" in
@@ -296,7 +299,7 @@ gh() {
     "pr view")
       if [[ "$*" == *"--jq"* ]]; then t "GH pr view recheck"; echo MERGED; return 0; fi
       t "GH pr view $3"; printf '%s' "$PR_VIEW" ;;
-    "pr diff") t "GH pr diff $3"; printf '%s\n' apps/web/src/x.ts apps/mobile/src/y.ts ;;
+    "pr diff") t "GH pr diff $3"; printf '%s\n' $STUB_DIFF ;;
     "issue comment")
       for a in "$@"; do
         if [[ "$prev" == "--body" ]]; then body="$a"; fi
@@ -372,6 +375,8 @@ function runRelease({
   prView = openView(),
   hasOption = { out: '{"name":"On Beta","present":true}', rc: 0 },
   trainState,
+  diff = "apps/web/src/x.ts apps/mobile/src/y.ts",
+  cardScope = { out: '{"appChange":true}', rc: 0 },
 } = {}) {
   const dir = tmp("factory-release-train-");
   try {
@@ -384,8 +389,10 @@ function runRelease({
       "migration_violation",
       "release_train_column_check",
       "release_train_open_issue",
+      "card_has_app_change",
       "release_train_finish_merged",
       "release_train_after_merge",
+      "release_train_infra_merged",
     ]
       .map((n) => fnText(src, n))
       .join("\n");
@@ -411,6 +418,9 @@ echo "fell through"; exit 9`;
       HAS_OPTION_OUT: hasOption.out,
       HAS_OPTION_RC: String(hasOption.rc),
       STUB_MERGE_SHA: MERGE_SHA,
+      STUB_DIFF: diff,
+      CARD_SCOPE_OUT: cardScope.out,
+      CARD_SCOPE_RC: String(cardScope.rc),
       ...(train === undefined ? {} : { FACTORY_TRAIN: train }),
     });
     const r = spawnSync("/bin/bash", ["-c", harness], { encoding: "utf8", env });
@@ -542,6 +552,75 @@ describe("--release with the release train on", () => {
       assert.ok(has(lines, /^MOVE 42 On Beta$/));
       assert.ok(has(lines, /^TEARDOWN 42 MERGED$/));
       assert.ok(!has(lines, /Released|pulls\/7\/merge|^COMMENT/));
+    }
+  });
+
+  // ADR-0116: a PR that changes no app has nothing for a train to ship.
+  const NO_APP = { out: '{"platforms":{},"appChange":false}', rc: 0 };
+
+  it("sends a PR with no app changes straight to Released, past the train", () => {
+    const lines = runRelease({
+      train: "1",
+      phase: "D",
+      diff: "scripts/factory-agent.sh docs/x.md",
+      cardScope: NO_APP,
+      trainState: { enabled: true, train: { issue: 950, state: "collecting", approval: null } },
+    });
+    const scope = lines.findIndex((l) => l.startsWith("NODE release-train card-scope"));
+    const merged = lines.findIndex((l) => /pulls\/7\/merge/.test(l));
+    assert.ok(scope !== -1 && scope < merged, "classified before the merge");
+    assert.equal(lines[scope], "NODE release-train card-scope scripts/factory-agent.sh docs/x.md ");
+    assert.deepEqual(lines.slice(merged + 2), [
+      "MOVE 42 Released",
+      "NODE state-cli factory:set-issue-field 42 lastReleaseAt",
+      "TEARDOWN 42 MERGED",
+      "GH api DELETE repos/JakubAnderwald/drafto/git/refs/heads/factory/issue-42",
+      "LOG Issue #42: no app changes; Released without the release train",
+      lines.at(-2),
+      "LOG === factory-agent --release completed in 0s ===",
+    ]);
+    const comment = lines.at(-2);
+    assert.match(comment, /^COMMENT 42 🏭 \*\*Merged \+ released\.\*\*/);
+    assert.match(comment, /It changes no app code, so it skips the release train/);
+    assert.match(comment, /<!-- drafto-factory-released -->/);
+    assert.doesNotMatch(comment, /Vercel|#950|Now live/);
+    assert.ok(!has(lines, /^MOVE 42 On Beta|dispatch-release|ENSURE_ROOT|Beta builds/));
+  });
+
+  it("takes the On Beta path when the classifier fails, says app change, or gets no files", () => {
+    for (const opts of [
+      { cardScope: { out: "", rc: 1 } },
+      { cardScope: { out: "not json", rc: 0 } },
+      { cardScope: { out: '{"appChange":true}', rc: 0 } },
+      { diff: "", cardScope: NO_APP },
+    ]) {
+      const lines = runRelease({ train: "1", ...opts });
+      const label = JSON.stringify(opts);
+      assert.ok(has(lines, /^MOVE 42 On Beta$/), label);
+      assert.ok(!has(lines, /^MOVE 42 Released$/), label);
+      if (opts.diff === "") assert.ok(!has(lines, /card-scope/), "no files: no classifier call");
+    }
+  });
+
+  it("finishes an already-merged or out-of-band-merged PR with no app changes in Released", () => {
+    for (const opts of [
+      { prior: { number: 7, state: "MERGED" }, prView: openView({ state: "MERGED" }) },
+      { prView: openView({ state: "MERGED" }) },
+    ]) {
+      const lines = runRelease({ train: "1", diff: "scripts/x.sh", cardScope: NO_APP, ...opts });
+      assert.ok(has(lines, /PR already merged, with no app changes; finishing in Released/));
+      assert.ok(has(lines, /^GH pr diff 7$/));
+      assert.ok(has(lines, /^MOVE 42 Released$/));
+      assert.ok(has(lines, /^TEARDOWN 42 MERGED$/));
+      assert.ok(!has(lines, /^MOVE 42 On Beta|pulls\/7\/merge|^COMMENT/));
+    }
+  });
+
+  it("never classifies with the train off", () => {
+    for (const prView of [openView(), openView({ state: "MERGED" })]) {
+      const lines = runRelease({ train: "0", cardScope: NO_APP, prView });
+      assert.ok(!has(lines, /card-scope/));
+      assert.ok(has(lines, /^MOVE 42 Released$/));
     }
   });
 

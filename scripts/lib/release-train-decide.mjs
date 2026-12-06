@@ -155,6 +155,30 @@ export function trainPlatforms(filesByPlatform = {}) {
   return out;
 }
 
+// Where a file changes no app: the factory's own code, docs, CI and repo
+// tooling. Anything else, a root build file such as turbo.json, .nvmrc or the
+// root index.js / app.json included, counts as an app change at merge.
+const NO_APP_DIR = /^(scripts|docs|\.github|\.claude|\.husky|support-attachments)\//;
+const NO_APP_ROOT_FILE =
+  /^(\.coderabbit\.yaml|\.gitignore|\.prettierignore|\.prettierrc|commitlint\.config\.ts|sonar-project\.properties|server\.json|LICENSE)$/;
+
+function noAppFile(f) {
+  return NO_APP_DIR.test(f) || NO_APP_ROOT_FILE.test(f) || /\.md$/i.test(f);
+}
+
+// What one merged card's changed files (`gh pr diff --name-only`) put in a
+// train: {platforms, appChange} (ADR-0116). A card goes past the train only
+// when every file is in a known no-app place (noAppFile): that is stricter
+// than trainPlatforms, so such a card is one the train would close out with no
+// app changes anyway, and an unknown file sends a card to On Beta as before.
+// An empty list is unknown too, never "no app changes".
+export function cardScope(files) {
+  const list = fileList(files);
+  const platforms = trainPlatforms({ web: list, mobile: list, desktop: list });
+  const appChange = list.length === 0 || anyPlatform(platforms) || !list.every(noAppFile);
+  return { platforms, appChange };
+}
+
 const VERSION_FILES = new Set(["apps/mobile/package.json", "apps/desktop/package.json"]);
 
 // One of the factory's own version-bump commits (release-version.mjs
@@ -615,7 +639,9 @@ export function nowLiveComment({ train, appPlatforms, support = false }) {
   const fps = plats.map((p) => nowLiveFingerprint(keys[p].platform, keys[p].build));
   const head = support
     ? `Now live: ${joinList(tracks)}.`
-    : `🚀 **Released to production** with release train #${train.issue}: ${joinList(tracks) || "no app changes in this card"}.`;
+    : tracks.length
+      ? `🚀 **Released to production** with release train #${train.issue}: ${joinList(tracks)}.`
+      : `✅ **Closed out** with release train #${train.issue}: no app changes in this card, so nothing was built or shipped.`;
   const markers = [support ? PROGRESS_MARKER : null, releasedMarker(train.issue), ...fps].filter(
     Boolean,
   );
@@ -624,8 +650,11 @@ export function nowLiveComment({ train, appPlatforms, support = false }) {
 
 export function releasedComment(train) {
   const plats = [...storePlatformsOf(train.platforms), ...(train.platforms?.web ? ["web"] : [])];
+  if (!plats.length) {
+    return "✅ **Closed out.** No app changes, so nothing was built or shipped. The cards above are in **Released**.";
+  }
   const lines = [
-    `✅ **Released.** \`${sha12(train.cutSha)}\` is live: ${plats.map((p) => trackLabel(train, p)).join("; ") || "no app changes"}.`,
+    `✅ **Released.** \`${sha12(train.cutSha)}\` is live: ${plats.map((p) => trackLabel(train, p)).join("; ")}.`,
   ];
   if (train.platforms?.mobile && !playRolloutFull(train)) {
     lines.push(
@@ -724,6 +753,8 @@ const STATE_TEXT = Object.freeze({
   building: "building — candidate builds are being made from the cut commit.",
   ready: "ready — smoke-test the candidates, then drag this issue to **Approved** to release.",
   releasing: "releasing — approved; the stores and drafto.eu are being released.",
+  closingOut:
+    "closing out — no app changes, so nothing to build or approve; the cards move to Released.",
   blocked: "blocked — see the comment below for the reason and the recovery commands.",
 });
 
@@ -782,7 +813,8 @@ export function renderIssueBody(
   if (t.dryRun || knobs.dryRun) {
     lines.push("", "> **DRY RUN** — nothing is shipped. The factory only shows what it would do.");
   }
-  lines.push("", `**State:** ${STATE_TEXT[t.state] ?? t.state}`);
+  const stateKey = t.approval?.auto === "no-app-changes" ? "closingOut" : t.state;
+  lines.push("", `**State:** ${STATE_TEXT[stateKey] ?? t.state}`);
   if (t.state === "blocked" && t.blockedReason) {
     lines.push("", `**Blocked:** ${t.blockedReason} (from \`${t.blockedFrom}\`)`);
   }
@@ -827,7 +859,7 @@ export function renderIssueBody(
   if (!anyPlatform(p)) {
     lines.push(
       "",
-      "_No app changes since the last release: there is nothing to build. Comment `/cut` to close these cards out with an empty train (it still needs the drag to **Approved**)._",
+      "_No app changes since the last release: there is nothing to build or approve. The factory closes these cards out on its next tick, without a release._",
     );
   }
 

@@ -13717,14 +13717,36 @@ release_train_open_issue() {
       else ($t.issue | tostring) end' "$RELEASE_TRAIN_STATE_FILE" 2>/dev/null || true
 }
 
-# release_train_finish_merged <item-id> <issue> — the train's twin of the
+# card_has_app_change <files> — succeeds unless <files> (newline-separated, as
+# `gh pr diff --name-only` prints them) is non-empty and changes nothing the
+# release train ships (release-train.mjs card-scope, the train's own rule;
+# ADR-0116). Fails safe: an empty list or a classifier error counts as an app
+# change, so the card takes the On Beta path.
+card_has_app_change() {
+  local files="$1" out
+  [[ -n "${files//[[:space:]]/}" ]] || return 0
+  out=$(printf '%s\n' "$files" | node "$SCRIPT_DIR/lib/release-train.mjs" card-scope --files-file - 2>>"$LOG_FILE") || return 0
+  [[ "$(jq -r '.appChange' <<<"$out" 2>/dev/null || true)" == "false" ]] && return 1
+  return 0
+}
+
+# release_train_finish_merged <item-id> <issue> <pr> — the train's twin of the
 # "already merged; finishing Released transition" step: a prior tick merged the
-# PR but couldn't move the card, or the PR merged out of band.
+# PR but couldn't move the card, or the PR merged out of band. A PR with no app
+# changes finishes in Released, as a fresh merge would (ADR-0116).
 release_train_finish_merged() {
-  local item_id="$1" issue_num="$2"
-  log "Issue #$issue_num: PR already merged; finishing the On Beta transition (release train)"
+  local item_id="$1" issue_num="$2" pr_num="${3:-}" files="" target="On Beta"
+  if [[ -n "$pr_num" ]]; then
+    files=$(gh pr diff "$pr_num" --repo JakubAnderwald/drafto --name-only 2>>"$LOG_FILE" || true)
+    card_has_app_change "$files" || target="Released"
+  fi
+  if [[ "$target" == "Released" ]]; then
+    log "Issue #$issue_num: PR already merged, with no app changes; finishing in Released (it skips the release train)"
+  else
+    log "Issue #$issue_num: PR already merged; finishing the On Beta transition (release train)"
+  fi
   [[ "$DRY_RUN" -eq 0 ]] || return 0
-  transition_status "$item_id" "$issue_num" "On Beta" || true
+  transition_status "$item_id" "$issue_num" "$target" || true
   node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
   release_slot_and_worktree "$issue_num" "MERGED"
 }
@@ -13752,6 +13774,28 @@ release_train_after_merge() {
 
 PR #$pr_num is squash-merged into \`main\`${merge_sha:+ (\`${merge_sha:0:12}\`)}. All review threads were answered \
 and resolved before merge. It ships to production $train_note: you'll get a \"Now live\" note per platform.
+
+<!-- drafto-factory-released -->" >>"$LOG_FILE" 2>&1 || true
+}
+
+# release_train_infra_merged <item-id> <issue> <pr> <merge-sha> — after a fresh
+# squash-merge, with the train on, of a PR that changes no app (scripts/, docs,
+# CI: card_has_app_change): straight to Released, as with the train off but
+# with no betas and no word of Vercel. There is nothing for a train to build or
+# ship, and the factory runs the change from main on its next tick (ADR-0116).
+release_train_infra_merged() {
+  local item_id="$1" issue_num="$2" pr_num="$3" merge_sha="$4"
+  transition_status "$item_id" "$issue_num" "Released" || true
+  node "$SCRIPT_DIR/lib/state-cli.mjs" factory:set-issue-field "$issue_num" lastReleaseAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --state-file "$STATE_FILE" >>"$LOG_FILE" 2>&1 || true
+  release_slot_and_worktree "$issue_num" "MERGED"
+  gh api --method DELETE "repos/JakubAnderwald/drafto/git/refs/heads/factory/issue-$issue_num" >>"$LOG_FILE" 2>&1 || true
+  log "Issue #$issue_num: no app changes; Released without the release train"
+  gh issue comment "$issue_num" --repo JakubAnderwald/drafto \
+    --body "🏭 **Merged + released.**
+
+PR #$pr_num is squash-merged into \`main\`${merge_sha:+ (\`${merge_sha:0:12}\`)}. All review threads were answered \
+and resolved before merge. It changes no app code, so it skips the release train: there is \
+nothing to build or ship, and the change is live on \`main\`.
 
 <!-- drafto-factory-released -->" >>"$LOG_FILE" 2>&1 || true
 }
@@ -13889,7 +13933,7 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
         if [[ "$MERGED_BASE" != "main" ]]; then
           log "Issue #$ISSUE_NUM: PR #$PR_NUM was merged into '$MERGED_BASE', not main; leaving it in Approved until the change is on main"; continue
         fi
-        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM"; continue
+        release_train_finish_merged "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM"; continue
       fi
       log "Issue #$ISSUE_NUM: PR #$PR_NUM merged out-of-band; finishing Released transition"
       if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -13917,6 +13961,11 @@ if [[ "$MODE_RELEASE" -eq 1 ]]; then
       log "WARNING: gh pr diff #$PR_NUM failed (transient?); skipping this tick"; continue
     fi
     PR_LABELS=$(echo "$PR_VIEW" | jq -r '(.labels // []) | map(.name) | join(",")')
+    # With the train on, a PR that changes no app skips On Beta (ADR-0116).
+    CARD_APP_CHANGE=1
+    if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]] && ! card_has_app_change "$DIFF_FILES"; then
+      CARD_APP_CHANGE=0
+    fi
 
     # Migration approval (ADR-0078), right before the migration gate: the label
     # covers the migration SQL it was first seen with. One that SQL edited since
@@ -14210,9 +14259,14 @@ retry next cycle; if it keeps failing, merge it by hand. The card stays in \
     MERGE_SHA=$(echo "${MERGE_OUT:-}" | jq -r '.sha // ""' 2>/dev/null || echo "")
     log "Issue #$ISSUE_NUM: PR #$PR_NUM squash-merged${MERGE_SHA:+ (${MERGE_SHA:0:12})}"
 
-    # Release train: On Beta, no Phase D betas, the on-beta comment.
+    # Release train: On Beta, no Phase D betas, the on-beta comment. A PR that
+    # changes no app goes to Released instead (ADR-0116).
     if [[ "$RELEASE_TRAIN_COLUMN" == "on" ]]; then
-      release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"
+      if [[ "$CARD_APP_CHANGE" -eq 0 ]]; then
+        release_train_infra_merged "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"
+      else
+        release_train_after_merge "$ITEM_ID" "$ISSUE_NUM" "$PR_NUM" "$MERGE_SHA"
+      fi
       continue
     fi
 
