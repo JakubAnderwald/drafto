@@ -13,7 +13,7 @@ See [ADR 0008: Production Data Safety Guardrails](../adr/0008-production-data-sa
 
 ## Migration workflow
 
-1. Write the migration SQL under `supabase/migrations/` as `YYYYMMDD000001_<name>.sql`: a 14-digit version, dated today, newer than every migration on main and not used by another open PR — see [Migration versions must sort last](#migration-versions-must-sort-last). A new table or view in `public` needs its `GRANT`s in the same migration — see [New tables need explicit grants](#new-tables-need-explicit-grants).
+1. Write the migration SQL under `supabase/migrations/` as `YYYYMMDD000001_<name>.sql`: a 14-digit version, dated today, newer than every migration on main and not used by another open PR — see [Migration versions must sort last](#migration-versions-must-sort-last). A new table or view in `public` needs its `GRANT`s in the same migration — see [New tables need explicit grants](#new-tables-need-explicit-grants). A new `SECURITY DEFINER` function revokes `EXECUTE` and grants it back only to the roles that call it, in the same migration — see [`SECURITY DEFINER` functions: revoke, then grant](#security-definer-functions-revoke-then-grant).
 2. Scan for destructive patterns, missing grants and a stale version:
 
    ```bash
@@ -91,6 +91,35 @@ alter table public.widgets enable row level security;
 - **Views** need the same grants and must be created `with (security_invoker = true)`. A default view runs with its owner's privileges, so granting it to `authenticated` would bypass RLS on every table it reads. Materialized views can't apply RLS at all, so keep them off the API and don't grant them.
 - **Keys**: use `uuid` (or `generated … as identity`). A `serial` column's sequence would need its own `grant usage, select on sequence`.
 - `pnpm migration:check` replays the migrations in order. It fails a `public` table or view that ends with no `GRANT` to `authenticated` or `service_role`, a view without `security_invoker`, and a `serial` column. A `GRANT` counts when it follows the `create`, in the same file or a later one. A table-level `revoke` and `drop` take access away again. Only `select` / `insert` / `update` / `delete` give Data API access. A table deliberately kept off the Data API takes `-- safety:ignore` in its `create` statement, with a comment saying why. The check matches patterns and doesn't parse SQL, so DDL run from inside a `DO $$ … $$` block goes unseen.
+
+## `SECURITY DEFINER` functions: revoke, then grant
+
+A `SECURITY DEFINER` function runs with its owner's privileges, so it bypasses RLS. Postgres grants `EXECUTE` on every new function to `PUBLIC`, the `public` schema's default privileges on Supabase have granted it to `anon` and `authenticated` directly as well, and PostgREST serves every function in `public` the caller can execute as `POST /rest/v1/rpc/<name>`. So a `SECURITY DEFINER` function nobody revoked is callable by anyone holding the public anon key. Issue #513 found the two 30-day purges, `cleanup_trashed_notes()` and `cleanup_note_content_history()`, open like that. [`20261113000002_attachment_orphan_sweep.sql`](../../supabase/migrations/20261113000002_attachment_orphan_sweep.sql) closed `cleanup_trashed_notes()`, and [`20261206000001_revoke_cleanup_rpc_execute.sql`](../../supabase/migrations/20261206000001_revoke_cleanup_rpc_execute.sql) closed `cleanup_note_content_history()` and restates the first.
+
+In the migration that creates the function, right after it, revoke from all three and then grant `execute` only to the roles that call it:
+
+```sql
+create or replace function public.purge_widgets()
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_catalog
+as $$ ... $$;
+
+revoke all on function public.purge_widgets() from public, anon, authenticated;
+grant execute on function public.purge_widgets() to service_role;
+```
+
+- Revoking from `public` alone isn't enough: where `anon` and `authenticated` hold grants of their own, those survive it. Name all three, whatever the project's current defaults.
+- A function only the server calls (`createAdminClient`, the cron routes, scripts) gets `service_role`, like `orphaned_attachment_objects()` in [`20261113000002_attachment_orphan_sweep.sql`](../../supabase/migrations/20261113000002_attachment_orphan_sweep.sql). A function a signed-in user calls for their own data also gets `authenticated`, like `get_my_storage_usage()` in [`20261113000001_per_user_storage_quota.sql`](../../supabase/migrations/20261113000001_per_user_storage_quota.sql), which is revoked from `public, anon` only.
+- pg_cron runs a job as the role that scheduled it, `postgres` for a migration, and `postgres` owns the function, so the revoke never stops a scheduled job.
+- The grants belong to one signature, such as `public.orphaned_attachment_objects(integer, uuid)`. A `create or replace` with the same arguments keeps them. A new argument list, or a `drop` and `create`, makes a function with the default grants again, so repeat the revoke and grant.
+- `pnpm migration:check` doesn't look at function grants. The dev live test `pnpm test:live:supabase -- --only storage-quota` calls both 30-day purges and `orphaned_attachment_objects()` as `anon` and as a signed-in user and expects a refusal.
+
+The exceptions are functions Postgres or PostgREST runs as the requesting role, so `anon` and `authenticated` must keep `EXECUTE`:
+
+- **RLS-policy helpers**, such as `is_admin()` and `is_approved()` in [`20260225000001_fix_rls_recursion.sql`](../../supabase/migrations/20260225000001_fix_rls_recursion.sql). Policies call them as the role that runs the query.
+- **The PostgREST `pre_request` hook**, `set_request_app_client()` in [`20260427000001_client_tagging_pre_request.sql`](../../supabase/migrations/20260427000001_client_tagging_pre_request.sql). PostgREST calls it as the request's role on every request, so revoking it breaks every API call.
 
 ## Migration versions must sort last
 
