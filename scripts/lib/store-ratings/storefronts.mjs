@@ -4,7 +4,6 @@
 // storefront's average by its rating count. A storefront Apple doesn't sell in
 // (or where the app isn't listed) just returns no result and is skipped, so an
 // extra code here costs one lookup and nothing else.
-// prettier-ignore -- ten codes a line reads better than 175 lines
 export const APP_STORE_STOREFRONTS = Object.freeze([
   "ae",
   "ag",
