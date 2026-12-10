@@ -1,8 +1,13 @@
-import type { EmptiedNoteRow, HostedUsageRow, PlatformLimitRow } from "@/lib/metrics/rpc-schemas";
+import type {
+  EmptiedNoteRow,
+  HostedUsageRow,
+  PlatformLimitRow,
+  StoreRatingRow,
+} from "@/lib/metrics/rpc-schemas";
 import type { MetricResult, ProductMetrics } from "@/lib/metrics/types";
 
 export interface UncheckedCheck {
-  check: "Emptied notes" | "Platform limits" | "Hosting usage";
+  check: "Emptied notes" | "Platform limits" | "Hosting usage" | "App store ratings";
   /** The metric's error message, or why it is unavailable. */
   reason: string;
 }
@@ -20,6 +25,12 @@ export interface NeedsAttention {
    * stale while the rest are fresh (it dropped out of the dashboard) shows only as a badge.
    */
   readoutStaleSince: string | null;
+  /**
+   * Fresh store readings (ADR 0118) whose average dropped by 0.2 or more since last week, or
+   * whose new reviews include a 1★ or 2★ one, in store order. A stale reading is left out: the
+   * table marks it, and last month's drop isn't news.
+   */
+  storeRatings: StoreRatingRow[];
   /** Checks that couldn't run, so "nothing needs attention" can't be claimed for them. */
   unchecked: UncheckedCheck[];
   /** True only when every check ran and found nothing. */
@@ -32,11 +43,16 @@ function reasonOf(result: MetricResult<unknown>): string {
   return result.status === "error" ? result.message : UNAVAILABLE_REASON;
 }
 
+const STORE_RANK: Record<StoreRatingRow["store"], number> = { ios: 0, android: 1, macos: 2 };
+
 const LEVEL_RANK: Record<PlatformLimitRow["level"], number> = { critical: 0, warn: 1, ok: 2 };
 
 /** What the page's first section, and the Monday email, flag. */
 export function deriveNeedsAttention(
-  metrics: Pick<ProductMetrics, "emptiedNotes" | "platformLimits" | "hostedReadings">,
+  metrics: Pick<
+    ProductMetrics,
+    "emptiedNotes" | "platformLimits" | "hostedReadings" | "storeRatings"
+  >,
 ): NeedsAttention {
   const unchecked: UncheckedCheck[] = [];
   const emptiedNotes = metrics.emptiedNotes.status === "ok" ? metrics.emptiedNotes.data : [];
@@ -68,17 +84,30 @@ export function deriveNeedsAttention(
       ? readings.reduce((newest, row) => (row.captured_at > newest ? row.captured_at : newest), "")
       : null;
 
+  // As with hosting usage, a ratings job never set up isn't flagged; a failing read is.
+  if (metrics.storeRatings.status === "error") {
+    unchecked.push({ check: "App store ratings", reason: metrics.storeRatings.message });
+  }
+  const storeRatings =
+    metrics.storeRatings.status === "ok"
+      ? metrics.storeRatings.data
+          .filter((row) => !row.stale && (row.rating_dropped || row.low_star_review))
+          .sort((a, b) => STORE_RANK[a.store] - STORE_RANK[b.store])
+      : [];
+
   return {
     emptiedNotes,
     limits,
     hostedLimits,
     readoutStaleSince,
+    storeRatings,
     unchecked,
     isClear:
       unchecked.length === 0 &&
       emptiedNotes.length === 0 &&
       limits.length === 0 &&
       hostedLimits.length === 0 &&
-      readoutStaleSince === null,
+      readoutStaleSince === null &&
+      storeRatings.length === 0,
   };
 }

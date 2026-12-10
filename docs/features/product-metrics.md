@@ -1,12 +1,14 @@
 # Product metrics
 
-**Status:** shipped (steps 1 to 3 of 4) **Updated:** 2026-11-21
+**Status:** shipped (steps 1 to 3 of 4) **Updated:** 2026-12-10
 
 ## What it is
 
 Drafto's own usage numbers (sign-ups, activation, weekly writers, weekly active users, retention, silently emptied notes, depth of use and the Supabase Free plan limits) computed inside Postgres as SQL functions that only the service role can call. `pnpm users:stats` prints them in the terminal. Later steps of the rollout reuse the same functions: the `/admin/stats` page (step 3) and the [Monday email](#the-monday-email) (step 4). Every caller reads the same SQL, so no caller re-implements a definition.
 
 The functions work from metadata only: timestamps, character counts, client tags and the days a user opened Drafto. None of them returns note text, titles or notebook names.
+
+Two readings come from outside the database, posted once a week by the Mac mini: the [hosting usage](#hosting-usage-egress-vercel) and the [app store ratings](#app-store-ratings).
 
 ## Current state
 
@@ -15,6 +17,7 @@ The functions work from metadata only: timestamps, character counts, client tags
 - `scripts/user-stats.mjs` (`pnpm users:stats`) calls the eight metric functions read-only and prints one table per metric, or JSON.
 - Step 3 ([#822](https://github.com/JakubAnderwald/drafto/issues/822)): the [`/admin/stats` page](#the-adminstats-page), and the web [data loader](#web-data-loader-appswebsrclibmetrics) behind it (`apps/web/src/lib/metrics/`). The loader reads all eight functions, `metrics_active_users` and `metrics_retention` included.
 - Step 4 ([#823](https://github.com/JakubAnderwald/drafto/issues/823)): the [Monday email](#the-monday-email) to every admin, sent by a Vercel cron through Resend, from the same loader.
+- [#984](https://github.com/JakubAnderwald/drafto/issues/984): [app store ratings](#app-store-ratings) for iOS, Android and macOS, read weekly on the Mac mini and shown in the Monday email and on `/admin/stats` ([ADR-0118](../adr/0118-weekly-app-store-ratings-readout.md)).
 
 ## Excluded accounts
 
@@ -190,13 +193,14 @@ pnpm users:stats -- --project prod --keys-txt <file>
 - **Access.** It uses `/admin`'s guard, `requireAdmin()` in `apps/web/src/lib/auth/require-admin.ts`. A signed-out visitor goes to `/login` and a signed-in non-admin to `/`. Only after that does the page read the metrics, server-side through the [loader](#web-data-loader-appswebsrclibmetrics), so the service-role key never reaches the browser.
 - **Freshness.** The page is `dynamic = "force-dynamic"`, so it is recomputed on every load with no caching. The header shows the generated-at time in UTC and notes that admins and test accounts are excluded.
 - **Sections, in order.** Each section is a `Card` with a one-line "what this answers" caption. The captions are the questions in the planning doc's metrics table ("Drafto user usage metrics: what to track", Nov 11, 2026), followed by the definition where it is needed.
-  1. **Needs attention:** notes one save emptied in the last 14 days (date, client, characters before, note and user ids), then any platform limit at `warn` / `critical`. The card is tinted warning. It reads "Nothing needs attention" only when both checks ran and found nothing.
-  2. **Platform limits:** a `ProgressBar` per `metrics_platform_limits` row, with used, limit and %. The bar's tone follows the SQL's `level`: `success` below 70%, `warning` from 70%, `danger` from 85%. Below the bars are the [hosting usage](#hosting-usage-egress-vercel) links.
-  3. **Activation:** cohorts with signed up, first value and activated, each as "n of m (x%)". A purged `activated` shows as "—*" with a footnote, and an open window as "(open)".
-  4. **Writers:** weekly writers with one column per client tag. Weeks whose history is partial are flagged.
-  5. **Depth:** medians and maxima per writer, and the four shares as "n of m (x%)".
-  6. **Sign-ups:** by week and provider.
-  7. **Active users and retention:** weekly active users, with writers as "n of m", per client, then retention per cohort, with week 1 and week 4 as "n of m". If either function is missing (PGRST202), its table reads "Available after usage tracking ships".
+  1. **Needs attention:** notes one save emptied in the last 14 days (date, client, characters before, note and user ids), then any platform limit at `warn` / `critical`, then any fresh [app store rating](#app-store-ratings) that dropped 0.2★ or more or got a 1★ or 2★ review. The card is tinted warning. It reads "Nothing needs attention" only when every check ran and found nothing.
+  2. **App store ratings:** one row per store (iOS, Android, macOS) with its rating, rating count, change since last week and new reviews, and a link to its source. A stale reading gets a warning "stale" badge, and a store with no reading says so (`store-ratings-section.tsx`, [App store ratings](#app-store-ratings)).
+  3. **Platform limits:** a `ProgressBar` per `metrics_platform_limits` row, with used, limit and %. The bar's tone follows the SQL's `level`: `success` below 70%, `warning` from 70%, `danger` from 85%. Below the bars are the [hosting usage](#hosting-usage-egress-vercel) links.
+  4. **Activation:** cohorts with signed up, first value and activated, each as "n of m (x%)". A purged `activated` shows as "—*" with a footnote, and an open window as "(open)".
+  5. **Writers:** weekly writers with one column per client tag. Weeks whose history is partial are flagged.
+  6. **Depth:** medians and maxima per writer, and the four shares as "n of m (x%)".
+  7. **Sign-ups:** by week and provider.
+  8. **Active users and retention:** weekly active users, with writers as "n of m", per client, then retention per cohort, with week 1 and week 4 as "n of m". If either function is missing (PGRST202), its table reads "Available after usage tracking ships".
 - **Layout and data.** Tables are newest week first, with numbers right-aligned and units in headers. They scroll sideways inside their card.
 - **Personal data.** No email, note text, title or notebook name appears. The integration test checks that the page has no email-shaped text.
 - **A failing metric** shows "Couldn't load this metric: …" in its own section, and the rest of the page renders.
@@ -223,7 +227,8 @@ Every Monday at 06:00 UTC, each admin gets a summary of the ISO week that just e
   2. **Needs attention,** on a light warning background:
      - notes one save emptied (date, client, characters before, note id; never the user id), the newest 20 listed and the rest counted with a link to `/admin/stats`. The window starts on the Sunday at 00:00 UTC, 8 days before the run's ISO-week Monday (`weeklyEmptiedSince()`). `metrics_emptied_notes` lists a save only once it is 24 hours old, so a Monday run sees saves up to Sunday 06:00 (later if the cron runs late). Starting each window at the previous Sunday 00:00 leaves no gap between consecutive emails, however late on Monday either runs. A note emptied in the overlap, Sunday 00:00 until the previous run's cutoff, can appear in two emails;
      - then every limit at `warn` (70%) or `critical` (85%), from `metrics_platform_limits()` and the hosted-usage readout alike (Supabase log ingestion included), worst first;
-     - then a stale readout and any check that couldn't run.
+     - then each fresh app store rating that dropped 0.2★ or more or got a 1★ or 2★ review ("iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review");
+     - then a stale readout and any check that couldn't run, app store ratings included.
 
      It says "Nothing needs attention" only when every check ran and found nothing, as `deriveNeedsAttention()` decides for the page.
 
@@ -235,8 +240,9 @@ Every Monday at 06:00 UTC, each admin gets a summary of the ISO week that just e
 
      A metric that couldn't load says so on its own line.
 
-  4. **Platform limits:** every resource as a percentage of its limit. That covers each `metrics_platform_limits()` row, and each hosted-usage reading from `metrics_hosted_usage()` as `/admin/stats` shows them: Vercel fast data transfer, CDN requests, function invocations and active CPU, and Supabase egress, cached egress and log ingestion. A stale reading (over 8 days old) is marked.
-  5. **Link** to `${APP_URL}/admin/stats`.
+  4. **App store ratings:** one row per store: Store, Rating, Ratings, Δ vs last week, New reviews (7 d), with numbers right-aligned. A stale reading is marked "stale" and a store with no reading says "No reading yet". If the ratings couldn't be read, the section says so with the message, and before the job is set up (the function missing) it says it isn't set up yet. See [App store ratings](#app-store-ratings).
+  5. **Platform limits:** every resource as a percentage of its limit. That covers each `metrics_platform_limits()` row, and each hosted-usage reading from `metrics_hosted_usage()` as `/admin/stats` shows them: Vercel fast data transfer, CDN requests, function invocations and active CPU, and Supabase egress, cached egress and log ingestion. A stale reading (over 8 days old) is marked.
+  6. **Link** to `${APP_URL}/admin/stats`.
 - **Format.** Plain HTML in the shared transactional layout (`apps/web/src/lib/email/layout.ts`), at most 560px wide, with short tables and right-aligned numbers. No images, web fonts or tracking pixels. The colours are the design system's light status tokens (`--warning-bg`, `--warning-text`, `--error-text`, `--success-text`) as inline values, kept in step with `globals.css` by hand.
 - **Personal data.** The email holds no note text, titles, notebook names, user ids or emails, and the tests check that the body has no email-shaped text. It is still not anonymous: an emptied note appears by its note id, which an admin can look up in the database to reach its owner, so that id is pseudonymous personal data. Because it passes through Resend, the privacy policy's Resend row lists the weekly admin report and says what it holds: totals plus those note ids.
 - **Triggering it by hand.** It sends a real email to every admin, on any deployment that has `RESEND_API_KEY` set.
@@ -264,7 +270,7 @@ Every Monday at 06:00 UTC, each admin gets a summary of the ISO week that just e
   - `error`: a database error (such as `42501` [below](#if-sign-ups-and-activation-fail-with-permission-denied)), a thrown call, rows that don't parse, or a list cut short. The cause goes to Sentry with `where: "product-metrics"`, and the message, which never contains a key, is shown in that metric's section.
 - **Typed without touching `packages/shared`.** The shared `Database` type doesn't list the metric functions, so one helper (`callRpc`) holds the only cast. Every result goes through the zod row schemas in `rpc-schemas.ts`, which match each function's `returns table (…)`. A value of the wrong type fails the parse rather than showing a wrong number. A key a schema doesn't list is dropped, so a column added later can't put new data, such as an email, on the page by accident.
 - **Depth counts are derived.** `metrics_depth` returns shares as percentages rounded to 0.1 points. The loader adds `count = round(pct × writers / 100)` to each one, which is exact below 1,000 writers, so the page can show "3 of 8 (37.5%)". From 1,000 writers on, the share is flagged `approximate` and the page prefixes the count with "≈".
-- **`needs-attention.ts`** combines emptied notes with the limits at `warn` / `critical`, worst first. If either of those metrics couldn't be read, it says "nothing needs attention" for neither.
+- **`needs-attention.ts`** combines emptied notes with the limits at `warn` / `critical`, worst first, and the fresh app store ratings with a drop or a low-star review. If any of those metrics couldn't be read, it says "nothing needs attention" for none. Ratings that are `unavailable` (the function missing) aren't flagged, as for the hosting usage.
 - **`format.ts`** holds the formatting, which shows every rate with its counts ("1 of 8 (12.5%)", "0 of 0"), binary MB / GB, and "—" for null. The client column order comes from `DRAFTO_CLIENT_TAGS`, plus `untagged` for writers, the same order as the CLI's.
 
 ### Hosting usage (egress, Vercel)
@@ -305,6 +311,153 @@ Neither provider has both the data and a read-only credential, and a full-access
   - The links to both usage pages stay, as the source and the fallback.
   - Needs attention flags a reading at `warn` or `critical`, and a readout that hasn't run: every reading stale, shown with when the newest was read. One stale resource among fresh ones only gets its badge. A readout that was never set up (the function missing) isn't flagged.
 - **Keeping the limits current.** Plan limits change. Update the constants in `metrics_hosted_usage()` in a new migration, as for `metrics_platform_limits()`.
+
+## App store ratings
+
+How each store rates Drafto, read once a week on the Mac mini and shown in the [Monday email](#the-monday-email) and on [`/admin/stats`](#the-adminstats-page) ([#984](https://github.com/JakubAnderwald/drafto/issues/984), [ADR-0118](../adr/0118-weekly-app-store-ratings-readout.md)). Like the [hosting usage](#hosting-usage-egress-vercel), the database can't measure it, so a job reads it from outside and posts it.
+
+### What each row shows
+
+One row per store, always in the order iOS, Android, macOS:
+
+| Column            | Shows                                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Store             | iOS, Android or macOS, with a link to its source (the App Store listing, the Mac App Store listing, or Google Play: the Play Console until the app is public) |
+| Rating            | The newest average, to one decimal ("4.6"). "No ratings yet" when the store has none.                                                                         |
+| Ratings           | How many ratings that average covers. "—" when the store doesn't say.                                                                                         |
+| Δ vs last week    | The change from the previous week's reading: "▲ 0.1", "▼ 0.2", "0.0", or "—" with no previous reading                                                         |
+| New reviews (7 d) | Written reviews in the 7 × 24 hours before the reading: "0", or "3 (lowest 2★)"                                                                               |
+
+A store with no reading at all reads "No reading yet". A stale reading carries a "stale" badge on the page and "stale" in the email.
+
+### Definitions
+
+`metrics_store_ratings()` returns each store's newest reading (newest `captured_at`, ties broken by `id`) with:
+
+- **The previous week's reading:** the store's newest reading from 6 to 14 days before the newest one, both ends included. A rerun in the same week, under 6 days before the newest, is ignored. With none in the window, the previous values and the change are null.
+- **A drop** (`rating_dropped`): the average fell by 0.2★ or more since the previous week's reading, on the unrounded averages. So 4.64 → 4.44 is a drop even though both show as 4.6 and 4.4, and 4.55 → 4.36 isn't.
+- **A low-star review** (`low_star_review`): the lowest new written review is 1★ or 2★.
+- **Stale** (`stale`): the reading is more than 8 days old. A stale row is marked, never flagged: Needs attention lists only fresh rows with a drop or a low-star review.
+- **New reviews:** written reviews whose date falls in the 7 × 24 hours before the job's run.
+
+### Sources
+
+| Figure            | iOS                                                                                                                                       | macOS                                     | Android                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Average and count | The public iTunes lookup (`entity=software`) in every storefront, combined as a count-weighted mean, with the counts summed               | The same lookup with `entity=macSoftware` | Average: the "Total Average Rating" of the Play Console's monthly ratings overview export, in the account's Cloud Storage bucket, read with a `devstorage.read_only` token from the existing Play service account. Count: the rated rows across the reviews exports, each review link counted once, or null ("—") when the bucket has no reviews export |
+| New reviews       | The App Store Connect API: `customerReviews` of the app's `IOS` App Store versions, asking for the `rating` and `createdDate` fields only | The same, for the `MAC_OS` versions       | The Android Publisher API's `reviews.list` (`GET` only), which returns the last week's written reviews                                                                                                                                                                                                                                                  |
+
+### How it flows
+
+1. **The job.** `node scripts/store-ratings.mjs` on the Mac mini, weekly on Sunday at 19:00. `scripts/lib/store-ratings/apple.mjs` reads Apple's figures (the storefront list is in `storefronts.mjs`) and `google.mjs` Play's. Every request to App Store Connect, the Android Publisher API and Cloud Storage is a `GET`. It keeps the aggregates only, and drops review text and names as each response is read.
+2. **The route.** `POST /api/cron/store-ratings` takes `{ "readings": [ … ] }` with `Authorization: Bearer $STORE_RATINGS_SECRET`, a secret that can do nothing else, checked in constant time by `hasBearerSecret()` (`apps/web/src/lib/cron/has-bearer-secret.ts`, shared with the hosted-usage route and `hasCronSecret()`). The body is strict (`store-ratings-readout.ts`): one to three readings, each store at most once, an average from 1 to 5 or null, whole counts, a lowest star from 1 to 5 exactly when there are new reviews, and no other keys. It answers 201 `{ inserted }`, 400 `Invalid readout: …`, 401 on a wrong secret, and 500 when the secret isn't set or the insert fails.
+3. **The table.** `store_rating_snapshots` gets one row per reading. RLS is on with no policies, and only `service_role` may select or insert. Rows are only added.
+4. **The page and the email.** `loadProductMetrics()` reads `metrics_store_ratings()` once, as `storeRatings`. `store-ratings.ts` turns the rows into the three views both of them show.
+
+### Caveats
+
+- **Apple's figures are per storefront.** The lookup answers one storefront at a time, so the job makes about 175 lookups at up to 20 a minute, about 20 minutes a run, and reports their count-weighted mean. The lookup lags the store by about a day.
+- **iOS and Mac share an app record** (6760675784). The Mac lookup can answer with that record's `kind: "software"` result rather than a `mac-software` one. The job takes it for macOS when its `supportedDevices` names a Mac, and prefers a `mac-software` result when there is one. If Apple pools their ratings under the record, the two rows match.
+- **The Android count is only as complete as the reviews exports.** It counts the rated rows of every monthly reviews export it finds, each review link once. If a month's export is missing, or the exports leave out star-only ratings (ratings without a review), the count is low but not null. It is null only when the bucket has no reviews export.
+- **Android isn't public on Play yet** (`GOOGLE_PLAY_PUBLIC = false` in `apps/web/src/lib/store-links.ts`), so its row reads "No ratings yet" and links to the Play Console. When the app goes public and `GOOGLE_PLAY_PUBLIC` becomes `true`, the link becomes the Google Play listing.
+- **Play reports an edited review as new**, so an old review edited in the week counts again, with its new star.
+- **The 7-day window is the run's.** A run that is late, or a missed week, can leave a review near the window's edge out, or count it in two weeks.
+- **An all-stale readout isn't in Needs attention**, unlike the hosting usage. A failed run emails the operator instead, and the rows go stale on the page after 8 days.
+
+### One-time setup (Mac mini)
+
+1. Make the route's secret, store it once on each side, and never print it:
+
+   ```bash
+   umask 077 && printf 'STORE_RATINGS_SECRET=%s\n' "$(openssl rand -hex 32)" > ~/drafto-secrets/store-ratings.env
+   chmod 600 ~/drafto-secrets/store-ratings.env
+   ```
+
+   Add the same value to the Vercel project as `STORE_RATINGS_SECRET` (at least 32 characters), in the **Production** environment, and redeploy. The route answers 500 until it has it.
+
+2. Add the other keys to `~/drafto-secrets/store-ratings.env`, one `KEY=VALUE` per line. The job refuses the file if it is readable by anyone but you.
+
+   | Key                         | Value                                                                                                                                                             |
+   | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `STORE_RATINGS_SECRET`      | From step 1. Required unless `--dry-run`.                                                                                                                         |
+   | `STORE_RATINGS_URL`         | Optional. Default `https://drafto.eu/api/cron/store-ratings`.                                                                                                     |
+   | `ASC_KEY_ID`                | The existing App Store Connect API key's ID, the one the release lanes use (`ASC_API_KEY_ID` in `~/drafto-secrets/android-env.sh`).                               |
+   | `ASC_ISSUER_ID`             | Its issuer ID (`ASC_API_ISSUER_ID` there).                                                                                                                        |
+   | `ASC_KEY_PATH`              | The path to its `.p8` in `~/drafto-secrets/` (`ASC_API_KEY_P8_PATH` there).                                                                                       |
+   | `APPLE_APP_ID`              | Optional. Default `6760675784`.                                                                                                                                   |
+   | `PLAY_SERVICE_ACCOUNT_JSON` | The path to the existing Play service-account JSON the release lanes use (`apps/mobile/google-play-service-account.json` in the primary checkout).                |
+   | `PLAY_PACKAGE`              | Optional. Default `eu.drafto.mobile`.                                                                                                                             |
+   | `PLAY_EXPORT_BUCKET`        | The Play Console's reports bucket, `pubsite_prod_rev_<number>`: Play Console → Download reports → Reviews → Copy Cloud Storage URI, without `gs://` and the path. |
+
+3. In the Play Console, Users and permissions, give the service account **View app information and download bulk reports** (account-wide, or for the Drafto app). Without it, the export reads fail with 403.
+4. Run it once without posting, and check the three questions it answers:
+
+   ```bash
+   cd /Users/jakub/code/drafto && node scripts/store-ratings.mjs --dry-run
+   ```
+
+   - Does each store have a reading, and does it match what App Store Connect and the Play Console show?
+   - Do the iOS and macOS rows match each other exactly? If so, Apple pools them (see Caveats).
+   - Does the Android count match the total number of ratings the Play Console shows? A lower count means a monthly reviews export is missing from the bucket, since the job counts only the exports it finds, or the exports leave out star-only ratings (see Caveats). Check first that the bucket has a reviews export for every month since the first rating. A null count means only that the bucket has no reviews export.
+
+5. Load the launchd agent `~/Library/LaunchAgents/eu.drafto.store-ratings.plist`, weekly on Sunday at 19:00 local time:
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key>
+     <string>eu.drafto.store-ratings</string>
+     <key>ProgramArguments</key>
+     <array>
+       <string>/opt/homebrew/bin/node</string>
+       <string>/Users/jakub/code/drafto/scripts/store-ratings.mjs</string>
+     </array>
+     <key>WorkingDirectory</key>
+     <string>/Users/jakub/code/drafto</string>
+     <key>EnvironmentVariables</key>
+     <dict>
+       <key>PATH</key>
+       <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+     </dict>
+     <key>StartCalendarInterval</key>
+     <dict>
+       <key>Weekday</key>
+       <integer>0</integer>
+       <key>Hour</key>
+       <integer>19</integer>
+       <key>Minute</key>
+       <integer>0</integer>
+     </dict>
+     <key>StandardOutPath</key>
+     <string>/Users/jakub/code/drafto/logs/launchd-store-ratings-stdout.log</string>
+     <key>StandardErrorPath</key>
+     <string>/Users/jakub/code/drafto/logs/launchd-store-ratings-stderr.log</string>
+   </dict>
+   </plist>
+   ```
+
+   ```bash
+   launchctl load -w ~/Library/LaunchAgents/eu.drafto.store-ratings.plist
+   launchctl kickstart -k "gui/$(id -u)/eu.drafto.store-ratings"   # one real run now
+   ```
+
+   The plist holds no secret: the job reads `~/drafto-secrets/store-ratings.env` itself. It runs from the primary checkout, so it picks up a change to the job on the next `git pull`. After the first real run, `/admin/stats` shows the three rows.
+
+### Triage
+
+Each store is read on its own, so one that fails doesn't stop the others from posting. A run where any store couldn't be read, or the post failed, emails the operator once through the factory's zoho-cli mail path (`sendEmail` in `scripts/lib/toolchain-health.mjs`) and exits 1. The subject is "Drafto: weekly store-ratings readout failed", or "… incomplete" when some stores were posted, and the body lists each failed source with its reason. A store that isn't posted keeps its last row, which goes stale on the page after 8 days. `--dry-run` never emails.
+
+- **The env file is refused:** `chmod 600 ~/drafto-secrets/store-ratings.env`.
+- **401 or 403 from App Store Connect:** the key was revoked or its ID, issuer or `.p8` path is wrong. Check against `android-env.sh`.
+- **403 from Cloud Storage:** the service account lacks "View app information and download bulk reports", or `PLAY_EXPORT_BUCKET` is wrong.
+- **The post fails with HTTP 401:** the two copies of `STORE_RATINGS_SECRET` differ. **HTTP 500:** Vercel doesn't have it yet, or the insert failed (Sentry has the cause). **HTTP 400:** the job sent a reading the route's schema rejects; the message names the field.
+- **A wrong-looking figure:** run `node scripts/store-ratings.mjs --dry-run` and compare it with the consoles.
+
+### Privacy
+
+Only store-level aggregates are stored: per store and run, the average, the rating count, how many new reviews and the lowest star among them. The job drops review text and reviewer names as it reads each response, and never stores, logs or posts them. The figures describe the app, not Drafto's users, and come from Apple and Google, whose consoles already hold them, so the privacy policy doesn't change.
 
 ## If sign-ups and activation fail with permission denied
 
@@ -352,6 +505,12 @@ Don't grant `select` on the whole table: the functions read nothing else, and th
 | Hosting usage: the ingest route and its body schema                                                                                                     | `apps/web/src/app/api/cron/hosted-usage/route.ts`, `apps/web/src/lib/metrics/hosted-usage-readout.ts`                                                                        |
 | Hosting usage: the readings on the page                                                                                                                 | `apps/web/src/app/(app)/admin/stats/hosted-usage-list.tsx`                                                                                                                   |
 | Unit: the route, the readout schema                                                                                                                     | `apps/web/__tests__/unit/{hosted-usage-route,hosted-usage-readout}.test.ts`                                                                                                  |
+| App store ratings: table, `metrics_store_ratings()`, permissions (ADR-0118)                                                                             | `supabase/migrations/20261210000001_store_rating_snapshots.sql`                                                                                                              |
+| App store ratings: the ingest route, its body schema and the shared bearer-secret check                                                                 | `apps/web/src/app/api/cron/store-ratings/route.ts`, `apps/web/src/lib/metrics/store-ratings-readout.ts`, `apps/web/src/lib/cron/has-bearer-secret.ts`                        |
+| App store ratings: the views and attention lines, the page section                                                                                      | `apps/web/src/lib/metrics/store-ratings.ts`, `apps/web/src/app/(app)/admin/stats/store-ratings-section.tsx`                                                                  |
+| App store ratings: the Mac mini job (CLI, Apple and Play readers, storefront list)                                                                      | `scripts/store-ratings.mjs`, `scripts/lib/store-ratings/{apple,google,storefronts}.mjs`                                                                                      |
+| App store ratings: the Mac mini job's tests (faked fetch, no network)                                                                                   | `scripts/__tests__/store-ratings.test.mjs`                                                                                                                                   |
+| Unit: the route, the readout schema, the views, the bearer check; integration: the route                                                                | `apps/web/__tests__/unit/{store-ratings-route,store-ratings-readout,store-ratings,has-bearer-secret}.test.ts`, `apps/web/__tests__/integration/store-ratings-route.test.ts`  |
 | Monday email: the cron route, cron-secret check, admin recipients                                                                                       | `apps/web/src/app/api/cron/weekly-metrics/route.ts`, `apps/web/src/lib/cron/has-cron-secret.ts`, `apps/web/src/lib/auth/list-admin-emails.ts`                                |
 | Monday email: the report and its HTML / text layout                                                                                                     | `apps/web/src/lib/metrics/weekly-report.ts`, `apps/web/src/lib/email/{weekly-metrics-email,layout}.ts`                                                                       |
 | Unit: the route, report, layout, recipients; integration: the route against faked Supabase and Resend                                                   | `apps/web/__tests__/unit/{weekly-metrics-route,weekly-report,weekly-metrics-email,list-admin-emails}.test.ts`, `apps/web/__tests__/integration/weekly-metrics-route.test.ts` |
@@ -377,6 +536,8 @@ Don't grant `select` on the whole table: the functions read nothing else, and th
 - [0022 — Note Content History](../adr/0022-note-content-history.md) (the source of writes, and its 30-day retention)
 - [0023 — Per-Request Client Tagging](../adr/0023-per-request-client-tagging.md) (the `archived_by` client tags)
 - [0052 — Explicit Data API Grants](../adr/0052-explicit-data-api-grants.md)
+- [0093 — Weekly Hosting-Usage Readout from the Vercel and Supabase Dashboards](../adr/0093-weekly-hosting-usage-readout.md)
+- [0118 — Weekly App Store Ratings Readout from the Store APIs on the Mac Mini](../adr/0118-weekly-app-store-ratings-readout.md)
 
 ## Cross-platform notes
 
@@ -399,6 +560,7 @@ Activity days come from every platform: web from the app shell, iOS, Android and
   - A new client tag (ADR-0023) → `ACTIVE_CLIENT_COLUMNS` in `scripts/user-stats.mjs`, which the writers table's `CLIENT_COLUMNS` extends with `untagged` (unknown tags still print, after the known ones). The web loader's `format.ts` takes its columns from `DRAFTO_CLIENT_TAGS` (the script can't import it), so it follows without an edit. If it should count as an activity day too: `DRAFTO_CLIENT_TAGS`, then a new migration for the `usage_daily_client_check` constraint, `record_activity`'s tag check and the rollup's tag order, and the privacy policy's list of device kinds.
   - What `usage_daily` records, or its 13-month retention → `apps/web/src/app/privacy/page.tsx` and `apps/web/__tests__/integration/legal-pages.test.tsx` ([privacy policy](./privacy-policy.md)), and ADR-0088.
   - A changed definition → the function (in a new migration), this doc's table, the PGlite test and the live test.
+  - A new store, or a changed rating definition (previous week's window, drop threshold, low-star cut-off, staleness) → the table's check constraint and `metrics_store_ratings()` (a new migration), `STORE_RATING_STORES` in `store-ratings-readout.ts`, `store-ratings.ts` and `store-ratings-section.tsx`, the job in `scripts/store-ratings.mjs` and `scripts/lib/store-ratings/`, this doc's [App store ratings](#app-store-ratings) and ADR-0118.
   - A new hosting-usage resource → the table's check constraint and the limits in `metrics_hosted_usage()` (a new migration), `HOSTED_USAGE_RESOURCES` in `hosted-usage-readout.ts`, and the readout's parser and prompt (ADR-0093).
   - A changed return column (a new migration) → the function's row schema in `apps/web/src/lib/metrics/rpc-schemas.ts`, the section that shows it under `apps/web/src/app/(app)/admin/stats/`, and `scripts/user-stats.mjs`. Until the schema matches, the page shows that metric as an error.
 - A new or changed function reaches dev only once the migration is pushed there, so run the live test after `pnpm supabase:push`.
@@ -406,12 +568,14 @@ Activity days come from every platform: web from the app shell, iOS, Android and
 ## Verify
 
 ```bash
-(cd scripts && node --test __tests__/note-text-chars.test.mjs __tests__/product-metrics.test.mjs __tests__/usage-daily.test.mjs __tests__/user-stats.test.mjs)
+(cd scripts && node --test __tests__/note-text-chars.test.mjs __tests__/product-metrics.test.mjs __tests__/store-ratings.test.mjs __tests__/usage-daily.test.mjs __tests__/user-stats.test.mjs)
 pnpm --filter=@drafto/shared test
+(cd apps/web && pnpm exec vitest run __tests__/unit/store-ratings-route.test.ts __tests__/unit/store-ratings-readout.test.ts __tests__/unit/store-ratings.test.ts __tests__/unit/has-bearer-secret.test.ts __tests__/integration/store-ratings-route.test.ts)
 pnpm migration:check
 
 # Operator, interactive session, after the migrations reach dev:
 pnpm test:live:supabase -- --only metrics
 pnpm test:live:supabase -- --only usage-daily
 pnpm users:stats -- --project dev
+node scripts/store-ratings.mjs --dry-run   # Mac mini, after the one-time setup
 ```

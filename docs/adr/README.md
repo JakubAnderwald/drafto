@@ -147,3 +147,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0115](./0115-unattended-claude-stable-path.md)                                | Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path         | Accepted           | 2026-12-05 |
 | [0116](./0116-no-app-change-cards-skip-the-release-train.md)                   | Cards With No App Changes Skip the Release Train                                | Accepted           | 2026-12-06 |
 | [0117](./0117-macos-secure-field-answers-as-nssecuretextfield.md)              | The macOS Secure Text Field Answers as an NSSecureTextField (rnm Patch)         | Accepted           | 2026-12-06 |
+| [0118](./0118-weekly-app-store-ratings-readout.md)                             | Weekly App Store Ratings Readout from the Store APIs on the Mac Mini            | Accepted           | 2026-12-10 |

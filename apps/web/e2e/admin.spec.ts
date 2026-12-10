@@ -65,6 +65,7 @@ test.describe("Admin panel close button", () => {
 
 const STATS_SECTIONS = [
   "Needs attention",
+  "App store ratings",
   "Platform limits",
   "Activation",
   "Writers",
@@ -91,6 +92,12 @@ test.describe("Admin product metrics", () => {
     // The weekly hosting-usage readout (ADR-0093): its readings, or why there are none.
     await expect(page.getByTestId("metrics-section-platform-limits")).toContainText(
       /No dashboard readout yet|Vercel — |Supabase — /,
+    );
+
+    // The weekly store ratings (ADR-0118): one row per store, or why there are none.
+    await expect(page.getByRole("heading", { level: 2, name: "App store ratings" })).toBeVisible();
+    await expect(page.getByTestId("metrics-section-store-ratings")).toContainText(
+      /Not set up yet|iOS/,
     );
 
     // The page scrolls inside the app shell, which clips overflow: the last section must be
