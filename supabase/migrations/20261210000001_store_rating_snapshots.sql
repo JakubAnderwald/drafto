@@ -1,9 +1,13 @@
 -- App store ratings for the Monday metrics email and /admin/stats (ADR 0118):
--- each store's average rating, its rating count and the reviews that arrived
--- since the last reading, read once a week by the Mac mini's store-ratings job
--- (scripts/store-ratings.mjs) from the App Store Connect API and the Play
--- Console's review export, and posted to /api/cron/store-ratings, which
--- inserts them here as the service role.
+-- each store's average rating, its rating count and the written reviews
+-- created in the 7 x 24 h before the reading, read once a week by the Mac
+-- mini's store-ratings job (scripts/store-ratings.mjs) and posted to
+-- /api/cron/store-ratings, which inserts them here as the service role. The
+-- App Store and Mac App Store averages and counts come from the public iTunes
+-- lookup and their reviews from the App Store Connect API; Google Play's
+-- average comes from the Play Console's ratings overview export, its count
+-- from the Play review exports, and its reviews from the Play reviews API
+-- (reviews.list).
 --
 -- Why a weekly job: Apple's and Google's APIs need credentials that only the
 -- Mac mini holds (the App Store Connect key and the Play service account the
@@ -38,7 +42,7 @@ create table public.store_rating_snapshots (
   average_rating numeric check (average_rating between 1 and 5),
   -- How many ratings the average is over; null when the store doesn't say.
   rating_count integer check (rating_count >= 0),
-  -- Reviews that arrived since the job's previous run.
+  -- Written reviews created in the 7 x 24 h before the reading.
   new_review_count integer not null default 0 check (new_review_count >= 0),
   -- The lowest star among those reviews: set exactly when there are some.
   lowest_new_review_star smallint check (lowest_new_review_star between 1 and 5),
