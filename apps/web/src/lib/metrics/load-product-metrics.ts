@@ -14,6 +14,7 @@ import {
   platformLimitRowSchema,
   retentionRowSchema,
   signupsRowSchema,
+  storeRatingRowSchema,
   writersRowSchema,
   type DepthRow,
 } from "@/lib/metrics/rpc-schemas";
@@ -42,7 +43,8 @@ type MetricFunction =
   | "metrics_platform_limits"
   | "metrics_active_users"
   | "metrics_retention"
-  | "metrics_hosted_usage";
+  | "metrics_hosted_usage"
+  | "metrics_store_ratings";
 
 interface RpcError {
   code?: string;
@@ -196,6 +198,7 @@ export async function loadProductMetrics({
     activeUsers,
     retention,
     hostedReadings,
+    storeRatings,
   ] = await Promise.all([
     readMetric(client, "metrics_signups", weeks, signupsRowSchema, newestFirst),
     readMetric(client, "metrics_activation", weeks, activationRowSchema, newestFirst),
@@ -214,6 +217,7 @@ export async function loadProductMetrics({
     readMetric(client, "metrics_active_users", weeks, activeUsersRowSchema, newestFirst),
     readMetric(client, "metrics_retention", weeks, retentionRowSchema, newestFirst),
     readMetric(client, "metrics_hosted_usage", {}, hostedUsageRowSchema, (rows) => rows),
+    readMetric(client, "metrics_store_ratings", {}, storeRatingRowSchema, (rows) => rows),
   ]);
 
   return {
@@ -230,5 +234,6 @@ export async function loadProductMetrics({
     retention,
     hostedReadings,
     hostedUsage: hostedUsageLinks(),
+    storeRatings,
   };
 }

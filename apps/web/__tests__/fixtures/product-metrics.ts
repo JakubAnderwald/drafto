@@ -122,6 +122,42 @@ export const METRIC_ROWS: Record<string, unknown[]> = {
       stale: false,
     },
   ],
+  // Store ratings (ADR 0118): iOS up 0.1 on last week, Android with no ratings yet, no macOS
+  // reading. Nothing here needs attention, so tests of other sections aren't affected.
+  metrics_store_ratings: [
+    {
+      store: "ios",
+      average_rating: 4.6,
+      rating_count: 12,
+      new_review_count: 1,
+      lowest_new_review_star: 5,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: 4.5,
+      previous_rating_count: 11,
+      previous_captured_at: "2026-11-08T19:00:00+00:00",
+      rating_change: 0.1,
+      rating_count_change: 1,
+      stale: false,
+      rating_dropped: false,
+      low_star_review: false,
+    },
+    {
+      store: "android",
+      average_rating: null,
+      rating_count: 0,
+      new_review_count: 0,
+      lowest_new_review_star: null,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: null,
+      previous_rating_count: null,
+      previous_captured_at: null,
+      rating_change: null,
+      rating_count_change: null,
+      stale: false,
+      rating_dropped: false,
+      low_star_review: false,
+    },
+  ],
 };
 
 /** A fake service-role client whose `rpc` answers from METRIC_ROWS (or an override). */
@@ -141,7 +177,7 @@ export function fakeMetricsClient(
   };
 }
 
-/** A ProductMetrics object with every metric empty but ok. */
+/** A ProductMetrics object with every metric empty but ok (no store ratings read yet). */
 export function emptyMetrics(): ProductMetrics {
   return {
     generatedAt: "2026-11-21T08:00:00.000Z",
@@ -163,5 +199,6 @@ export function emptyMetrics(): ProductMetrics {
         href: "https://supabase.com/dashboard/org/_/usage",
       },
     ],
+    storeRatings: { status: "ok", data: [] },
   };
 }

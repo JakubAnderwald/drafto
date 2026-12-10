@@ -1,5 +1,10 @@
 import { EMAIL_COLORS, escapeHtml, renderEmailLayout, type EmailContent } from "@/lib/email/layout";
-import type { HeadlineLine, LimitLine, WeeklyReport } from "@/lib/metrics/weekly-report";
+import type {
+  HeadlineLine,
+  LimitLine,
+  StoreRatingLine,
+  WeeklyReport,
+} from "@/lib/metrics/weekly-report";
 import type { PlatformLimitLevel } from "@/lib/metrics/rpc-schemas";
 
 /**
@@ -104,6 +109,9 @@ function needsAttentionHtml(report: WeeklyReport): string {
   if (na.limits.length > 0) {
     parts.push(paragraph("Platform limits from 70%:"), limitsTable(na.limits));
   }
+  if (na.storeRatings.length > 0) {
+    parts.push(paragraph("App store ratings:"), ...na.storeRatings.map((line) => paragraph(line)));
+  }
   parts.push(...na.notes.map((note) => paragraph(note, EMAIL_COLORS.errorText)));
   return `<div style="margin:24px 0 0;padding:4px 16px 12px;background:${EMAIL_COLORS.warningBg};border-radius:8px;">${heading("Needs attention")}${parts.join("")}</div>`;
 }
@@ -133,6 +141,45 @@ function headlinesHtml(report: WeeklyReport): string {
   );
 }
 
+function storeRatingRow(line: StoreRatingLine): string[] {
+  const muted = (text: string) =>
+    `<span style="color:${EMAIL_COLORS.fgMuted};">${escapeHtml(text)}</span>`;
+  if (line.status === "missing") {
+    return [escapeHtml(line.label), muted("No reading yet"), "", "", ""];
+  }
+  const label =
+    line.status === "stale"
+      ? `${escapeHtml(line.label)} <span style="color:${EMAIL_COLORS.warningText};font-weight:600;">stale</span>`
+      : escapeHtml(line.label);
+  return [
+    label,
+    escapeHtml(line.rating),
+    escapeHtml(line.ratingCount),
+    escapeHtml(line.change),
+    escapeHtml(line.newReviews),
+  ];
+}
+
+function storeRatingsHtml(report: WeeklyReport): string {
+  const { lines, notes } = report.storeRatings;
+  return (
+    heading("App store ratings") +
+    (lines.length > 0
+      ? table(
+          [
+            { header: "Store" },
+            { header: "Rating", numeric: true },
+            { header: "Ratings", numeric: true },
+            { header: "Δ vs last week", numeric: true },
+            { header: "New reviews (7 d)", numeric: true },
+          ],
+          lines.map(storeRatingRow),
+        )
+      : "") +
+    notes.map((note) => paragraph(note, EMAIL_COLORS.fgMuted)).join("")
+  );
+}
+
 function limitsHtml(report: WeeklyReport): string {
   const { lines, notes } = report.limits;
   return (
@@ -153,6 +200,11 @@ function limitText(line: LimitLine): string {
   return `- ${line.label}: ${line.detail} (${line.pct}), ${line.level}${line.stale ? ", stale" : ""}`;
 }
 
+function storeRatingText(line: StoreRatingLine): string {
+  if (line.status === "missing") return `- ${line.label}: No reading yet`;
+  return `- ${line.label}: ${line.rating} (${line.ratingCount} ratings), ${line.change} vs last week, ${line.newReviews} new reviews (7 d)${line.status === "stale" ? ", stale" : ""}`;
+}
+
 function needsAttentionText(report: WeeklyReport): string[] {
   const { needsAttention: na } = report;
   if (na.isClear) return ["NEEDS ATTENTION", "Nothing needs attention."];
@@ -169,6 +221,9 @@ function needsAttentionText(report: WeeklyReport): string[] {
         ]
       : []),
     ...(na.limits.length > 0 ? ["Platform limits from 70%:", ...na.limits.map(limitText)] : []),
+    ...(na.storeRatings.length > 0
+      ? ["App store ratings:", ...na.storeRatings.map((line) => `- ${line}`)]
+      : []),
     ...na.notes,
   ];
 }
@@ -182,6 +237,7 @@ export function weeklyMetricsEmail(report: WeeklyReport): EmailContent {
     ),
     needsAttentionHtml(report),
     headlinesHtml(report),
+    storeRatingsHtml(report),
     limitsHtml(report),
     `<p style="margin:24px 0 0;font-size:14px;"><a href="${escapeHtml(report.statsUrl)}" style="color:${EMAIL_COLORS.primary};text-decoration:underline;">Open /admin/stats</a></p>`,
   ].join("\n");
@@ -194,6 +250,10 @@ export function weeklyMetricsEmail(report: WeeklyReport): EmailContent {
     "",
     "HEADLINE NUMBERS",
     ...report.headlines.map(headlineText),
+    "",
+    "APP STORE RATINGS",
+    ...report.storeRatings.lines.map(storeRatingText),
+    ...report.storeRatings.notes,
     "",
     "PLATFORM LIMITS",
     ...(report.limits.lines.length > 0

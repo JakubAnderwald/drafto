@@ -14,13 +14,18 @@ import { LIMIT_LEVEL_TONE } from "@/app/(app)/admin/stats/limit-level";
 import { resourceLabel } from "@/lib/metrics/format";
 import { DEFAULT_UNAVAILABLE_TEXT } from "@/app/(app)/admin/stats/metric-result-view";
 import { HostedUsageList, NO_READOUT_TEXT } from "@/app/(app)/admin/stats/hosted-usage-list";
-import type { HostedUsageRow } from "@/lib/metrics/rpc-schemas";
+import {
+  STORE_RATINGS_NOT_SET_UP_TEXT,
+  StoreRatingsSection,
+} from "@/app/(app)/admin/stats/store-ratings-section";
+import type { HostedUsageRow, StoreRatingRow } from "@/lib/metrics/rpc-schemas";
 import type { NeedsAttention } from "@/lib/metrics/needs-attention";
 
 const clear: NeedsAttention = {
   emptiedNotes: [],
   limits: [],
   hostedLimits: [],
+  storeRatings: [],
   readoutStaleSince: null,
   unchecked: [],
   isClear: true,
@@ -52,6 +57,7 @@ describe("Needs attention", () => {
             },
           ],
           hostedLimits: [],
+          storeRatings: [],
           readoutStaleSince: null,
           unchecked: [{ check: "Emptied notes", reason: "metrics_emptied_notes failed: timeout" }],
           isClear: false,
@@ -324,5 +330,101 @@ describe("hosting usage readout", () => {
     expect(
       screen.getByText(/The weekly usage readout hasn.t run since 2026-11-11 19:00 UTC/),
     ).toBeInTheDocument();
+  });
+});
+
+function ratingRow(overrides: Partial<StoreRatingRow> = {}): StoreRatingRow {
+  return {
+    store: "ios",
+    average_rating: 4.6,
+    rating_count: 1234,
+    new_review_count: 0,
+    lowest_new_review_star: null,
+    captured_at: "2026-11-15T18:00:00Z",
+    previous_average_rating: 4.5,
+    previous_rating_count: 1200,
+    previous_captured_at: "2026-11-08T18:00:00Z",
+    rating_change: 0.1,
+    rating_count_change: 34,
+    stale: false,
+    rating_dropped: false,
+    low_star_review: false,
+    ...overrides,
+  };
+}
+
+describe("app store ratings", () => {
+  it("explains ratings that aren't set up, or couldn't be read", () => {
+    const { unmount } = render(<StoreRatingsSection storeRatings={unavailable} />);
+    expect(screen.getByText(STORE_RATINGS_NOT_SET_UP_TEXT)).toBeInTheDocument();
+    unmount();
+    render(<StoreRatingsSection storeRatings={failed} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(failed.message);
+  });
+
+  it("shows one row per store with its change, new reviews and source, marking stale and missing ones", () => {
+    render(
+      <StoreRatingsSection
+        storeRatings={{
+          status: "ok",
+          data: [
+            ratingRow({ new_review_count: 3, lowest_new_review_star: 2, low_star_review: true }),
+            ratingRow({
+              store: "android",
+              average_rating: 4.2,
+              rating_count: 56,
+              rating_change: -0.2,
+              stale: true,
+              rating_dropped: true,
+            }),
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "App store ratings" })).toBeInTheDocument();
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(3);
+    const [ios, android, macos] = rows;
+    expect(ios).toHaveTextContent("iOS");
+    expect(ios).toHaveTextContent("4.6");
+    expect(ios).toHaveTextContent("1,234");
+    expect(ios).toHaveTextContent("▲ 0.1");
+    expect(ios).toHaveTextContent("3 (lowest 2★)");
+    expect(ios).not.toHaveTextContent("stale");
+    expect(android).toHaveTextContent("▼ 0.2");
+    expect(android).toHaveTextContent("stale");
+    expect(macos).toHaveTextContent("No reading yet");
+    const links = screen.getAllByRole("link");
+    expect(links).toHaveLength(3);
+    for (const link of links)
+      expect(link).toHaveAttribute("href", expect.stringMatching(/^https:/));
+    expect(screen.getByRole("link", { name: "App Store listing" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Mac App Store listing" })).toBeInTheDocument();
+  });
+
+  it("lists a dropped rating and a low-star review under Needs attention", () => {
+    render(
+      <NeedsAttentionSection
+        emptiedNotesDays={14}
+        needsAttention={{
+          ...clear,
+          storeRatings: [
+            ratingRow({
+              average_rating: 4.2,
+              rating_change: -0.3,
+              new_review_count: 1,
+              lowest_new_review_star: 1,
+              rating_dropped: true,
+              low_star_review: true,
+            }),
+          ],
+          isClear: false,
+        }}
+      />,
+    );
+    expect(screen.queryByText("Nothing needs attention")).not.toBeInTheDocument();
+    expect(screen.getByTestId("attention-store-ratings")).toHaveTextContent(
+      "iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review",
+    );
   });
 });

@@ -4,6 +4,7 @@ import { formatUtcTimestamp } from "@/lib/metrics/format";
 import { EMPTIED_NOTES_DAYS, loadProductMetrics } from "@/lib/metrics/load-product-metrics";
 import { deriveNeedsAttention } from "@/lib/metrics/needs-attention";
 import { NeedsAttentionSection } from "@/app/(app)/admin/stats/needs-attention-section";
+import { StoreRatingsSection } from "@/app/(app)/admin/stats/store-ratings-section";
 import { PlatformLimitsSection } from "@/app/(app)/admin/stats/platform-limits-section";
 import { ActivationSection } from "@/app/(app)/admin/stats/activation-section";
 import { WritersSection } from "@/app/(app)/admin/stats/writers-section";
@@ -44,6 +45,7 @@ export default async function AdminStatsPage() {
         needsAttention={needsAttention}
         emptiedNotesDays={EMPTIED_NOTES_DAYS}
       />
+      <StoreRatingsSection storeRatings={metrics.storeRatings} />
       <PlatformLimitsSection
         platformLimits={metrics.platformLimits}
         hostedReadings={metrics.hostedReadings}

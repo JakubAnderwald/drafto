@@ -12,7 +12,10 @@
 //
 // The hosting-usage migrations (20261121000002, ADR 0093, then 20261122000001,
 // which adds log ingestion) run last: they read only their own table, and
-// metrics_hosted_usage is tested at the end of this file.
+// metrics_hosted_usage is tested near the end of this file.
+//
+// The app-store-ratings migration (20261210000001, ADR 0118) runs after them:
+// it too reads only its own table, and metrics_store_ratings is tested last.
 //
 // The stand-ins carry only the columns the functions read, with the grants the
 // real projects give the API roles (20261020000001_explicit_data_api_grants.sql,
@@ -25,7 +28,7 @@
 // archived_at = when the new content was saved, archived_by = the client that
 // saved the new content.
 
-import { after, before, describe, it } from "node:test";
+import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -40,6 +43,7 @@ const MIGRATIONS = [
   "20261113000003_usage_daily.sql",
   "20261121000002_hosted_usage_snapshots.sql",
   "20261122000001_hosted_usage_log_ingestion.sql",
+  "20261210000001_store_rating_snapshots.sql",
 ].map((f) => path.join(REPO_ROOT, "supabase", "migrations", f));
 
 const STUB_SQL = `
@@ -467,6 +471,7 @@ describe("product metrics: excluded accounts, sign-ups, activation and writers (
       "metrics_active_users(int)",
       "metrics_retention(int)",
       "metrics_hosted_usage()",
+      "metrics_store_ratings()",
     ];
     // The activity-days writers (20261113000003): SECURITY DEFINER, since
     // neither caller may write usage_daily itself. record_activity is for
@@ -551,6 +556,8 @@ describe("product metrics: excluded accounts, sign-ups, activation and writers (
             "select * from public.metrics_retention(1)",
             "select * from public.metrics_hosted_usage()",
             "select * from public.hosted_usage_snapshots",
+            "select * from public.metrics_store_ratings()",
+            "select * from public.store_rating_snapshots",
             "select public.note_text_chars('{}'::jsonb)",
             "select * from public.metrics_excluded_users",
           ]) {
@@ -1009,6 +1016,272 @@ describe("product metrics: metrics_hosted_usage (PGlite)", () => {
       service_insert: true,
       service_change: false,
       rls: true,
+    });
+  });
+});
+
+describe("product metrics: metrics_store_ratings (PGlite)", () => {
+  let db;
+  // Fresh: a day old, well inside the 8 days a weekly job allows.
+  const base = new Date(Date.now() - DAY);
+
+  before(async () => {
+    db = await freshDb();
+  });
+
+  after(async () => {
+    await db?.close();
+  });
+
+  beforeEach(async () => {
+    await db.exec("delete from public.store_rating_snapshots");
+  });
+
+  /** A reading of <store> captured at <at>; a 4.5 average over 100 ratings, no reviews. */
+  const read = (store, at, { avg = 4.5, count = 100, reviews = 0, lowest = null } = {}) =>
+    db.query(
+      `insert into public.store_rating_snapshots
+         (store, average_rating, rating_count, new_review_count, lowest_new_review_star, captured_at)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [store, avg, count, reviews, lowest, at.toISOString()],
+    );
+
+  const num = (value) => (value === null ? null : Number(value));
+  const time = (value) => (value === null ? null : new Date(value).getTime());
+
+  async function ratings() {
+    const rows = await asServiceRole(db, "select * from public.metrics_store_ratings()");
+    return rows.map((r) => ({
+      store: r.store,
+      average: num(r.average_rating),
+      count: r.rating_count,
+      reviews: r.new_review_count,
+      lowest: r.lowest_new_review_star,
+      capturedAt: time(r.captured_at),
+      previousAverage: num(r.previous_average_rating),
+      previousCount: r.previous_rating_count,
+      previousCapturedAt: time(r.previous_captured_at),
+      change: num(r.rating_change),
+      countChange: r.rating_count_change,
+      stale: r.stale,
+      dropped: r.rating_dropped,
+      lowStar: r.low_star_review,
+    }));
+  }
+
+  const byStore = async () => Object.fromEntries((await ratings()).map((r) => [r.store, r]));
+
+  it("has no row for a store never read", async () => {
+    assert.deepEqual(await ratings(), []);
+    await read("android", base);
+    assert.deepEqual(
+      (await ratings()).map((r) => r.store),
+      ["android"],
+    );
+  });
+
+  it("returns one row per store read, in the order ios, android, macos", async () => {
+    await read("macos", base);
+    await read("android", base);
+    await read("ios", base);
+    assert.deepEqual(
+      (await ratings()).map((r) => r.store),
+      ["ios", "android", "macos"],
+    );
+  });
+
+  it("pairs the newest reading with the previous week's", async () => {
+    await read("ios", shift(base, -20), { avg: 3, count: 50 });
+    await read("ios", shift(base, -7), { avg: 4.6, count: 110 });
+    await read("ios", base, { avg: 4.5, count: 120, reviews: 3, lowest: 4 });
+    assert.deepEqual((await byStore()).ios, {
+      store: "ios",
+      average: 4.5,
+      count: 120,
+      reviews: 3,
+      lowest: 4,
+      capturedAt: base.getTime(),
+      previousAverage: 4.6,
+      previousCount: 110,
+      previousCapturedAt: shift(base, -7).getTime(),
+      change: -0.1,
+      countChange: 10,
+      stale: false,
+      dropped: false,
+      lowStar: false,
+    });
+  });
+
+  it("takes the previous week's reading from 6 to 14 days before, both edges included", async () => {
+    // Exactly 6 days before: the newest in the window, so it wins.
+    await read("ios", shift(base, -14), { avg: 3 });
+    await read("ios", shift(base, -6), { avg: 4 });
+    await read("ios", base);
+    // Exactly 14 days before is still in; 15 days isn't.
+    await read("android", shift(base, -15), { avg: 2 });
+    await read("android", shift(base, -14), { avg: 3.5 });
+    await read("android", base);
+    // Only 15 days before and older: no previous week.
+    await read("macos", shift(base, -15), { avg: 2 });
+    await read("macos", base);
+    const rows = await byStore();
+    assert.equal(rows.ios.previousAverage, 4);
+    assert.equal(rows.ios.previousCapturedAt, shift(base, -6).getTime());
+    assert.equal(rows.android.previousAverage, 3.5);
+    assert.equal(rows.android.previousCapturedAt, shift(base, -14).getTime());
+    assert.equal(rows.macos.previousAverage, null);
+    assert.equal(rows.macos.previousCount, null);
+    assert.equal(rows.macos.previousCapturedAt, null);
+    assert.equal(rows.macos.change, null);
+    assert.equal(rows.macos.countChange, null);
+  });
+
+  it("ignores a rerun in the same week", async () => {
+    // The previous week's 4.5, then this week's 4.2 read twice: the rerun
+    // doesn't hide the drop.
+    await read("ios", shift(base, -7), { avg: 4.5 });
+    await read("ios", shift(base, 0, -1), { avg: 4.2 });
+    await read("ios", base, { avg: 4.2 });
+    // A reading a second less than 6 days old is this week's too: no pair.
+    await read("android", shift(base, -6, 1 / 3600), { avg: 4.9 });
+    await read("android", base, { avg: 4.1 });
+    const rows = await byStore();
+    assert.equal(rows.ios.capturedAt, base.getTime());
+    assert.equal(rows.ios.previousAverage, 4.5);
+    assert.equal(rows.ios.change, -0.3);
+    assert.equal(rows.ios.dropped, true);
+    assert.equal(rows.android.previousAverage, null);
+    assert.equal(rows.android.change, null);
+    assert.equal(rows.android.dropped, false);
+  });
+
+  it("breaks a tie on the newest captured_at by id", async () => {
+    await read("ios", base, { avg: 4 });
+    await read("ios", base, { avg: 5 });
+    const { rows } = await db.query(
+      `select average_rating from public.store_rating_snapshots
+        where store = 'ios' order by id limit 1`,
+    );
+    assert.equal((await byStore()).ios.average, Number(rows[0].average_rating));
+  });
+
+  it("flags a drop of 0.2 or more on the unrounded averages", async () => {
+    // Exactly -0.2: flagged.
+    await read("ios", shift(base, -7), { avg: 4.5 });
+    await read("ios", base, { avg: 4.3 });
+    // -0.19: not flagged.
+    await read("android", shift(base, -7), { avg: 4.5 });
+    await read("android", base, { avg: 4.31 });
+    // -0.199: shown as -0.2 once rounded, but not a drop of 0.2.
+    await read("macos", shift(base, -7), { avg: 4.449 });
+    await read("macos", base, { avg: 4.25 });
+    const rows = await byStore();
+    assert.deepEqual([rows.ios.change, rows.ios.dropped], [-0.2, true]);
+    assert.deepEqual([rows.android.change, rows.android.dropped], [-0.19, false]);
+    assert.deepEqual([rows.macos.change, rows.macos.dropped], [-0.199, false]);
+  });
+
+  it("doesn't flag a rise", async () => {
+    await read("ios", shift(base, -7), { avg: 4, count: 10 });
+    await read("ios", base, { avg: 4.8, count: 12 });
+    const { ios } = await byStore();
+    assert.equal(ios.change, 0.8);
+    assert.equal(ios.countChange, 2);
+    assert.equal(ios.dropped, false);
+  });
+
+  it("flags a new review of 1 or 2 stars, not 3", async () => {
+    await read("ios", base, { reviews: 4, lowest: 1 });
+    await read("android", base, { reviews: 1, lowest: 2 });
+    await read("macos", base, { reviews: 2, lowest: 3 });
+    const rows = await byStore();
+    assert.deepEqual(
+      [rows.ios.lowStar, rows.android.lowStar, rows.macos.lowStar],
+      [true, true, false],
+    );
+    assert.equal(rows.ios.lowest, 1);
+    assert.equal(typeof rows.ios.lowest, "number");
+  });
+
+  it("marks a newest reading older than 8 days stale, and still sets its flags", async () => {
+    const now = new Date();
+    await read("ios", shift(now, -16), { avg: 4.6 });
+    await read("ios", shift(now, -9), { avg: 4.1, reviews: 1, lowest: 1 });
+    await read("android", shift(now, -7));
+    const rows = await byStore();
+    assert.equal(rows.ios.stale, true);
+    assert.equal(rows.ios.dropped, true);
+    assert.equal(rows.ios.lowStar, true);
+    assert.equal(rows.android.stale, false);
+  });
+
+  it("leaves the change null, and doesn't flag, when an average or a count is null", async () => {
+    // No ratings yet this week.
+    await read("ios", shift(base, -7), { avg: 4.5, count: 10 });
+    await read("ios", base, { avg: null, count: null });
+    // No ratings last week.
+    await read("android", shift(base, -7), { avg: null, count: 0 });
+    await read("android", base, { avg: 4, count: 3 });
+    const rows = await byStore();
+    assert.deepEqual(
+      [rows.ios.average, rows.ios.count, rows.ios.change, rows.ios.countChange, rows.ios.dropped],
+      [null, null, null, null, false],
+    );
+    assert.deepEqual(
+      [rows.android.previousAverage, rows.android.change, rows.android.countChange],
+      [null, null, 3],
+    );
+    assert.equal(rows.android.dropped, false);
+  });
+
+  it("refuses a bad store, an average out of range and mismatched review fields", async () => {
+    for (const [store, fields] of [
+      ["web", {}],
+      ["ios", { avg: 0.9 }],
+      ["ios", { avg: 5.1 }],
+      ["ios", { count: -1 }],
+      ["ios", { reviews: -1 }],
+      ["ios", { reviews: 0, lowest: 3 }],
+      ["ios", { reviews: 2, lowest: null }],
+      ["ios", { reviews: 1, lowest: 0 }],
+      ["ios", { reviews: 1, lowest: 6 }],
+    ]) {
+      await assert.rejects(
+        read(store, base, fields),
+        (err) => err.code === "23514",
+        `${store} ${JSON.stringify(fields)}`,
+      );
+    }
+    await assert.rejects(
+      db.query(
+        "insert into public.store_rating_snapshots (store, captured_at) values (null, now())",
+      ),
+      (err) => err.code === "23502",
+    );
+    // The edges are allowed.
+    await read("ios", base, { avg: 1, count: 0, reviews: 1, lowest: 5 });
+    await read("android", base, { avg: 5, reviews: 0, lowest: null });
+  });
+
+  it("lets only service_role read and insert the table", async () => {
+    const { rows } = await db.query(
+      `select
+         has_table_privilege('anon', 'public.store_rating_snapshots', 'select,insert,update,delete') as anon,
+         has_table_privilege('authenticated', 'public.store_rating_snapshots', 'select,insert,update,delete') as authenticated,
+         has_table_privilege('service_role', 'public.store_rating_snapshots', 'select') as service_select,
+         has_table_privilege('service_role', 'public.store_rating_snapshots', 'insert') as service_insert,
+         has_table_privilege('service_role', 'public.store_rating_snapshots', 'update,delete') as service_change,
+         (select relrowsecurity from pg_class where oid = 'public.store_rating_snapshots'::regclass) as rls,
+         (select count(*)::int from pg_policies where tablename = 'store_rating_snapshots') as policies`,
+    );
+    assert.deepEqual(rows[0], {
+      anon: false,
+      authenticated: false,
+      service_select: true,
+      service_insert: true,
+      service_change: false,
+      rls: true,
+      policies: 0,
     });
   });
 });

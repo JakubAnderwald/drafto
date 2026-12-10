@@ -1,5 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
+import { hasBearerSecret } from "@/lib/cron/has-bearer-secret";
 import { env } from "@/env";
 
 /**
@@ -10,9 +10,7 @@ import { env } from "@/env";
 export function hasCronSecret(request: NextRequest): boolean {
   const cronSecret = env.CRON_SECRET;
   if (!cronSecret) return false;
-  const actual = Buffer.from(request.headers.get("authorization") ?? "");
-  const expected = Buffer.from(`Bearer ${cronSecret}`);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+  return hasBearerSecret(request, cronSecret);
 }
 
 /** Vercel Cron's user agent, `vercel-cron/1.0`. Not proof of anything: only for alerting. */
