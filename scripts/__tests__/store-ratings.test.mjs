@@ -13,6 +13,8 @@ import {
   createThrottle,
   fetchAppleNewReviews,
   fetchAppleRatings,
+  listsMac,
+  pickLookupResult,
   weightedRating,
 } from "../lib/store-ratings/apple.mjs";
 import {
@@ -128,7 +130,13 @@ describe("fetchAppleRatings", () => {
     const fetchImpl = async () =>
       json({
         results: [
-          { kind: "software", trackId: Number(APP_ID), averageUserRating: 4, userRatingCount: 2 },
+          {
+            kind: "software",
+            trackId: Number(APP_ID),
+            supportedDevices: ["iPhone15-iPhone15", "iPadPro11M4-iPadPro11M4"],
+            averageUserRating: 4,
+            userRatingCount: 2,
+          },
         ],
       });
     const r = await fetchAppleRatings({
@@ -139,6 +147,60 @@ describe("fetchAppleRatings", () => {
       throttle: createThrottle({ sleep: noSleep }),
     });
     assert.deepEqual(r, { averageRating: null, ratingCount: null });
+  });
+
+  test("Mac takes the shared record's software result when it lists a Mac", async () => {
+    const urls = [];
+    const shared = {
+      kind: "software",
+      trackId: Number(APP_ID),
+      supportedDevices: ["iPhone15-iPhone15", "MacDesktop-MacDesktop"],
+    };
+    const fetchImpl = async (url) => {
+      urls.push(url);
+      const country = new URL(url).searchParams.get("country");
+      // us: listed but unrated; pl: rated.
+      return json({
+        results: [
+          country === "pl" ? { ...shared, averageUserRating: 4.5, userRatingCount: 6 } : shared,
+        ],
+      });
+    };
+    const r = await fetchAppleRatings({
+      store: "macos",
+      appId: APP_ID,
+      storefronts: ["us", "pl"],
+      fetchImpl,
+      throttle: createThrottle({ sleep: noSleep }),
+    });
+    assert.deepEqual(r, { averageRating: 4.5, ratingCount: 6 });
+    assert.ok(urls.every((u) => new URL(u).searchParams.get("entity") === "macSoftware"));
+
+    const unrated = await fetchAppleRatings({
+      store: "macos",
+      appId: APP_ID,
+      storefronts: ["us"],
+      fetchImpl,
+      throttle: createThrottle({ sleep: noSleep }),
+    });
+    assert.deepEqual(unrated, { averageRating: null, ratingCount: 0 });
+  });
+
+  test("pickLookupResult prefers mac-software, and iOS never takes a Mac result", () => {
+    const shared = {
+      kind: "software",
+      trackId: Number(APP_ID),
+      supportedDevices: ["MacDesktop-MacDesktop"],
+      userRatingCount: 1,
+    };
+    const mac = { kind: "mac-software", trackId: Number(APP_ID), userRatingCount: 2 };
+    const other = { kind: "mac-software", trackId: 1, userRatingCount: 3 };
+    assert.equal(pickLookupResult([shared, mac], "macos", APP_ID), mac);
+    assert.equal(pickLookupResult([other, shared], "macos", APP_ID), shared);
+    assert.equal(pickLookupResult([mac], "ios", APP_ID), undefined);
+    assert.equal(pickLookupResult([shared], "ios", APP_ID), shared);
+    assert.equal(pickLookupResult(undefined, "macos", APP_ID), undefined);
+    assert.equal(listsMac({ supportedDevices: "MacDesktop" }), false);
   });
 
   test("covers ~175 storefronts", () => {

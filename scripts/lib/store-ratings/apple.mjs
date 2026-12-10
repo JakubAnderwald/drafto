@@ -19,10 +19,13 @@ export const ASC_TOKEN_LIFETIME_SECONDS = 20 * 60;
 export const LOOKUP_PER_MINUTE = 20;
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
-// The lookup's `entity` for each store, and the `kind` its result carries.
+// The lookup's `entity` for each store, and the `kind` its result carries. A
+// record shared by iPhone, iPad and Mac (as Drafto's is) can answer the Mac
+// lookup with `kind: "software"`, so macOS also takes a result of `sharedKind`
+// whose supportedDevices names a Mac, after any "mac-software" one.
 export const LOOKUP_ENTITIES = Object.freeze({
   ios: { entity: "software", kind: "software" },
-  macos: { entity: "macSoftware", kind: "mac-software" },
+  macos: { entity: "macSoftware", kind: "mac-software", sharedKind: "software" },
 });
 // App Store Connect's platform filter for each store.
 export const ASC_PLATFORMS = Object.freeze({ ios: "IOS", macos: "MAC_OS" });
@@ -76,6 +79,30 @@ export function createThrottle({ perMinute = LOOKUP_PER_MINUTE, sleep }) {
   };
 }
 
+/** Whether a lookup result's supportedDevices names a Mac (e.g. "MacDesktop-MacDesktop"). */
+export function listsMac(result) {
+  return (
+    Array.isArray(result?.supportedDevices) &&
+    result.supportedDevices.some((d) => typeof d === "string" && /^mac/i.test(d))
+  );
+}
+
+/**
+ * The app's own result for `store` among one lookup's `results`, or undefined:
+ * the result of the store's kind, else (macOS) the shared record's result when
+ * it lists a Mac. A result without Mac support never counts for macOS.
+ */
+export function pickLookupResult(results, store, appId) {
+  const { kind, sharedKind } = LOOKUP_ENTITIES[store];
+  const own = Array.isArray(results)
+    ? results.filter((r) => String(r?.trackId) === String(appId))
+    : [];
+  return (
+    own.find((r) => r.kind === kind) ??
+    (sharedKind ? own.find((r) => r.kind === sharedKind && listsMac(r)) : undefined)
+  );
+}
+
 /** A failed request, described without its body (which could quote user content). */
 export function httpError(what, res) {
   return new Error(`${what}: HTTP ${res.status}`);
@@ -120,7 +147,7 @@ export async function fetchAppleRatings({
   fetchImpl = fetch,
   throttle,
 }) {
-  const { entity, kind } = LOOKUP_ENTITIES[store];
+  const { entity } = LOOKUP_ENTITIES[store];
   const results = [];
   for (const country of storefronts) {
     await throttle();
@@ -128,9 +155,7 @@ export async function fetchAppleRatings({
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(30_000) });
     if (!res.ok) throw httpError(`iTunes lookup (${store}, ${country})`, res);
     const data = await res.json();
-    const match = Array.isArray(data?.results)
-      ? data.results.find((r) => r?.kind === kind && String(r?.trackId) === String(appId))
-      : undefined;
+    const match = pickLookupResult(data?.results, store, appId);
     results.push(
       match
         ? { averageUserRating: match.averageUserRating, userRatingCount: match.userRatingCount }

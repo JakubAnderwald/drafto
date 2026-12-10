@@ -18,11 +18,14 @@ vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: (...args: unknown[]) => mockCreateAdminClient(...args),
 }));
 
-const mockCaptureException = vi.fn();
 const mockCaptureMessage = vi.fn();
 vi.mock("@sentry/nextjs", () => ({
-  captureException: (...args: unknown[]) => mockCaptureException(...args),
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+}));
+
+const mockReportError = vi.fn();
+vi.mock("@/lib/report-error", () => ({
+  reportError: (...args: unknown[]) => mockReportError(...args),
 }));
 
 const { POST } = await import("@/app/api/cron/store-ratings/route");
@@ -154,9 +157,7 @@ describe("POST /api/cron/store-ratings", () => {
     const res = await POST(request(READOUT));
 
     expect(res.status).toBe(500);
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-      extra: { where: "store-ratings:client" },
-    });
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), "store-ratings:client");
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
@@ -167,8 +168,12 @@ describe("POST /api/cron/store-ratings", () => {
 
     expect(res.status).toBe(500);
     expect((await res.json()).error).toBe("Failed to store the readout");
-    expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-      extra: { where: "store-ratings:insert", code: "23514" },
-    });
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "store_rating_snapshots insert failed: check constraint",
+      }),
+      "store-ratings:insert",
+      { extra: { code: "23514" } },
+    );
   });
 });

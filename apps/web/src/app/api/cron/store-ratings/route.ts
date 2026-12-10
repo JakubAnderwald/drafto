@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { errorResponse, successResponse } from "@/lib/api/utils";
 import { hasBearerSecret } from "@/lib/cron/has-bearer-secret";
 import { storeRatingsReadoutSchema, toSnapshotRows } from "@/lib/metrics/store-ratings-readout";
+import { reportError } from "@/lib/report-error";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/env";
 
@@ -46,7 +47,7 @@ export async function POST(request: NextRequest) {
   try {
     admin = createAdminClient("web-cron");
   } catch (err) {
-    Sentry.captureException(err, { extra: { where: "store-ratings:client" } });
+    reportError(err, "store-ratings:client");
     return errorResponse("Store ratings are not configured", 500);
   }
 
@@ -55,9 +56,11 @@ export async function POST(request: NextRequest) {
   // service-role table), so the table name and rows are cast here.
   const { error } = await admin.from("store_rating_snapshots" as never).insert(rows as never);
   if (error) {
-    Sentry.captureException(new Error(`store_rating_snapshots insert failed: ${error.message}`), {
-      extra: { where: "store-ratings:insert", code: error.code },
-    });
+    reportError(
+      new Error(`store_rating_snapshots insert failed: ${error.message}`),
+      "store-ratings:insert",
+      { extra: { code: error.code } },
+    );
     return errorResponse("Failed to store the readout", 500);
   }
   return successResponse({ inserted: rows.length }, 201);
