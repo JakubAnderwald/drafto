@@ -383,6 +383,11 @@ Compose it in Markdown from the bundle's facts. Structure:
   signed-in GET say they can open the path in a signed-in browser tab instead.
   Keep these checks inside `## Test scenario`: a `##` section of its own, such
   as an "Optional cross-check from a terminal", is never run by any lane.
+  A step that sends a wrong or made-up credential uses a value under 10
+  characters, such as `Authorization: Bearer wrong`. The lanes' secret scan
+  treats `Bearer` and 10 or more token characters as a real token, and a
+  report that quotes one is withheld whole, so `Bearer not-the-secret` hides
+  the run's report from the issue.
 - `### Live tests`, a heading that is exactly `### Live tests`, inside
   `## Test scenario`, only when the PR changes a migration, an RLS or storage
   policy, or a `*.live.test.*` file. One bullet per test, each only a name from
