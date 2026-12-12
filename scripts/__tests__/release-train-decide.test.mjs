@@ -80,7 +80,7 @@ describe("parseKnobs", () => {
     const k = parseKnobs({});
     assert.equal(k.enabled, false);
     assert.equal(k.dryRun, false);
-    assert.equal(k.quietMin, 120);
+    assert.equal(k.quietMin, 30);
     assert.deepEqual(k.playSteps, [0.2, 0.5, 1]);
     assert.equal(k.playStepH, 24);
     assert.equal(k.laneMaxAttempts, 3);
@@ -105,7 +105,7 @@ describe("parseKnobs", () => {
       FACTORY_TRAIN_PLAY_STEPS: "0.5,0.2,1",
       FACTORY_TRAIN_POLL_MIN: "15",
     });
-    assert.equal(k.quietMin, 120);
+    assert.equal(k.quietMin, 30);
     assert.equal(k.playStepH, 24);
     assert.deepEqual(k.playSteps, [0.2, 0.5, 1]);
     assert.equal(k.pollMin, 15);

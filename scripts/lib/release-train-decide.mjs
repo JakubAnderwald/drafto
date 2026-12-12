@@ -44,7 +44,7 @@ export const PLATFORMS = Object.freeze(["web", "mobile", "desktop"]);
 // ── Knobs ───────────────────────────────────────────────────────────────────
 
 export const KNOB_DEFAULTS = Object.freeze({
-  quietMin: 120,
+  quietMin: 30,
   playSteps: Object.freeze([0.2, 0.5, 1]),
   playStepH: 24,
   laneMaxAttempts: 3,
