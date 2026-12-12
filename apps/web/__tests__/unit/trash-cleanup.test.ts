@@ -224,7 +224,7 @@ describe("POST /api/cron/cleanup-trash", () => {
     expect(mockAdminRpc).not.toHaveBeenCalled();
   });
 
-  it("returns 403 when profile query fails", async () => {
+  it("returns 403 and purges nothing when the approval check's profile query fails", async () => {
     authenticateAs("admin-1");
     mockFrom.mockReturnValue({
       select: () => ({
@@ -238,6 +238,35 @@ describe("POST /api/cron/cleanup-trash", () => {
     expect(response.status).toBe(403);
     const body = await response.json();
     expect(body.error).toBe("Forbidden");
+    expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
+  });
+
+  it("returns 500 and purges nothing when the admin check's profile query fails", async () => {
+    authenticateAs("admin-1");
+    // The approval check passes; the route's own is_admin query then fails.
+    mockFrom
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({ data: { is_approved: true }, error: null }),
+          }),
+        }),
+      })
+      .mockReturnValueOnce({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({ data: null, error: { message: "DB error" } }),
+          }),
+        }),
+      });
+
+    const response = await POST(createRequest("POST"));
+    expect(response.status).toBe(500);
+    expect((await response.json()).error).toBe("Failed to verify admin privileges");
+    expect(mockFrom).toHaveBeenCalledTimes(2);
+    expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
   });
 
   it("runs with the cron secret and no session", async () => {
@@ -269,6 +298,7 @@ describe("GET /api/cron/cleanup-trash (Vercel Cron)", () => {
     const response = await GET(createRequest("GET", { authorization: "Bearer wrong" }));
     expect(response.status).toBe(401);
     expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
   });
 
   it("returns 401 without an authorization header", async () => {
@@ -277,6 +307,8 @@ describe("GET /api/cron/cleanup-trash (Vercel Cron)", () => {
     const response = await GET(createRequest("GET"));
     expect(response.status).toBe(401);
     expect(mockCaptureMessage).not.toHaveBeenCalled();
+    expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
   });
 
   it("reports a missing CRON_SECRET to Sentry and runs nothing, even for a signed-in admin", async () => {
@@ -290,5 +322,7 @@ describe("GET /api/cron/cleanup-trash (Vercel Cron)", () => {
       "error",
     );
     expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
+    expect(mockUserRpc).not.toHaveBeenCalled();
   });
 });
