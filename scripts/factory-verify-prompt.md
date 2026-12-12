@@ -135,7 +135,10 @@ options]` sends one request to `preview.origin` with the preview's protection
 8. **Never repeat a secret.** Report status codes and short values only, never
    request or response headers, cookies, tokens, keys or a whole response
    body. Never print the environment or any `.env*` file. A report that matches
-   a secret pattern is withheld, so the person gets nothing.
+   a secret pattern is withheld, so the person gets nothing. That includes a
+   made-up credential a step sends: `Bearer` and 10 or more token characters
+   matches, whatever the value, so write "a wrong bearer secret" instead of
+   quoting it.
 9. **Tidy up.** Put `bundle.qaTag` in the name of anything you create on the
    preview (notes, notebooks, keys) and delete or trash it when you're done.
    Kill every process you started and delete your scratch directory.
