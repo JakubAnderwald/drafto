@@ -54,6 +54,142 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
 
   # ──────────────────────────────────────────────
   echo ""
+  echo "TEST 0b: Typing into the hidden password field reaches the form; hiding never crashes (#973)"
+  # ──────────────────────────────────────────────
+  # Before #973's rnm patch, AppKit refused the hidden field its secure field editor: typed text
+  # showed as dots but never reached the form ("Please enter your password." on submit), and
+  # hiding a focused, typed password terminated the app. Each check submits an invalid e-mail,
+  # so validation stops the submit and nothing is sent; the password is a dummy, never the real
+  # one, and both fields are cleared afterwards. Runs on Log In, then on Sign Up.
+  E2E_DUMMY_PASSWORD="e2e-dummy-973"
+  # palette_took_keys <check>: the Emoji & Symbols palette opened and took the keystrokes, so the
+  # check can't tell anything about the app. Close it and fail the check as an environment fault.
+  palette_took_keys() {
+    character_palette_open || return 1
+    close_character_palette || true
+    fail "$1" "macOS's Emoji & Symbols palette opened during typing and took the keystrokes (environment, not the app): re-run"
+  }
+  # hidden_password_reaches_form <screen> <submit label>: type into the hidden field, submit,
+  # and check that the form got the password (the e-mail error shows, the password error doesn't).
+  hidden_password_reaches_form() {
+    local screen=$1 submit=$2 email_help pw_help
+    dismiss_dev_error_sheet
+    if has_element "Hide password"; then
+      click_element_by_desc "Hide password" || true
+      wait_for_ui
+    fi
+    if ! clear_text_field "Email" || ! { cliclick t:"not-an-email"; clear_text_field "Password"; }; then
+      fail "$screen: hidden password" "could not focus and clear Email and Password"
+      return 1
+    fi
+    cliclick t:"$E2E_DUMMY_PASSWORD"
+    palette_took_keys "$screen: hidden password" && return 1
+    [ "$(text_field_state "Email")" = "false,12" ] || {
+      fail "$screen: hidden password" "Email doesn't hold 'not-an-email' ($(text_field_state "Email"))"
+      return 1
+    }
+    click_window_element_exact "$submit" || true
+    wait_for_ui
+    if ! email_help=$(text_field_help "Email") || ! pw_help=$(text_field_help "Password"); then
+      fail "$screen: hidden password" "could not read the form's errors (is Drafto still running?)"
+      return 1
+    fi
+    if [[ "$email_help" != *"valid email"* ]]; then
+      fail "$screen: hidden password" "the submit did not run (Email shows no error: '$email_help')"
+    elif [[ "$pw_help" == *"enter your password"* ]]; then
+      fail "$screen: hidden password" "typed text never reached the form ('$pw_help')"
+    else
+      pass "$screen: text typed into the hidden password field reaches the form"
+    fi
+  }
+  # hide_after_typing_survives <screen> <submit label>: click Password, Show, type, Hide (the
+  # sequence that crashed). Then, in the re-hidden field: one more key must append (caret at the
+  # end), deleting everything must reach the form ("Please enter your password." on submit), and
+  # a key typed after that must reach it too (the error goes away).
+  hide_after_typing_survives() {
+    local screen=$1 submit=$2 check="$1: hide after typing" state value pw_help
+    dismiss_dev_error_sheet
+    clear_text_field "Password" || { fail "$check" "could not focus and clear Password"; return 1; }
+    click_window_element_exact "Show password" || true
+    wait_for_ui
+    has_window_element_exact "Hide password" || { fail "$check" "'Show password' did not show the field"; return 1; }
+    cliclick t:"$E2E_DUMMY_PASSWORD"
+    click_window_element_exact "Hide password" || true
+    wait_for_ui
+    if ! drafto_running; then
+      fail "$check" "Drafto terminated when the focused, typed password was hidden"
+      echo "Error: the app is gone — aborting." >&2
+      exit 1
+    fi
+    has_window_element_exact "Show password" || { fail "$check" "'Hide password' did not hide the field"; return 1; }
+    cliclick t:"x"
+    wait_for_ui
+    palette_took_keys "$check" && return 1
+    state=$(text_field_state "Password")
+    if [ "$state" != "true,$((${#E2E_DUMMY_PASSWORD} + 1))" ]; then
+      fail "$check" "after hiding, a typed key did not append to the focused field (focused,length: $state)"
+      return 1
+    fi
+    # The length alone would also accept "x" typed at the start: reveal the dummy value and
+    # compare it exactly, then hide it again (focus stays in the field).
+    click_window_element_exact "Show password" || true
+    wait_for_ui
+    value=$(text_field_value "Password") || value="<unreadable>"
+    click_window_element_exact "Hide password" || true
+    wait_for_ui
+    if [ "$value" != "${E2E_DUMMY_PASSWORD}x" ]; then
+      fail "$check" "after hiding, the typed key did not go at the end (field holds '$value')"
+      return 1
+    fi
+    has_window_element_exact "Show password" || { fail "$check" "the field did not hide again"; return 1; }
+    cliclick kd:cmd t:a ku:cmd kp:delete
+    wait_for_ui
+    click_window_element_exact "$submit" || true
+    wait_for_ui
+    pw_help=$(text_field_help "Password") || { fail "$check" "could not read the form's errors (is Drafto still running?)"; return 1; }
+    if [[ "$pw_help" != *"enter your password"* ]]; then
+      fail "$check" "deleting the re-hidden field's text did not reach the form (no 'Please enter your password.')"
+      return 1
+    fi
+    click_window_element_exact "Password" || true
+    cliclick t:"x"
+    wait_for_ui
+    click_window_element_exact "$submit" || true
+    wait_for_ui
+    palette_took_keys "$check" && return 1
+    if ! drafto_running || ! pw_help=$(text_field_help "Password"); then
+      fail "$check" "could not read the form's errors (is Drafto still running?)"
+    elif [[ "$pw_help" == *"enter your password"* ]]; then
+      fail "$check" "a key typed into the re-hidden field did not reach the form"
+    else
+      pass "$screen: hiding a focused, typed password keeps the app running, and the re-hidden field still updates the form"
+    fi
+  }
+  clear_test_fields() {
+    clear_text_field "Password" || true
+    clear_text_field "Email" || true
+  }
+
+  close_character_palette || true
+  hidden_password_reaches_form "Log In" "Log in" || true
+  hide_after_typing_survives "Log In" "Log in" || true
+  clear_test_fields
+  if click_element_by_desc "Sign up" && wait_for_ui && has_window_element_exact "Sign up"; then
+    hidden_password_reaches_form "Sign Up" "Sign up" || true
+    hide_after_typing_survives "Sign Up" "Sign up" || true
+    clear_test_fields
+    click_element_by_desc "Already have an account" || true
+    wait_for_ui
+  else
+    fail "Sign Up: hidden password" "could not open the Sign Up screen from Log In"
+  fi
+  if ! has_window_element_exact "Log in"; then
+    echo "Error: not back on the Log In screen after TEST 0b — aborting." >&2
+    exit 1
+  fi
+
+  # ──────────────────────────────────────────────
+  echo ""
   echo "TEST 0: Login password field has a show/hide toggle (PrimeTestLab 10668, S-01)"
   # ──────────────────────────────────────────────
   # Runs only from the login screen, and before the real password is typed. The field is

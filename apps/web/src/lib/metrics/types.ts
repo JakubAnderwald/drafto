@@ -7,6 +7,7 @@ import type {
   PlatformLimitRow,
   RetentionRow,
   SignupsRow,
+  StoreRatingRow,
   WritersRow,
 } from "@/lib/metrics/rpc-schemas";
 
@@ -84,4 +85,6 @@ export interface ProductMetrics {
   hostedReadings: MetricResult<HostedUsageRow[]>;
   /** Links to the providers' usage pages: the source of the readings, and the fallback. */
   hostedUsage: HostedUsageLink[];
+  /** The newest reading per app store, with the previous week's (ADR 0118). */
+  storeRatings: MetricResult<StoreRatingRow[]>;
 }

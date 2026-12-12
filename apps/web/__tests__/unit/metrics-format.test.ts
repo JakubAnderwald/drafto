@@ -10,6 +10,8 @@ import {
   formatUtcTimestamp,
   formatHostedAmount,
   formatAge,
+  formatRating,
+  formatRatingChange,
 } from "@/lib/metrics/format";
 import { hostedUsageLinks } from "@/lib/metrics/hosted-usage";
 
@@ -105,5 +107,22 @@ describe("metrics format", () => {
     expect(formatAge("2026-11-20T07:00:00.000Z", now)).toBe("1 day ago");
     expect(formatAge("2026-11-12T07:00:00.000Z", now)).toBe("9 days ago");
     expect(formatAge("nope", now)).toBe("—");
+  });
+
+  it("formats a store rating to one decimal (ADR 0118)", () => {
+    expect(formatRating(4.6)).toBe("4.6");
+    expect(formatRating(4.25)).toBe("4.3");
+    expect(formatRating(5)).toBe("5.0");
+    expect(formatRating(null)).toBe("—");
+  });
+
+  it("shows a store rating's weekly change with its direction", () => {
+    expect(formatRatingChange(0.1)).toBe("▲ 0.1");
+    expect(formatRatingChange(-0.2)).toBe("▼ 0.2");
+    expect(formatRatingChange(-0.25)).toBe("▼ 0.3");
+    expect(formatRatingChange(0.04)).toBe("0.0");
+    expect(formatRatingChange(-0.04)).toBe("0.0");
+    expect(formatRatingChange(0)).toBe("0.0");
+    expect(formatRatingChange(null)).toBe("—");
   });
 });

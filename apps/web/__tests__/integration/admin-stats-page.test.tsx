@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { fakeMetricsClient } from "../fixtures/product-metrics";
 
 vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn(), captureMessage: vi.fn() }));
@@ -28,6 +28,7 @@ const { default: AdminStatsPage } = await import("@/app/(app)/admin/stats/page")
 
 const SECTION_ORDER = [
   "Needs attention",
+  "App store ratings",
   "Platform limits",
   "Activation",
   "Writers",
@@ -41,7 +42,7 @@ async function renderPage() {
 }
 
 describe("/admin/stats against faked metric functions", () => {
-  it("renders the header and the seven sections in order", async () => {
+  it("renders the header and the eight sections in order", async () => {
     adminClient.current = fakeMetricsClient();
     await renderPage();
 
@@ -139,5 +140,70 @@ describe("/admin/stats against faked metric functions", () => {
     );
     const attention = within(screen.getByTestId("metrics-section-needs-attention"));
     expect(attention.getByText(/Supabase — Egress: 4.25 GB of 5 GB/)).toBeInTheDocument();
+  });
+
+  it("shows each store's newest rating against last week's, with a source link", async () => {
+    adminClient.current = fakeMetricsClient();
+    await renderPage();
+
+    const ratings = within(screen.getByTestId("metrics-section-store-ratings"));
+    const [ios, android, macos] = ratings.getAllByRole("row").slice(1);
+    expect(ios).toHaveTextContent("iOS");
+    expect(ios).toHaveTextContent("4.6");
+    expect(ios).toHaveTextContent("▲ 0.1");
+    expect(ios).toHaveTextContent("1 (lowest 5★)");
+    expect(android).toHaveTextContent("No ratings yet");
+    expect(macos).toHaveTextContent("No reading yet");
+    expect(ratings.getByRole("link", { name: "App Store listing" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^https:\/\/apps\.apple\.com\//),
+    );
+    // Nothing in the fixture's ratings needs attention.
+    const attention = within(screen.getByTestId("metrics-section-needs-attention"));
+    expect(attention.queryByTestId("attention-store-ratings")).not.toBeInTheDocument();
+  });
+
+  it("flags a dropped rating under Needs attention, and keeps a failing readout to its section", async () => {
+    adminClient.current = fakeMetricsClient({
+      metrics_store_ratings: {
+        data: [
+          {
+            store: "android",
+            average_rating: 4.1,
+            rating_count: 40,
+            new_review_count: 2,
+            lowest_new_review_star: 1,
+            captured_at: new Date().toISOString(),
+            previous_average_rating: 4.4,
+            previous_rating_count: 38,
+            previous_captured_at: new Date(Date.now() - 7 * 86_400_000).toISOString(),
+            rating_change: -0.3,
+            rating_count_change: 2,
+            stale: false,
+            rating_dropped: true,
+            low_star_review: true,
+          },
+        ],
+        error: null,
+      },
+    });
+    await renderPage();
+    expect(
+      within(screen.getByTestId("metrics-section-needs-attention")).getByTestId(
+        "attention-store-ratings",
+      ),
+    ).toHaveTextContent("Android rating dropped ▼ 0.3 to 4.1; Android got a 1★ review");
+
+    adminClient.current = fakeMetricsClient({
+      metrics_store_ratings: { data: null, error: { code: "42501", message: "permission denied" } },
+    });
+    cleanup();
+    await renderPage();
+    expect(
+      within(screen.getByTestId("metrics-section-store-ratings")).getByRole("alert"),
+    ).toHaveTextContent("metrics_store_ratings failed (42501)");
+    expect(
+      within(screen.getByTestId("metrics-section-writers")).getByRole("table"),
+    ).toBeInTheDocument();
   });
 });

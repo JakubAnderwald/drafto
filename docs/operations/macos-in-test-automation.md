@@ -225,12 +225,12 @@ These are measured behaviours of the TestFlight build, not guesses:
 
 Remove a line once its fix ships, and turn the WARN back into a PASS/FAIL check.
 
-| Issue | Effect on a scenario                                                                                                                                                                                                                                                  |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| #675  | After Sign up with e-mail confirmation on, the app shows no feedback and stays on the form                                                                                                                                                                            |
-| #676  | "Check approval status" never shows "still pending approval": the screen is replaced by a spinner during the check and loses its state                                                                                                                                |
-| #677  | The indicator reads "Synced" while local edits are unsynced, and shows "N pending" only after a failed sync                                                                                                                                                           |
-| #973  | Text put into the hidden password field never reaches the form, and hiding a focused password field crashes the app. `fill_password` shows the password and leaves it shown. `run-e2e.sh` still types into the hidden field, so its sign-in fails until the fix ships |
+| Issue | Effect on a scenario                                                                                                                                                                                                                                                                            |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #675  | After Sign up with e-mail confirmation on, the app shows no feedback and stays on the form                                                                                                                                                                                                      |
+| #676  | "Check approval status" never shows "still pending approval": the screen is replaced by a spinner during the check and loses its state                                                                                                                                                          |
+| #677  | The indicator reads "Synced" while local edits are unsynced, and shows "N pending" only after a failed sync                                                                                                                                                                                     |
+| #973  | Text put into the hidden password field never reaches the form, and hiding a focused password field crashes the app. Fixed by the rnm patch (ADR-0117); older builds, such as an upgrade scenario's, still have it. `fill_password` shows the password and leaves it shown, which works on both |
 
 ## Shell gotchas
 

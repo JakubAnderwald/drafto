@@ -771,7 +771,7 @@ describe("next: collecting", () => {
     w.commit({ files: ["apps/web/x.ts"], time: Math.floor((w.now - 10 * MIN) / 1000) });
     let r = await step(w, state);
     assert.equal(r.action, null);
-    assert.match(r.logs.join("\n"), /is 10 min old; cutting once it has been quiet for 120 min/);
+    assert.match(r.logs.join("\n"), /is 10 min old; cutting once it has been quiet for 30 min/);
     w.now += 2 * HOUR;
     w.ci = "timeout";
     r = await step(w, state);

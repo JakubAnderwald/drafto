@@ -14,7 +14,9 @@ import type {
   HostedUsageRow,
   PlatformLimitLevel,
   PlatformLimitRow,
+  StoreRatingRow,
 } from "@/lib/metrics/rpc-schemas";
+import { storeRatingAttentionLine, storeRatingViews } from "@/lib/metrics/store-ratings";
 import type { MetricResult, ProductMetrics } from "@/lib/metrics/types";
 
 /**
@@ -67,6 +69,23 @@ export interface LimitLine {
   stale: boolean;
 }
 
+export interface StoreRatingLine {
+  /** "iOS". */
+  label: string;
+  status: "ok" | "stale" | "missing";
+  /** "4.6", "No ratings yet" or "—". */
+  rating: string;
+  ratingCount: string;
+  /** "▲ 0.1", "▼ 0.2", "0.0" or "—". */
+  change: string;
+  /** "0" or "3 (lowest 2★)". */
+  newReviews: string;
+}
+
+/** Shown when `metrics_store_ratings` isn't on the database (ADR 0118). */
+export const STORE_RATINGS_NOT_SET_UP =
+  "Not set up yet: the Mac mini's weekly store-ratings job hasn't reported to this database.";
+
 export type HeadlineLine =
   | { kind: "value"; label: string; current: string; previous: string }
   | { kind: "text"; label: string; text: string };
@@ -89,10 +108,18 @@ export interface WeeklyReport {
     /** Emptied notes in the window beyond those listed. */
     moreEmptiedNotes: number;
     limits: LimitLine[];
+    /** "iOS rating dropped ▼ 0.3 to 4.2", "iOS got a 1★ review" (ADR 0118). */
+    storeRatings: string[];
     /** A stale readout, and every check that couldn't run. */
     notes: string[];
   };
   headlines: HeadlineLine[];
+  /** One line per store, newest reading against the previous week's (ADR 0118). */
+  storeRatings: {
+    lines: StoreRatingLine[];
+    /** Why there are no lines: the readout couldn't be read, or isn't set up. */
+    notes: string[];
+  };
   limits: {
     lines: LimitLine[];
     /** Why a set of limits is missing. */
@@ -193,6 +220,34 @@ function hostedLimitLine(row: HostedUsageRow): LimitLine {
   };
 }
 
+function storeRatingsSection(result: MetricResult<StoreRatingRow[]>): WeeklyReport["storeRatings"] {
+  if (result.status === "error") {
+    return { lines: [], notes: [`App store ratings couldn't be read: ${result.message}`] };
+  }
+  if (result.status === "unavailable") {
+    return { lines: [], notes: [STORE_RATINGS_NOT_SET_UP] };
+  }
+  return {
+    lines: storeRatingViews(result.data).map((view) => ({
+      label: view.label,
+      status: view.status,
+      rating: view.rating,
+      ratingCount: view.ratingCount,
+      change: view.change,
+      newReviews: view.newReviews,
+    })),
+    notes: [],
+  };
+}
+
+function storeRatingAttentionLines(rows: StoreRatingRow[]): string[] {
+  const views = storeRatingViews(rows);
+  return rows.flatMap((row) => {
+    const view = views.find((v) => v.store === row.store);
+    return view ? [storeRatingAttentionLine(view, row)] : [];
+  });
+}
+
 function okRows<T>(result: MetricResult<T[]>): T[] {
   return result.status === "ok" ? result.data : [];
 }
@@ -258,6 +313,7 @@ export function buildWeeklyReport(
       })),
       moreEmptiedNotes: Math.max(0, attention.emptiedNotes.length - MAX_EMPTIED_NOTES_LISTED),
       limits: flagged,
+      storeRatings: storeRatingAttentionLines(attention.storeRatings),
       notes: attentionNotes,
     },
     headlines: [
@@ -274,6 +330,7 @@ export function buildWeeklyReport(
       weeklyLine("Sign-ups", metrics.signups, (r) => r.signups, weeks, NOT_TRACKED_YET),
       activationLine(metrics.activation),
     ],
+    storeRatings: storeRatingsSection(metrics.storeRatings),
     limits: {
       lines: [
         ...okRows(metrics.platformLimits).map(platformLimitLine),
