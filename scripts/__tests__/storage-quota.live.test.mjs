@@ -25,7 +25,7 @@
 //   - the API roles can call neither orphaned_attachment_objects() nor the
 //     30-day purge, cleanup_trashed_notes().
 //
-// And from supabase/migrations/20261206000001_revoke_cleanup_rpc_execute.sql:
+// And from supabase/migrations/20261212000001_revoke_cleanup_rpc_execute.sql:
 //   - the API roles can't call the 30-day note history purge,
 //     cleanup_note_content_history(), either (issue #513).
 //
