@@ -4,10 +4,12 @@ import {
   isoWeekLabel,
   isoWeekStart,
   NOT_TRACKED_YET,
+  STORE_RATINGS_NOT_SET_UP,
   weeklyEmptiedSince,
   weeklySubject,
 } from "@/lib/metrics/weekly-report";
 import { hostedResourceLabel } from "@/lib/metrics/hosted-usage-readout";
+import type { StoreRatingRow } from "@/lib/metrics/rpc-schemas";
 import type { ProductMetrics } from "@/lib/metrics/types";
 import { emptyMetrics } from "../fixtures/product-metrics";
 
@@ -20,6 +22,26 @@ function build(overrides: Partial<ProductMetrics> = {}, now: Date = MONDAY) {
 }
 
 const week = (week_start: string, iso_week: string) => ({ week_start, iso_week });
+
+function ratingRow(overrides: Partial<StoreRatingRow> = {}): StoreRatingRow {
+  return {
+    store: "ios",
+    average_rating: 4.6,
+    rating_count: 1234,
+    new_review_count: 0,
+    lowest_new_review_star: null,
+    captured_at: "2026-11-22T18:00:00Z",
+    previous_average_rating: 4.5,
+    previous_rating_count: 1200,
+    previous_captured_at: "2026-11-15T18:00:00Z",
+    rating_change: 0.1,
+    rating_count_change: 34,
+    stale: false,
+    rating_dropped: false,
+    low_star_review: false,
+    ...overrides,
+  };
+}
 
 describe("isoWeekLabel / isoWeekStart", () => {
   it.each([
@@ -426,5 +448,100 @@ describe("buildWeeklyReport", () => {
     const report = build({ hostedReadings: { status: "error", message: "boom" } });
     expect(report.limits.notes).toEqual(["Hosting usage: not shown, see Needs attention."]);
     expect(report.needsAttention.notes).toEqual(["Couldn't check hosting usage: boom"]);
+  });
+
+  it("lists every store's rating in store order, marking stale and missing ones", () => {
+    const report = build({
+      storeRatings: {
+        status: "ok",
+        data: [
+          ratingRow({ new_review_count: 3, lowest_new_review_star: 4 }),
+          ratingRow({
+            store: "android",
+            average_rating: 4.2,
+            rating_count: 56,
+            rating_change: -0.2,
+            stale: true,
+            rating_dropped: true,
+          }),
+        ],
+      },
+    });
+    expect(report.storeRatings.notes).toEqual([]);
+    expect(report.storeRatings.lines).toEqual([
+      {
+        label: "iOS",
+        status: "ok",
+        rating: "4.6",
+        ratingCount: "1,234",
+        change: "▲ 0.1",
+        newReviews: "3 (lowest 4★)",
+      },
+      {
+        label: "Android",
+        status: "stale",
+        rating: "4.2",
+        ratingCount: "56",
+        change: "▼ 0.2",
+        newReviews: "0",
+      },
+      {
+        label: "macOS",
+        status: "missing",
+        rating: "—",
+        ratingCount: "—",
+        change: "—",
+        newReviews: "—",
+      },
+    ]);
+    // A stale reading's drop isn't flagged: the job hasn't run, the readout says so.
+    expect(report.needsAttention.storeRatings).toEqual([]);
+    expect(report.needsAttention.isClear).toBe(true);
+  });
+
+  it("flags a fresh rating drop and a low-star review, and says so in the subject", () => {
+    const report = build({
+      storeRatings: {
+        status: "ok",
+        data: [
+          ratingRow({
+            average_rating: 4.2,
+            rating_change: -0.3,
+            new_review_count: 2,
+            lowest_new_review_star: 1,
+            rating_dropped: true,
+            low_star_review: true,
+          }),
+          ratingRow({
+            store: "macos",
+            new_review_count: 1,
+            lowest_new_review_star: 2,
+            low_star_review: true,
+          }),
+        ],
+      },
+    });
+    expect(report.needsAttention.isClear).toBe(false);
+    expect(report.needsAttention.storeRatings).toEqual([
+      "iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review",
+      "macOS got a 2★ review",
+    ]);
+    expect(report.subject).toBe("Drafto weekly metrics — 2026-W47 — needs attention");
+  });
+
+  it("notes store ratings that couldn't be read, under Needs attention too", () => {
+    const report = build({ storeRatings: { status: "error", message: "boom" } });
+    expect(report.storeRatings).toEqual({
+      lines: [],
+      notes: ["App store ratings couldn't be read: boom"],
+    });
+    expect(report.needsAttention.notes).toEqual(["Couldn't check app store ratings: boom"]);
+    expect(report.needsAttention.isClear).toBe(false);
+  });
+
+  it("says store ratings aren't set up when the function is missing, without flagging it", () => {
+    const report = build({ storeRatings: { status: "unavailable" } });
+    expect(report.storeRatings).toEqual({ lines: [], notes: [STORE_RATINGS_NOT_SET_UP] });
+    expect(report.needsAttention.isClear).toBe(true);
   });
 });

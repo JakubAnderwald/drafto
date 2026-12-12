@@ -239,6 +239,8 @@ function functionCalls(since) {
     metrics_platform_limits: {},
     // 20261121000002_hosted_usage_snapshots.sql (ADR 0093).
     metrics_hosted_usage: {},
+    // 20261210000001_store_rating_snapshots.sql (ADR 0118).
+    metrics_store_ratings: {},
   };
 }
 
@@ -397,6 +399,18 @@ describe(
       for (const row of await rpcRows("metrics_hosted_usage")) {
         assert.match(row.resource, /^(vercel|supabase)_[a-z_]+$/);
       }
+      // App store ratings (ADR 0118): readable, at most one row per store, in store order.
+      const ratings = await rpcRows("metrics_store_ratings");
+      const stores = ratings.map((row) => row.store);
+      assert.deepEqual(
+        stores,
+        ["ios", "android", "macos"].filter((store) => stores.includes(store)),
+      );
+      for (const row of ratings) {
+        assert.equal(typeof row.stale, "boolean", row.store);
+        assert.equal(typeof row.rating_dropped, "boolean", row.store);
+        assert.equal(typeof row.low_star_review, "boolean", row.store);
+      }
 
       const limits = await rpcRows("metrics_platform_limits");
       assert.deepEqual(
@@ -417,7 +431,7 @@ describe(
     });
 
     it(
-      "denies anon and a signed-in user every function and both service-only tables",
+      "denies anon and a signed-in user every function and the service-only tables",
       { timeout: 60_000 },
       async () => {
         for (const [who, auth] of [
@@ -429,7 +443,11 @@ describe(
             assert.ok([401, 403].includes(res.status), `${who} ${fn}: ${formatResponse(res)}`);
             assert.equal(res.body?.code, "42501", `${who} ${fn}: ${formatResponse(res)}`);
           }
-          for (const tableName of ["metrics_excluded_users", "hosted_usage_snapshots"]) {
+          for (const tableName of [
+            "metrics_excluded_users",
+            "hosted_usage_snapshots",
+            "store_rating_snapshots",
+          ]) {
             const table = await call(`/rest/v1/${tableName}?select=*&limit=1`, auth);
             assert.ok(
               [401, 403].includes(table.status),
