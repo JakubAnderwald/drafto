@@ -1,7 +1,7 @@
 import React from "react";
 import { Alert, FlatList, Keyboard, StyleSheet } from "react-native";
 import { BottomTabBarHeightContext } from "@react-navigation/bottom-tabs";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Q } from "@nozbe/watermelondb";
 
 import * as SecureStore from "expo-secure-store";
@@ -10,7 +10,7 @@ import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
 import { swipeActionLabels, triggerSwipeAction } from "../helpers/swipe-actions";
 import NotebooksScreen from "../../app/(tabs)/index";
 import { FAB_MARGIN, FAB_SIZE, LIST_RESTING_PADDING } from "@/components/ui/fab";
-import { spacing } from "@/theme/tokens";
+import { layout, spacing } from "@/theme/tokens";
 
 const mockedInsets = jest.mocked(useSafeAreaInsets);
 const mockSecureStore = SecureStore as jest.Mocked<typeof SecureStore>;
@@ -773,6 +773,51 @@ describe("NotebooksScreen", () => {
 
       expect(utils.queryByTestId("notebook-note-count")).toBeNull();
       expect(utils.getByLabelText("Project Ideas").props.accessibilityValue?.text).toBeUndefined();
+    });
+  });
+
+  describe("wide window (iPad, iPhone Duo unfolded; ADR-0119)", () => {
+    const mockedFrame = jest.mocked(useSafeAreaFrame);
+    const setWidth = (width: number) =>
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width, height: 900 });
+
+    afterEach(() => {
+      mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: 844 }));
+    });
+
+    it("keeps the phone list full width on the folded display", () => {
+      setWidth(466);
+      mockNotebooks.push({ id: "nb-1", name: "Work Notes", updatedAt: new Date() });
+      const { UNSAFE_getByType } = render(<NotebooksScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content.maxWidth).toBeUndefined();
+    });
+
+    it("centres the list in a readable column on the unfolded display", () => {
+      setWidth(951);
+      mockNotebooks.push({ id: "nb-1", name: "Work Notes", updatedAt: new Date() });
+      const { UNSAFE_getByType } = render(<NotebooksScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content).toEqual(
+        expect.objectContaining({ maxWidth: layout.readableMaxWidth, alignSelf: "center" }),
+      );
+      // The FAB padding still applies inside the column.
+      expect(content.paddingBottom).toBe(FAB_SIZE + FAB_MARGIN * 2);
+    });
+
+    it("keeps a half-typed notebook name across a fold", () => {
+      setWidth(669);
+      const ui = () => <NotebooksScreen />;
+      const { getByTestId, rerender } = render(ui());
+      fireEvent.press(getByTestId("add"));
+      fireEvent.changeText(getByTestId("notebook-name-input"), "Trip pl");
+
+      setWidth(466);
+      rerender(ui());
+
+      expect(getByTestId("notebook-name-input").props.value).toBe("Trip pl");
     });
   });
 });

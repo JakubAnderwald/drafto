@@ -11,6 +11,7 @@ import { useTheme, type ThemePreference } from "@/providers/theme-provider";
 import { useHaptics } from "@/hooks/use-haptics";
 import { useNetworkStatus } from "@/hooks/use-network-status";
 import { useSafeSignOut } from "@/hooks/use-safe-sign-out";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { Button } from "@/components/ui/button";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
@@ -33,6 +34,8 @@ export default function SettingsScreen() {
   const { isConnected, isInternetReachable } = useNetworkStatus();
   const [isDeleteDialogVisible, setDeleteDialogVisible] = useState(false);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
 
   // Deletion runs on the server, so it is unavailable offline. Unknown reachability (`null`)
   // stays enabled; only an explicit `false` counts as offline. It also waits out a sign-out
@@ -41,7 +44,7 @@ export default function SettingsScreen() {
   const canDeleteAccount = isOnline && !isSigningOut;
 
   return (
-    <ScrollView style={styles.scroll} contentContainerStyle={styles.container}>
+    <ScrollView style={styles.scroll} contentContainerStyle={[styles.container, columnStyle]}>
       <Text style={styles.sectionTitle}>Appearance</Text>
       <View style={styles.themeRow}>
         {THEME_OPTIONS.map((option) => (

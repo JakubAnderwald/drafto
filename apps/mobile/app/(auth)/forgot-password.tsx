@@ -12,7 +12,8 @@ import { RECOVERY_REDIRECT_URL } from "@/lib/auth-recovery";
 import { useErrorAnnouncement } from "@/hooks/use-error-announcement";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/providers/theme-provider";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
 const OFFLINE_MESSAGE = "You're offline. Reconnect to the internet and try again.";
@@ -20,6 +21,8 @@ const OFFLINE_MESSAGE = "You're offline. Reconnect to the internet and try again
 export default function ForgotPasswordScreen() {
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The form sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // The keyboard is in window coordinates, so the offset is everything above this
   // view: the header (kept for its Back button) and, while offline, the banner below it.
   const keyboardOffset = useHeaderHeight() + useOfflineBannerHeight();
@@ -111,7 +114,10 @@ export default function ForgotPasswordScreen() {
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.container, columnStyle]}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={styles.title}>Forgot Password</Text>
         <Text style={styles.subtitle}>We&apos;ll email you a link to set a new password</Text>
 

@@ -1,0 +1,129 @@
+appId: eu.drafto.mobile
+tags:
+  - iphone-duo
+---
+# iOS 11: edit a note across an iPhone Duo fold and unfold (issue #940,
+# ADR-0119). Run by apps/mobile/e2e/run-duo-e2e.sh, never on its own: the
+# runner folds and unfolds the simulator between the phases, and checks each
+# display's screenshot with the `fills-screen` host check.
+#
+# Maestro measures and taps in the OUTER display's coordinates only: on the
+# inner display its taps miss and its screenshots show the outer display, but
+# its assertions still read the app. So every tap and keystroke happens
+# folded, and the unfolded phase only asserts. Nothing in the flow launches
+# the app after the first phase: a relaunch would hide a lost screen or lost
+# text, which is what the flow is here to catch.
+#
+#   -e DUO_PHASE=start     folded: sign in if needed, make "NB <RUN_ID>" with
+#                          "Note <RUN_ID>", open it, type a line, end in the editor
+#   -e DUO_PHASE=unfolded  inner display: the same note, title and text, with
+#                          no reload
+#   -e DUO_PHASE=folded    folded again: the same note; type another line, it
+#                          saves, and the note is in its notebook's list
+#
+# Required env: -e RUN_ID=<timestamp> -e DUO_PHASE=<phase>
+# For the login: -e E2E_TEST_EMAIL=... and MAESTRO_E2E_TEST_PASSWORD in the
+# environment. Leaves "NB <RUN_ID>" with "Note <RUN_ID>"; the E2E stale purge
+# removes them.
+
+# --- Phase start (folded) ---
+# Home first: a Control Center or Notification Center left open on the outer
+# display (a stray edge swipe) covers the app, and launchApp doesn't close it.
+- runFlow:
+    when:
+      true: ${DUO_PHASE == 'start'}
+    commands:
+      - pressKey: Home
+- runFlow:
+    when:
+      true: ${DUO_PHASE == 'start'}
+    file: ../helpers/sign-in-if-needed.yaml
+- runFlow:
+    when:
+      true: ${DUO_PHASE == 'start'}
+    commands:
+      - assertVisible:
+          id: "search-button"
+      - tapOn:
+          id: "swipe-hint-dismiss"
+          optional: true
+      - tapOn:
+          id: "add"
+      - tapOn:
+          id: "notebook-name-input"
+      - inputText: "NB ${RUN_ID}"
+      - tapOn:
+          id: "checkmark"
+      - extendedWaitUntil:
+          visible: ".*NB ${RUN_ID}.*"
+          timeout: 10000
+      - tapOn: ".*NB ${RUN_ID}.*"
+      - tapOn:
+          id: "swipe-hint-dismiss"
+          optional: true
+      - tapOn:
+          id: "add"
+      - assertVisible: "Note title (optional)"
+      - inputText: "Note ${RUN_ID}"
+      - tapOn:
+          id: "checkmark"
+      - extendedWaitUntil:
+          visible: ".*Note ${RUN_ID}.*"
+          timeout: 10000
+      - tapOn: ".*Note ${RUN_ID}.*"
+      - extendedWaitUntil:
+          visible:
+            text: "Bold"
+            enabled: true
+          timeout: 15000
+      # The body is a WebView: tap it by position.
+      - tapOn:
+          point: "50%,45%"
+      - inputText: "Body ${RUN_ID}"
+      - extendedWaitUntil:
+          visible: "Saved"
+          timeout: 10000
+      # The keyboard stays up through the unfold: hideKeyboard can't close the
+      # editor's WebView keyboard on iOS, and an unfold with it up is the harder
+      # case (useKeyboardVerticalOffset re-measures the window).
+
+# --- Phase unfolded (inner display; assertions only) ---
+- runFlow:
+    when:
+      true: ${DUO_PHASE == 'unfolded'}
+    commands:
+      # Still the editor, not the notebook list or a fresh launch. Maestro
+      # reads the inner display shifted by the outer one's origin and drops
+      # the elements that land far left or above it (the title field, Bold),
+      # so this asserts the body and the editor itself; the runner's
+      # screenshot shows the rest, and the folded phase checks the title.
+      - assertVisible:
+          id: "editor-window"
+      - assertVisible: ".*Body ${RUN_ID}.*"
+      - assertNotVisible: "Log In"
+      - assertNotVisible:
+          id: "add"
+
+# --- Phase folded (outer display again) ---
+- runFlow:
+    when:
+      true: ${DUO_PHASE == 'folded'}
+    commands:
+      - assertVisible: "Note ${RUN_ID}"
+      - assertVisible: ".*Body ${RUN_ID}.*"
+      # Below the first line, so the cursor lands at the end of the body; a
+      # new line keeps "Body <RUN_ID>" whole. High enough to miss the toolbar
+      # if the keyboard is still up from before the fold.
+      - tapOn:
+          point: "50%,30%"
+      - pressKey: Enter
+      - inputText: "Bold ${RUN_ID}"
+      - extendedWaitUntil:
+          visible: "Saved"
+          timeout: 10000
+      - assertVisible: ".*Bold ${RUN_ID}.*"
+      # Back to the list: the editor's back button keeps the label "Notes".
+      - tapOn: "Notes"
+      - extendedWaitUntil:
+          visible: ".*Note ${RUN_ID}.*"
+          timeout: 10000

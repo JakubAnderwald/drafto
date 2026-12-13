@@ -11,7 +11,8 @@ import {
 
 import { useAuth } from "@/providers/auth-provider";
 import { useTheme } from "@/providers/theme-provider";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
 // The screen for an account whose `profiles.is_approved` is false: a signup never activated from
@@ -20,6 +21,8 @@ export default function WaitingForApprovalScreen() {
   const { signOut, refreshApprovalStatus } = useAuth();
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The content sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // No header above this screen, so it keeps its own content clear of the status bar.
   const { top: topInset } = useSafeAreaInsets();
   const [checking, setChecking] = useState(false);
@@ -56,7 +59,7 @@ export default function WaitingForApprovalScreen() {
   };
 
   return (
-    <View style={[styles.container, { paddingTop: topInset + spacing["2xl"] }]}>
+    <View style={[styles.container, { paddingTop: topInset + spacing["2xl"] }, columnStyle]}>
       <Text style={styles.icon}>&#128274;</Text>
       <Text style={styles.title}>{ACCOUNT_INACTIVE_TITLE}</Text>
       <Text style={styles.subtitle}>{ACCOUNT_INACTIVE_MESSAGE}</Text>

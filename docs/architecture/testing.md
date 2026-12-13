@@ -90,6 +90,16 @@ A debug build of a branch runs against the **dev** Supabase project, through the
 
   See [Android build prerequisites](../operations/builds-and-releases.md#android-build-prerequisites).
 
+### iPhone Duo simulator
+
+The foldable iPhone Duo needs **Xcode 27.1+ and the iOS 27.1+ simulator runtime**: `xcodebuild -downloadPlatform iOS` (several GB), or Xcode → Settings → Components. The runtime creates an `iPhone Duo` simulator. Its outer display is 466×678 pt (1398×2034 px) and its inner display 669×951 pt (2007×2853 px). Held upright and unfolded (device Portrait), the inner display is **wide**, 951×669 pt; it is tall only with the device in Landscape. The app's wide layout starts at 600 pt, so it covers the inner display in both orientations, and the outer display keeps the phone layout ([ADR-0119](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)).
+
+- **Folding:** `simctl` has no fold command. Don't use `simctl io <udid> screenConfig --display=<n> power on|off`: it doesn't fold the device, it crashes SpringBoard and leaves the displays black until you `simctl erase` the simulator. Fold with DeviceHub's posture buttons ("Closed", "Partially Open", "Open", next to Rotate) or from a script: `bash apps/mobile/e2e/duo-sim.sh posture closed|open` and `… orientation portrait|landscape-left`. The script drives DeviceHub through System Events, so the Mac must be unlocked, DeviceHub must show the Duo, and the terminal needs Accessibility access.
+- **Screenshots:** `xcrun simctl io <udid> screenshot --display=<screen id>` captures one display; `simctl io <udid> enumerate` lists the screen IDs (outer: pixel size 1398×2034, inner: 2007×2853). They carry the corners' mask as alpha.
+- **Maestro sees only the outer display.** On the inner display its taps miss and its screenshots show the outer display. Its assertions still read the app, but in a hierarchy shifted by the outer display's origin that drops elements landing far left or above it (the editor's title field, the Bold button). Type and tap folded, and unfolded assert only what is still in the hierarchy (`maestro hierarchy` shows it). `hideKeyboard` can't close the editor's WebView keyboard on iOS, so leave it up.
+- **The status pill takes taps.** Both displays keep a strip for a floating status pill (time, Wi-Fi), reported as a side safe-area inset. A tap that lands on the pill opens Control Center, which then covers the app for every later step; `run-duo-e2e.sh`'s flow presses Home first to close one left open.
+- **E2E:** with a debug build installed on the Duo and Metro running (above), `bash apps/mobile/e2e/run-duo-e2e.sh` creates and edits a note across a fold, an unfold and a turn (`ios-only/11-duo-fold.yaml`), and checks every display it uses with the `fills-screen` pixel check (black bars at an edge fail). It keeps the screenshots in `apps/mobile/build/duo-e2e/<run id>/`. The factory's device lane never runs the flow (it is runner-only in `scripts/lib/device-plan.mjs`). Editing on the inner display itself is a manual In Test step, since Maestro can't type there.
+
 ### Maestro (mobile E2E)
 
 - A device with a debug build of the branch on it (see [Mobile debug builds](#mobile-debug-builds)): a booted iOS simulator, a running Android emulator, or an Android phone with USB debugging. Metro must be serving the build.

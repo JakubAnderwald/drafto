@@ -30,6 +30,19 @@ const designSystemRestrictedSyntax = [
   },
 ];
 
+// Window-size guardrail (ADR-0119). `Dimensions.get()` is read once and never
+// follows a resize, and on iOS `Dimensions` can miss a window resize entirely
+// (an iPhone Duo folding or unfolding). Layout reads the window through
+// `useLayoutWidth` / `useReadableLayout` (src/hooks), which follow the
+// safe-area frame, or the frame itself (`useSafeAreaFrame`).
+const windowSizeRestrictedSyntax = [
+  {
+    selector: "CallExpression[callee.object.name='Dimensions'][callee.property.name='get']",
+    message:
+      "Don't read Dimensions.get() for layout: it misses window resizes (iPhone Duo fold/unfold, iPad multitasking). Use useLayoutWidth / useReadableLayout from @/hooks or useSafeAreaFrame. See ADR-0119.",
+  },
+];
+
 /** @type {import("eslint").Linter.Config[]} */
 const eslintConfig = [
   ...expoFlat,
@@ -42,7 +55,11 @@ const eslintConfig = [
     // to avoid false positives on mock values and build config.
     files: ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"],
     rules: {
-      "no-restricted-syntax": ["error", ...designSystemRestrictedSyntax],
+      "no-restricted-syntax": [
+        "error",
+        ...designSystemRestrictedSyntax,
+        ...windowSizeRestrictedSyntax,
+      ],
     },
   },
 ];

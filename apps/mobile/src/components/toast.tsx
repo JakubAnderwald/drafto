@@ -207,7 +207,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           editor's attachment row, and inside the header they hid its back button. */}
       <View
         testID="toast-container"
-        style={[styles.container, { top: toastTopOffset(headerBottom, focusedBanner) }]}
+        style={[
+          styles.container,
+          {
+            top: toastTopOffset(headerBottom, focusedBanner),
+            // Clear of side safe-area insets (the iPhone Duo's status-pill strip).
+            left: spacing.lg + insets.left,
+            right: spacing.lg + insets.right,
+          },
+        ]}
         pointerEvents="none"
       >
         {toasts.map((t) => (

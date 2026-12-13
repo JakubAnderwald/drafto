@@ -17,6 +17,7 @@ import { useTheme } from "@/providers/theme-provider";
 import { useTrashedNotes } from "@/hooks/use-trashed-notes";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { trashMenuButtons } from "@/lib/trash-menu-buttons";
 import { SwipeableRow } from "@/components/swipeable-row";
 import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
@@ -34,6 +35,9 @@ export default function TrashScreen() {
   const { semantic } = useTheme();
   const swipeHint = useSwipeHint("trash", notes[0]?.id);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
+  const listContentStyle = useMemo(() => [styles.list, columnStyle], [styles.list, columnStyle]);
 
   const restoreNote = useCallback(
     async (id: string) => {
@@ -203,7 +207,7 @@ export default function TrashScreen() {
               <SwipeHint text={SWIPE_HINT_TEXT.trash} onDismiss={swipeHint.dismiss} />
             ) : null
           }
-          contentContainerStyle={styles.list}
+          contentContainerStyle={listContentStyle}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
