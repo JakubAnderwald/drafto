@@ -33,7 +33,6 @@ export const STATUS_LABELS = Object.freeze({
   "On Beta": "status:on-beta",
   Releasing: "status:releasing",
   Released: "status:released",
-  Done: "status:done",
   Blocked: "status:blocked",
 });
 

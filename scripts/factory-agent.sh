@@ -1324,7 +1324,6 @@ status_label_for() {
     "On Beta")     echo "status:on-beta" ;;
     Releasing)     echo "status:releasing" ;;
     Released)      echo "status:released" ;;
-    Done)          echo "status:done" ;;
     Blocked)       echo "status:blocked" ;;
     *)             echo "" ;;
   esac
@@ -1332,7 +1331,7 @@ status_label_for() {
 
 # All status:* labels — needed so transition_status can strip the previous
 # label without knowing which one it was.
-ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:on-beta,status:releasing,status:released,status:done,status:blocked"
+ALL_STATUS_LABELS="status:ready,status:planning,status:plan-review,status:in-progress,status:in-review,status:testing,status:in-test,status:approved,status:on-beta,status:releasing,status:released,status:blocked"
 
 # transition_status <item-id> <issue-number> <new-status>
 #
@@ -12546,8 +12545,8 @@ fi
 # Two responsibilities each tick:
 #   1. Cleanup sweep — release slots + remove worktrees for any issue whose
 #      board card has left the active columns — In Progress / In Review /
-#      Testing — (reached In Test, merged by the operator, Blocked, Done, or
-#      closed). Without this the two slots would leak. Testing stays active: a
+#      Testing — (reached In Test, merged by the operator, Blocked, Released,
+#      or closed). Without this the two slots would leak. Testing stays active: a
 #      card verifying there is still the factory's work (ADR-0053). In Test
 #      does not (ADR-0070): a card there waits on the operator and nothing in
 #      the In Test sweep uses its worktree, so holding the slot only stalled new

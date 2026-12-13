@@ -84,7 +84,6 @@ function makeWorld() {
       "Releasing",
       "Released",
       "Blocked",
-      "Done",
     ]),
     moves: [],
     moveFails: new Set(),
