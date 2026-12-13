@@ -2306,6 +2306,9 @@ async function finishTrain(state, train, ctx) {
   }
   if (pending) return null;
   if (!train.markers["finish:issue"]) {
+    // Make sure the body shows the end state before the issue closes:
+    // nothing renders it once the train ends.
+    await syncBodyBestEffort(state, ctx);
     await commentOnce(train, ctx, "released", releasedComment(train));
     const st = await github.issue(train.issue);
     if (st?.state === "OPEN") await github.close(train.issue);
@@ -2881,6 +2884,17 @@ export async function recordStoreLane(
       ctx.log(
         `${queued.platform} phased release: ${queued.action} done (version ${queued.version})`,
       );
+      // The train stops polling a store once it is on sale, so the body's
+      // phased-release state would otherwise stay what it was at release.
+      const t = state.train;
+      const s = t?.stores?.[queued.platform];
+      const app = queued.platform === "ios" ? "mobile" : "desktop";
+      if (s?.releasedAt && t.versions?.[app] === queued.version) {
+        s.phasedRelease = {
+          ...(s.phasedRelease ?? {}),
+          state: queued.action === "pause" ? "PAUSED" : "ACTIVE",
+        };
+      }
     } else {
       queued.attempts = (queued.attempts ?? 0) + 1;
       if (queued.attempts >= ctx.knobs.storeMaxAttempts) {

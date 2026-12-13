@@ -756,6 +756,8 @@ const STATE_TEXT = Object.freeze({
   closingOut:
     "closing out — no app changes, so nothing to build or approve; the cards move to Released.",
   blocked: "blocked — see the comment below for the reason and the recovery commands.",
+  released:
+    "released — every platform is live; the factory moves the cards to **Released** and closes this issue.",
 });
 
 const sha12 = (s) => (s ? String(s).slice(0, 12) : "—");
@@ -776,27 +778,241 @@ function lastProdText(lastProd, app) {
   return lp.sha ? `\`${sha12(lp.sha)}\`` : "—";
 }
 
-function storeLine(train, platform) {
-  const s = train?.stores?.[platform];
-  if (!s) return "not started";
-  if (platform === "android") {
-    if (s.promotedAt)
-      return `promoted at ${s.promotedAt} (rollout ${Math.round(Number(s.rollout ?? 0) * 100)}%)`;
-    return s.attempts ? `promote failed ${s.attempts}×` : "not started";
+// ── Release status table (an approved train) ────────────────────────────────
+
+// The operator's zone. The body shows times in it, formatted from the
+// recorded timestamps only, so the body stays deterministic (no clock).
+const BODY_TIME_ZONE = "Europe/Warsaw";
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+// Apple's phased release reaches every user on its 7th day.
+const APPLE_PHASED_DAYS = 7;
+
+function zonedParts(iso) {
+  const d = new Date(iso ?? "");
+  if (iso == null || iso === "" || Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: BODY_TIME_ZONE,
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  }).formatToParts(d);
+  return Object.fromEntries(parts.map((x) => [x.type, x.value]));
+}
+
+// "13 Dec 18:27 CET" (CEST in summer), or "?" for a missing or bad time.
+export function fmtTime(iso) {
+  const p = zonedParts(iso);
+  return p ? `${p.day} ${p.month} ${p.hour}:${p.minute} ${p.timeZoneName}` : "?";
+}
+
+// "19 Dec", or "?".
+export function fmtDate(iso) {
+  const p = zonedParts(iso);
+  return p ? `${p.day} ${p.month}` : "?";
+}
+
+const PLATFORM_NAME = Object.freeze({
+  ios: "iOS",
+  android: "Android",
+  macos: "macOS",
+  web: "Web (drafto.eu)",
+});
+
+const pct = (f) => `${Math.round(Number(f ?? 0) * 100)}%`;
+
+function blockedHere(t, platform) {
+  return t.state === "blocked" && t.blockedPlatform === platform;
+}
+
+// The live Play rollout record of this train's Android candidate, if any.
+function trainRollout(t, rollouts) {
+  const code = t.candidates?.android?.versionCode;
+  if (code == null) return null;
+  return (rollouts ?? []).find((r) => r.versionCode === code) ?? null;
+}
+
+function appleRow(t, platform, knobs) {
+  const s = t.stores?.[platform];
+  const cls = appleStateClass(s?.state);
+  const blocked = blockedHere(t, platform) ? "See the **Blocked** comment below." : null;
+  if (!s || (!s.submittedAt && cls === "unsubmitted")) {
+    return {
+      status: s?.attempts ? `Submit failed ${s.attempts}×, retrying` : "Not submitted yet",
+      next: blocked ?? "The factory submits it for App Review.",
+    };
   }
-  if (platform === "web")
-    return s.promotedAt ? `promoted at ${s.promotedAt}` : "held until the stores release";
-  const parts = [];
-  if (s.submittedAt) parts.push(`submitted at ${s.submittedAt}`);
-  if (s.state) parts.push(`App Store Connect: ${s.state}`);
-  if (s.phasedRelease?.state) {
-    parts.push(
-      `phased release ${s.phasedRelease.state} (day ${s.phasedRelease.currentDayNumber ?? "?"})`,
-    );
+  if (cls === "released" || s.releasedAt) {
+    const since = fmtTime(s.releasedAt);
+    const ph = String(s.phasedRelease?.state ?? "").toUpperCase();
+    if (ph === "PAUSED") {
+      return {
+        status: `✅ Live since ${since}; phased release **paused**`,
+        next: "Resume it in App Store Connect, or with `resume-apple`.",
+      };
+    }
+    if (ph === "ACTIVE" && s.releasedAt) {
+      const all = new Date(Date.parse(s.releasedAt) + (APPLE_PHASED_DAYS - 1) * DAY_MS);
+      return {
+        status: `✅ Live since ${since} (phased release)`,
+        next: `Apple's ${APPLE_PHASED_DAYS}-day phased release reaches every user about ${fmtDate(all.toISOString())}.`,
+      };
+    }
+    return { status: `✅ Live for every user since ${since}`, next: "—" };
   }
-  if (s.releasedAt) parts.push(`released at ${s.releasedAt}`);
-  if (!parts.length && s.attempts) parts.push(`promote failed ${s.attempts}×`);
-  return parts.join("; ") || "not started";
+  if (cls === "rejected") {
+    return {
+      status: `❌ Rejected (\`${s.state}\`)`,
+      next: blocked ?? "See the **Blocked** comment below.",
+    };
+  }
+  if (cls === "pending-developer") {
+    return {
+      status: "⏸ Approved by Apple, waiting for a manual release",
+      next: "Press **Release this version** in App Store Connect.",
+    };
+  }
+  const at = fmtTime(s.submittedAt);
+  const submitted = at === "?" ? "" : ` (submitted ${at})`;
+  const st = String(s.state ?? "").toUpperCase();
+  const status =
+    st === "WAITING_FOR_REVIEW"
+      ? `⏳ Waiting for App Review${submitted}`
+      : st === "IN_REVIEW"
+        ? `🔎 In App Review${submitted}`
+        : `🔎 App Store Connect: \`${s.state ?? "submitted"}\`${submitted}`;
+  return {
+    status,
+    next: blocked ?? `Apple decides; the factory checks every ${knobs.pollMin} min.`,
+  };
+}
+
+function androidRow(t, knobs, rollouts) {
+  const s = t.stores?.android;
+  const blocked = blockedHere(t, "android") ? "See the **Blocked** comment below." : null;
+  if (!s?.promotedAt) {
+    return {
+      status: s?.attempts ? `Promote failed ${s.attempts}×, retrying` : "Not started",
+      next: blocked ?? "The factory promotes it to production with a staged rollout.",
+    };
+  }
+  const r = trainRollout(t, rollouts);
+  const fraction = r?.rollout ?? s.rollout;
+  const since = fmtTime(r?.lastStepAt ?? r?.startedAt ?? s.promotedAt);
+  if (r?.supersededAt) {
+    return { status: `Replaced on the production track at ${pct(fraction)}`, next: "—" };
+  }
+  // A halt that was asked for but has not run (or gave up) leaves the
+  // rollout serving users: say so, never "halted".
+  if (r?.haltFailed) {
+    return {
+      status: `⚠️ ${pct(fraction)} of users; **the halt failed**`,
+      next: "Halt it in the Play Console (`retry` tries again).",
+    };
+  }
+  if (r?.haltPending) {
+    return {
+      status: `🟡 ${pct(fraction)} of users; halt queued`,
+      next: "The factory halts it on the next tick.",
+    };
+  }
+  if (r?.halted) {
+    return {
+      status: `⛔ Halted at ${pct(fraction)}`,
+      next: "Resume it in the Play Console.",
+    };
+  }
+  if (r?.completedAt || Number(fraction) >= 1) {
+    return { status: `✅ 100% of users since ${since}`, next: "—" };
+  }
+  const status = `🟡 ${pct(fraction)} of users since ${since}`;
+  if (r?.stalled) return { status, next: "The rollout step keeps failing; see the comment below." };
+  const steps = (knobs.playSteps ?? []).filter((x) => x > Number(fraction) + 1e-9);
+  const start = Date.parse(r?.nextStepAt ?? "");
+  if (!steps.length || Number.isNaN(start)) return { status, next: "—" };
+  const at = steps.map(
+    (x, i) =>
+      `${pct(x)} at ${fmtTime(new Date(start + i * knobs.playStepH * HOUR_MS).toISOString())}`,
+  );
+  return {
+    status,
+    next: `${at.join(", then ")} (each on the first tick after that time).`,
+  };
+}
+
+function webRow(t) {
+  const s = t.stores?.web;
+  if (s?.promotedAt)
+    return { status: `✅ Live on drafto.eu since ${fmtTime(s.promotedAt)}`, next: "—" };
+  const waitingFor = storePlatformsOf(t.platforms)
+    .filter((sp) => !platformReleased(t, sp))
+    .map((sp) => PLATFORM_NAME[sp]);
+  if (blockedHere(t, "web")) {
+    return { status: "❌ The promote failed", next: "See the **Blocked** comment below." };
+  }
+  if (!waitingFor.length) {
+    return { status: "Promoting to drafto.eu", next: "On the next tick." };
+  }
+  const dpl = t.candidates?.web?.deploymentId;
+  return {
+    status: `⏸ Staged${dpl ? ` (\`${dpl}\`)` : ""}`,
+    next: `Promoted to drafto.eu once ${waitingFor.join(" and ")} ${waitingFor.length > 1 ? "are" : "is"} live.`,
+  };
+}
+
+// What the train waits on, in one line.
+function waitingOn(t, rollouts) {
+  const waits = [];
+  for (const sp of storePlatformsOf(t.platforms)) {
+    if (platformReleased(t, sp)) continue;
+    const name = PLATFORM_NAME[sp];
+    if (sp === "android") {
+      waits.push("the Google Play promote");
+      continue;
+    }
+    const cls = appleStateClass(t.stores?.[sp]?.state);
+    if (cls === "rejected") waits.push(`a fix for ${name}'s App Review rejection`);
+    else if (cls === "pending-developer")
+      waits.push(`the manual release of ${name} in App Store Connect`);
+    else if (!t.stores?.[sp]?.submittedAt) waits.push(`the App Review submission of ${name}`);
+    else waits.push(`Apple's review of ${name}`);
+  }
+  if (waits.length) return waits.join("; ");
+  if (t.platforms?.web && !platformReleased(t, "web")) return "the drafto.eu promote";
+  const r = trainRollout(t, rollouts);
+  const rolling = r && !r.completedAt && !r.halted && !r.supersededAt && Number(r.rollout) < 1;
+  return `nothing: every platform is live${rolling ? "; Google Play keeps rolling out on its schedule" : ""}`;
+}
+
+function releaseStatusLines(t, knobs, rollouts) {
+  const p = t.platforms ?? {};
+  const v = t.versions ?? {};
+  const c = t.candidates ?? {};
+  const ver = (x) => (x ? ` ${x}` : "");
+  const rows = [];
+  if (p.mobile) {
+    rows.push([`iOS${ver(v.mobile)} (build ${c.ios?.build ?? "?"})`, appleRow(t, "ios", knobs)]);
+    rows.push([
+      `Android${ver(v.mobile)} (versionCode ${c.android?.versionCode ?? "?"})`,
+      androidRow(t, knobs, rollouts),
+    ]);
+  }
+  if (p.desktop) {
+    rows.push([
+      `macOS${ver(v.desktop)} (build ${c.macos?.build ?? "?"})`,
+      appleRow(t, "macos", knobs),
+    ]);
+  }
+  if (p.web) rows.push(["Web (drafto.eu)", webRow(t)]);
+  const out = ["### Release status", "", "| Platform | Status | Next |", "| --- | --- | --- |"];
+  for (const [name, row] of rows) {
+    out.push(`| ${name} | ${row.status} | ${row.next} |`);
+  }
+  out.push("", `**Waiting on:** ${waitingOn(t, rollouts)}.`);
+  return out;
 }
 
 // The Release issue's body. Deterministic in its inputs (no clock), so an
@@ -813,12 +1029,19 @@ export function renderIssueBody(
   if (t.dryRun || knobs.dryRun) {
     lines.push("", "> **DRY RUN** — nothing is shipped. The factory only shows what it would do.");
   }
-  const stateKey = t.approval?.auto === "no-app-changes" ? "closingOut" : t.state;
+  const closingOut = t.approval?.auto === "no-app-changes";
+  // After approval the body reports progress instead of the steps to approve.
+  const approved = Boolean(t.approval) && !closingOut;
+  const stateKey = closingOut
+    ? "closingOut"
+    : approved && t.state !== "blocked" && allReleased(t)
+      ? "released"
+      : t.state;
   lines.push("", `**State:** ${STATE_TEXT[stateKey] ?? t.state}`);
   if (t.state === "blocked" && t.blockedReason) {
     lines.push("", `**Blocked:** ${t.blockedReason} (from \`${t.blockedFrom}\`)`);
   }
-  if (t.cutSha) lines.push("", `**Cut:** \`${t.cutSha}\` at ${t.cutAt ?? "?"}`);
+  if (t.cutSha) lines.push("", `**Cut:** \`${t.cutSha}\` at ${fmtTime(t.cutAt)}`);
   if (pendingBump?.pr) {
     lines.push(
       "",
@@ -826,6 +1049,9 @@ export function renderIssueBody(
     );
   }
   if (t.bump?.pr) lines.push("", `**Version bump:** PR #${t.bump.pr} (${t.bump.reason}).`);
+  if (approved && anyPlatform(t.platforms)) {
+    lines.push("", ...releaseStatusLines(t, knobs, rollouts));
+  }
 
   lines.push(
     "",
@@ -896,40 +1122,32 @@ export function renderIssueBody(
   if (migs.length) {
     lines.push(
       "",
-      `Migrations in this train (push them to production first, then add \`${PROD_MIGRATED_LABEL}\`):`,
+      approved
+        ? "Migrations in this train (pushed to production before approval):"
+        : `Migrations in this train (push them to production first, then add \`${PROD_MIGRATED_LABEL}\`):`,
       "",
     );
     for (const m of migs) lines.push(`- \`${m}\``);
   } else lines.push("", "- No migrations.");
   lines.push(
-    t.hostedConfig
-      ? `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`
-      : "- No `supabase/config.toml` change.",
+    !t.hostedConfig
+      ? "- No `supabase/config.toml` change."
+      : approved
+        ? "- `supabase/config.toml` changed (applied to both hosted projects before approval)."
+        : `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`,
   );
 
-  lines.push(
-    "",
-    "### How to ship",
-    "",
-    "1. Smoke-test every candidate above. They use the **production** database, the same as users.",
-    "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
-    "3. The factory submits iOS and macOS (automatic release, phased), starts the Google Play staged rollout, and promotes drafto.eu once every store has released.",
-    "",
-    "Comment `/cut` to cut the candidates now instead of waiting for `main` to go quiet.",
-  );
-
-  if (t.state === "releasing" || t.approval) {
-    lines.push("", "### Rollout", "");
-    for (const sp of storePlatformsOf(p)) lines.push(`- ${sp}: ${storeLine(t, sp)}`);
-    if (p.web) lines.push(`- web: ${storeLine(t, "web")}`);
-    const live = (rollouts ?? []).filter(
-      (r) => t.candidates?.android && r.versionCode === t.candidates.android.versionCode,
+  if (!approved) {
+    lines.push(
+      "",
+      "### How to ship",
+      "",
+      "1. Smoke-test every candidate above. They use the **production** database, the same as users.",
+      "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
+      "3. The factory submits iOS and macOS (automatic release, phased), starts the Google Play staged rollout, and promotes drafto.eu once every store has released.",
+      "",
+      "Comment `/cut` to cut the candidates now instead of waiting for `main` to go quiet.",
     );
-    for (const r of live) {
-      lines.push(
-        `- Google Play rollout ${Math.round(Number(r.rollout) * 100)}%${r.halted ? " (halted)" : r.supersededAt ? " (replaced on the production track)" : r.completedAt ? " (complete)" : `, next step at ${r.nextStepAt}`}`,
-      );
-    }
   }
 
   lines.push(

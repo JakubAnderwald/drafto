@@ -30,7 +30,12 @@ import {
   unreleasedCommits,
   _setExecFileForTests,
 } from "../lib/release-train.mjs";
-import { emptyTrainState, loadTrainState, saveTrainState } from "../lib/release-train-state.mjs";
+import {
+  emptyTrain,
+  emptyTrainState,
+  loadTrainState,
+  saveTrainState,
+} from "../lib/release-train-state.mjs";
 import {
   parseKnobs,
   markerFor,
@@ -1658,6 +1663,11 @@ describe("next: releasing", () => {
     assert.ok(sup[0].includes("<!-- now-live:ios-store:92 -->"));
     assert.ok(sup[0].includes("<!-- now-live:android-store:95 -->"));
     assert.ok(!sup[0].includes("macos-store"), "a mobile fix isn't announced on the Mac App Store");
+    // The body's last rewrite shows every platform live.
+    const finalBody = w.issues.get(900).body;
+    assert.match(finalBody, /\*\*State:\*\* released — every platform is live/);
+    assert.match(finalBody, /\| Web \(drafto\.eu\) \| ✅ Live on drafto\.eu since /);
+    assert.match(finalBody, /\*\*Waiting on:\*\* nothing: every platform is live/);
     // Cards closed and moved; the Release issue closed and moved.
     assert.deepEqual(w.closed, [40, 900]);
     assert.equal(w.status(40), "Released");
@@ -1928,7 +1938,10 @@ describe("next: releasing", () => {
       out.logs.join("\n"),
       /versionCode 95 is halted on Google Play \(outside the train\); the train no longer raises it/,
     );
-    assert.match(w.issues.get(900).body, /Google Play rollout 20% \(halted\)/);
+    assert.match(
+      w.issues.get(900).body,
+      /\| ⛔ Halted at 20% \| Resume it in the Play Console\. \|/,
+    );
     w.now += 48 * HOUR;
     const r = await step(w, state);
     assert.ok(!String(r.action?.id ?? "").startsWith("rollout:95"), "never a step of it");
@@ -2313,6 +2326,54 @@ describe("next: the Play rollout, halts and phased-release ops", () => {
     assert.throws(() =>
       queueApplePhased(state, ctxFor(w), { platform: "ios", action: "complete" }),
     );
+  });
+
+  it("records a phased-release pause and resume on the train's released store", async () => {
+    const { w, state } = withRollout();
+    state.rollouts = [];
+    state.train = {
+      ...emptyTrain({ issue: 900, openedAt: new Date(w.now).toISOString() }),
+      state: "releasing",
+      cutSha: w.base,
+      approval: { at: "a", sha: w.base },
+      platforms: { web: true, mobile: true, desktop: true },
+      versions: { mobile: "1.7.1", desktop: "0.5.1" },
+      stores: {
+        ios: {
+          state: "READY_FOR_SALE",
+          releasedAt: "2026-12-13T17:27:54Z",
+          phasedRelease: { state: "ACTIVE", currentDayNumber: 1 },
+        },
+      },
+    };
+    const ctx = ctxFor(w);
+    const pause = queueApplePhased(state, ctx, { platform: "ios", action: "pause" });
+    assert.equal(pause.queued.version, "1.7.1");
+    const id = pause.queued.id;
+    await record(w, state, { op: "phased", platform: "ios", id: `op:${id}`, res: { ok: true } });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "PAUSED");
+    assert.equal(state.train.stores.ios.phasedRelease.currentDayNumber, 1);
+    const resume = queueApplePhased(state, ctx, { platform: "ios", action: "resume" });
+    await record(w, state, {
+      op: "phased",
+      platform: "ios",
+      id: `op:${resume.queued.id}`,
+      res: { ok: true },
+    });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "ACTIVE");
+    // An op on another version (the previous release) leaves the train alone.
+    const old = queueApplePhased(state, ctx, {
+      platform: "ios",
+      action: "pause",
+      version: "1.7.0",
+    });
+    await record(w, state, {
+      op: "phased",
+      platform: "ios",
+      id: `op:${old.queued.id}`,
+      res: { ok: true },
+    });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "ACTIVE");
   });
 
   it("logs ops and steps in a dry run without running them", async () => {
