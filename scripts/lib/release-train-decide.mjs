@@ -854,6 +854,12 @@ function appleRow(t, platform, knobs) {
         next: "Resume it in App Store Connect, or with `resume-apple`.",
       };
     }
+    if (ph === "ACTIVE" && s.phasedRelease?.wasPaused) {
+      return {
+        status: `✅ Live since ${since} (phased release, resumed after a pause)`,
+        next: "Apple's phased release continues from the day it paused, so it reaches every user later than 7 days after release.",
+      };
+    }
     if (ph === "ACTIVE" && s.releasedAt) {
       const all = new Date(Date.parse(s.releasedAt) + (APPLE_PHASED_DAYS - 1) * DAY_MS);
       return {
@@ -983,8 +989,13 @@ function waitingOn(t, rollouts) {
   if (waits.length) return waits.join("; ");
   if (t.platforms?.web && !platformReleased(t, "web")) return "the drafto.eu promote";
   const r = trainRollout(t, rollouts);
-  const rolling = r && !r.completedAt && !r.halted && !r.supersededAt && Number(r.rollout) < 1;
-  return `nothing: every platform is live${rolling ? "; Google Play keeps rolling out on its schedule" : ""}`;
+  const open = r && !r.completedAt && !r.halted && !r.supersededAt && Number(r.rollout) < 1;
+  const tail = !open
+    ? ""
+    : r.stalled
+      ? "; the Google Play rollout is stalled (`retry` steps it again)"
+      : "; Google Play keeps rolling out on its schedule";
+  return `nothing: every platform is live${tail}`;
 }
 
 function releaseStatusLines(t, knobs, rollouts) {

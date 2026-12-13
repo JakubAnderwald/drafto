@@ -259,6 +259,11 @@ function depsFor(w) {
         return n;
       },
       editBody: async (n, body) => {
+        // w.bodyThrows: that many body edits fail first (a GitHub API error).
+        if (w.bodyThrows > 0) {
+          w.bodyThrows--;
+          throw new Error(`HTTP 502 editing #${n}'s body`);
+        }
         w.issues.get(n).body = body;
         w.edits.push(n);
       },
@@ -1529,6 +1534,26 @@ describe("next: releasing", () => {
     return { w, state, sha };
   }
 
+  it("retries the final body edit before closing the Release issue", async () => {
+    const { w, state } = await releasing();
+    state.train.stores = {
+      ios: { state: "READY_FOR_SALE", releasedAt: "2026-12-13T17:27:54Z" },
+      macos: { state: "READY_FOR_SALE", releasedAt: "2026-12-14T09:00:00Z" },
+      android: { promotedAt: "2026-12-12T23:17:16Z", rollout: 0.2 },
+      web: { promotedAt: "2026-12-14T09:05:00Z" },
+    };
+    state.train.bodyHash = null;
+    w.bodyThrows = 1;
+    let r = await step(w, state);
+    assert.match(r.logs.join("\n"), /updating Release issue #900's body failed \(1\/3\): HTTP 502/);
+    assert.equal(w.issues.get(900).state, "OPEN", "not closed on a failed final edit");
+    assert.ok(state.train, "the train stays until its body shows the end state");
+    r = await step(w, state);
+    assert.equal(r.action.did, "train released");
+    assert.equal(w.issues.get(900).state, "CLOSED");
+    assert.match(w.issues.get(900).body, /\*\*State:\*\* released — every platform is live/);
+  });
+
   it("submits iOS, macOS and the Play rollout, polls, promotes web last, then finishes", async () => {
     const { w, state, sha } = await releasing();
     let r = await step(w, state);
@@ -2346,6 +2371,7 @@ describe("next: the Play rollout, halts and phased-release ops", () => {
         },
       },
     };
+    w.issues.set(900, { number: 900, title: "Release", body: "", state: "OPEN", labels: [] });
     const ctx = ctxFor(w);
     const pause = queueApplePhased(state, ctx, { platform: "ios", action: "pause" });
     assert.equal(pause.queued.version, "1.7.1");
@@ -2353,6 +2379,7 @@ describe("next: the Play rollout, halts and phased-release ops", () => {
     await record(w, state, { op: "phased", platform: "ios", id: `op:${id}`, res: { ok: true } });
     assert.equal(state.train.stores.ios.phasedRelease.state, "PAUSED");
     assert.equal(state.train.stores.ios.phasedRelease.currentDayNumber, 1);
+    assert.match(w.issues.get(900).body, /phased release \*\*paused\*\*/, "the body shows it now");
     const resume = queueApplePhased(state, ctx, { platform: "ios", action: "resume" });
     await record(w, state, {
       op: "phased",
@@ -2361,6 +2388,8 @@ describe("next: the Play rollout, halts and phased-release ops", () => {
       res: { ok: true },
     });
     assert.equal(state.train.stores.ios.phasedRelease.state, "ACTIVE");
+    assert.equal(state.train.stores.ios.phasedRelease.wasPaused, true);
+    assert.match(w.issues.get(900).body, /resumed after a pause/);
     // An op on another version (the previous release) leaves the train alone.
     const old = queueApplePhased(state, ctx, {
       platform: "ios",

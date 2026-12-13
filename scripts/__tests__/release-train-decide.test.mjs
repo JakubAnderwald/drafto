@@ -912,6 +912,16 @@ describe("renderIssueBody", () => {
       }),
       /Live since 1 Jul 12:00 CEST; phased release \*\*paused\*\* \| Resume it in App Store Connect, or with `resume-apple`\./,
     );
+    const resumed = row({
+      state: "READY_FOR_SALE",
+      releasedAt: "2026-12-13T17:27:54Z",
+      phasedRelease: { state: "ACTIVE", wasPaused: true },
+    });
+    assert.match(
+      resumed,
+      /resumed after a pause\) \| Apple's phased release continues from the day it paused/,
+    );
+    assert.doesNotMatch(resumed, /about \d+ Dec/);
     assert.match(
       row({ state: "READY_FOR_SALE", releasedAt: "2026-12-13T17:27:54Z", phasedRelease: null }),
       /✅ Live for every user since 13 Dec 18:27 CET \| — \|/,
@@ -997,6 +1007,19 @@ describe("renderIssueBody", () => {
       done,
       /\*\*Waiting on:\*\* nothing: every platform is live; Google Play keeps rolling out on its schedule\./,
     );
+
+    const stalled = renderIssueBody(
+      fullTrain({
+        approval: { at: "a" },
+        stores: { ...live, web: { promotedAt: "2026-12-14T09:05:00Z" } },
+      }),
+      { ...opts, rollouts: [{ versionCode: 95, rollout: 0.5, stalled: true }] },
+    );
+    assert.match(
+      stalled,
+      /\*\*Waiting on:\*\* nothing: every platform is live; the Google Play rollout is stalled \(`retry` steps it again\)\./,
+    );
+    assert.doesNotMatch(stalled, /keeps rolling out/);
 
     const failed = renderIssueBody(
       fullTrain({ approval: { at: "a" }, stores: live, state: "blocked", blockedPlatform: "web" }),
