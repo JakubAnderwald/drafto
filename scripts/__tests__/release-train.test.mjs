@@ -273,6 +273,16 @@ function depsFor(w) {
         w.issues.get(n).state = "CLOSED";
         w.closed.push(n);
       },
+      swapLabels: async (n, add, remove) => {
+        // One failed swap per issue listed (a GitHub API error).
+        if (w.labelThrows?.has(n)) {
+          w.labelThrows.delete(n);
+          throw new Error(`HTTP 502 editing #${n}`);
+        }
+        const i = w.issues.get(n);
+        i.labels = [...i.labels.filter((l) => !remove.includes(l) && l !== add), add];
+        (w.labelSwaps ??= []).push([n, add, [...remove]]);
+      },
       removeLabel: async (n, label) => {
         const i = w.issues.get(n);
         i.labels = i.labels.filter((l) => l !== label);
@@ -1651,6 +1661,7 @@ describe("next: releasing", () => {
     // Cards closed and moved; the Release issue closed and moved.
     assert.deepEqual(w.closed, [40, 900]);
     assert.equal(w.status(40), "Released");
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"], "no stale status:releasing");
     assert.equal(w.status(900), "Released");
     assert.equal(state.history.length, 1);
     assert.equal(state.history[0].issue, 900);
@@ -1976,6 +1987,105 @@ describe("next: releasing", () => {
     assert.ok(!state.train.cards.includes(44), "a later card waits for the next train");
   });
 
+  it("moves the train's cards to Releasing at approval, once; a later card stays in On Beta", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    assert.equal(state.train.cardColumns[40], "Releasing");
+    assert.ok(w.issues.get(40).labels.includes("status:releasing"));
+    w.addCard(41);
+    await step(w, state);
+    await step(w, state);
+    assert.equal(w.status(41), "On Beta", "not in this train");
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "a settled card isn't moved again");
+  });
+
+  it("moves the cards of a train approved before cardColumns existed on its next tick", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(r.action.type, "store-lane");
+    assert.equal(w.status(40), "Releasing");
+    assert.match(r.logs.join("\n"), /moved #40 to Releasing with release train #900/);
+  });
+
+  it("swaps the card's status label, and retries only the label when that fails", async () => {
+    const w = shippingWorld();
+    w.issues.get(40).labels.push("status:on-beta");
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    w.labelThrows = new Set([40]);
+    let r = await step(w, state);
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "Releasing", "the board move stands");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: HTTP 502/);
+    assert.equal(state.train.cardColumns[40], undefined, "not settled without its label");
+    r = await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:releasing"]);
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "the board isn't written again");
+    assert.equal(state.train.cardColumns[40], "Releasing");
+  });
+
+  it("retries a failed card move next tick without holding the train", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    w.moveFails.add("Releasing");
+    let r = await step(w, state);
+    assert.equal(r.action.type, "store-lane", "the train goes on");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: .*trying again next tick/);
+    assert.equal(w.status(40), "On Beta");
+    r = await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("leaves a card a person moved elsewhere where it is", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "Blocked");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(w.status(40), "Blocked");
+    assert.match(r.logs.join("\n"), /#40 is in Blocked; left there, not moved to Releasing/);
+    assert.equal(state.train.cardColumns[40], "Releasing", "not looked up again");
+  });
+
+  it("leaves a paused or claimed card alone until the label comes off", async () => {
+    for (const label of ["factory-pause", "driver:interactive"]) {
+      const { w, state } = await releasing();
+      w.drag(40, "On Beta");
+      state.train.cardColumns = {};
+      w.issues.get(40).labels.push(label);
+      let r = await step(w, state);
+      assert.equal(w.status(40), "On Beta", label);
+      assert.match(r.logs.join("\n"), new RegExp(`#40 has ${label}; not moved to Releasing`));
+      r = await step(w, state);
+      assert.doesNotMatch(r.logs.join("\n"), /#40 has/, "logged once");
+      w.issues.get(40).labels = [];
+      await step(w, state);
+      assert.equal(w.status(40), "Releasing", label);
+    }
+  });
+
+  it("keeps the cards in Releasing when an approved train blocks", async () => {
+    const { w, state } = await releasing();
+    state.train.state = "blocked";
+    state.train.blockedFrom = "releasing";
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("moves no card in a dry run", async () => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    const r = await step(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "On Beta");
+    assert.match(r.logs.join("\n"), /DRY RUN: a real run would move #40 to Releasing/);
+  });
+
   it("only logs the store lanes in a dry run", async () => {
     const { w, state } = await releasing();
     const dry = { FACTORY_TRAIN_DRY_RUN: "1" };
@@ -2001,6 +2111,7 @@ describe("next: releasing", () => {
     assert.equal(state.train.state, "collecting");
     assert.equal(state.train.approval, null);
     assert.equal(w.status(900), "On Beta");
+    assert.equal(w.status(40), "On Beta", "its cards go back to On Beta with it");
     assert.match(w.posted.at(-1).body, /The dry run is over/);
   });
 
@@ -2023,6 +2134,39 @@ describe("next: releasing", () => {
     assert.match(r.logs.join("\n"), /gave up announcing \/ closing #50 after 3 failures/);
     assert.equal(state.train, null);
     assert.equal(w.commentsOn(40).length, 1, "the card was announced once");
+  });
+
+  it("repairs a released card's label on the retry after a failed swap", async () => {
+    const { w, state } = await releasing();
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.labelThrows = new Set([40]);
+    await step(w, state);
+    assert.equal(w.status(40), "Released", "the move stands");
+    assert.ok(state.train, "the finish retries the card");
+    await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"]);
+    assert.equal(w.moves.filter(([n, s]) => n === 40 && s === "Released").length, 1);
+    assert.equal(w.commentsOn(40).length, 1, "announced once");
+  });
+
+  it("still moves a card it gave up announcing out of Releasing", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.commentThrows = new Set([40]);
+    for (let i = 0; i < 3; i++) await step(w, state);
+    assert.equal(state.train, null);
+    assert.equal(w.status(40), "Released", "no later train looks in Releasing");
   });
 });
 
@@ -2638,15 +2782,74 @@ describe("blocked trains", () => {
       "nothing to retry: no blocked train, no stalled rollout and no failed halt",
     ]);
     await step(w, state);
-    const out = resetTrain(state);
+    const out = await resetTrain(state, ctxFor(w));
     assert.equal(out.reset, true);
     assert.equal(out.issue, 900);
     assert.match(out.next[0], /the next tick adopts it/);
     assert.equal(state.train, null);
-    assert.equal(resetTrain(state).reset, false);
+    assert.equal((await resetTrain(state, ctxFor(w))).reset, false);
     await step(w, state);
     assert.equal(state.train.issue, 900, "the open issue is adopted, not duplicated");
     assert.equal(w.created.length, 1);
+  });
+});
+
+describe("reset-train and the cards of an approved train", () => {
+  async function approved() {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+    return { w, state };
+  }
+
+  it("moves them back to On Beta, where the next train collects them", async () => {
+    const { w, state } = await approved();
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.equal(out.next.length, 3, "nothing to drag by hand");
+    await step(w, state);
+    assert.ok(state.train.cards.includes(40));
+  });
+
+  it("checks every card on the board, including a move whose record wasn't saved", async () => {
+    const { w, state } = await approved();
+    state.train.cardColumns = {};
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.deepEqual(w.issues.get(40).labels, ["status:on-beta"]);
+  });
+
+  it("leaves a card a person moved elsewhere, and doesn't report it as returned", async () => {
+    const { w, state } = await approved();
+    w.drag(40, "Blocked");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, []);
+    assert.equal(w.status(40), "Blocked");
+    assert.equal(out.next.length, 3);
+  });
+
+  it("names a card whose label swap failed after the move", async () => {
+    const { w, state } = await approved();
+    w.labelThrows = new Set([40]);
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.match(out.next.at(-1), /Give #40 the status:on-beta label/);
+  });
+
+  it("names the cards to drag by hand when a move fails", async () => {
+    const { w, state } = await approved();
+    w.moveFails.add("On Beta");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.equal(state.train, null, "the train is forgotten anyway");
+    assert.deepEqual(out.cardsBack, []);
+    assert.match(out.next.at(-1), /Drag #40 from Releasing back to On Beta/);
+    assert.equal(w.status(40), "Releasing");
   });
 });
 
@@ -4417,6 +4620,21 @@ describe("createGithub (gh calls, exec injected)", () => {
         "JakubAnderwald/drafto",
         "--body",
         "hi",
+      ]);
+      await gh.swapLabels(7, "status:releasing", ["status:on-beta", "status:approved"]);
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "issue",
+        "edit",
+        "7",
+        "--repo",
+        "JakubAnderwald/drafto",
+        "--add-label",
+        "status:releasing",
+        "--remove-label",
+        "status:on-beta",
+        "--remove-label",
+        "status:approved",
       ]);
     } finally {
       _setExecFileForTests(null);

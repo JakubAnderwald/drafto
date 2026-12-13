@@ -19,7 +19,7 @@
 //                 desktop: {version, sha, macosBuild, at} },
 //     train: null | { id, issue, itemId, openedAt, state, blockedFrom, blockedReason,
 //                     cutSha, cutAt, platforms, versions, bump, lanes, candidates,
-//                     cards, supportIssues, migrations, hostedConfig, gateLabels,
+//                     cards, cardColumns, supportIssues, migrations, hostedConfig, gateLabels,
 //                     shownCoverage, armedAt, approval, stores, markers, … },
 //     rollouts: [ {versionCode, rollout, nextStepAt, halted, completedAt,
 //                  supersededAt, haltPending, haltFailed, …} ],
@@ -123,6 +123,10 @@ export function emptyTrain({ id = null, issue, itemId = null, openedAt, dryRun =
     candidates: emptyCandidates(),
     cards: [],
     cardTitles: {},
+    // Card → the board column the train last put it in or found it in: "On
+    // Beta", or "Releasing" while the train is approved (release-train.mjs
+    // syncCardColumns, ADR-0121). A card not listed is in On Beta.
+    cardColumns: {},
     supportIssues: [],
     supportTitles: {},
     supportPlatforms: {},
@@ -184,6 +188,7 @@ function normaliseTrain(value) {
   t.gateLabels = mergeObj({}, value.gateLabels);
   t.shownCoverage = mergeObj({}, value.shownCoverage);
   t.cardTitles = mergeObj({}, value.cardTitles);
+  t.cardColumns = mergeObj({}, value.cardColumns);
   t.supportTitles = mergeObj({}, value.supportTitles);
   t.supportPlatforms = mergeObj({}, value.supportPlatforms);
   t.finishFailures = mergeObj({}, value.finishFailures);

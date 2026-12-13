@@ -52,7 +52,7 @@ The board has one custom Status field with thirteen values (On Beta and Releasin
 | In Test     | factory             | Testable build + test scenario posted; awaiting human approval.            |
 | Approved    | human / allowlisted | Authorise prod release. Migration and hosted-config gates enforced.        |
 | On Beta     | factory             | Train on: merged; waits for the release train. Release issue too.          |
-| Releasing   | factory             | Train on: the approved Release issue while it rolls out.                   |
+| Releasing   | factory             | Train on: the approved Release issue and its cards while it rolls out.     |
 | Released    | factory             | Last column. Merged + betas out; train on: live in production.             |
 | Blocked     | factory             | Spec incomplete, retry budget exhausted, parity violation, hard gate.      |
 
@@ -131,7 +131,7 @@ Release issue:                         On Beta: collecting → bumping → build
 
    An open gate gets one "⏸️ **Approved, but not released yet**" comment, and the factory checks again every tick. Leave the issue in Approved.
 
-8. **Releasing.** The issue moves to **Releasing** with a "🚀 **Releasing**" comment, and the factory releases each platform in turn:
+8. **Releasing.** The issue moves to **Releasing** with a "🚀 **Releasing**" comment, and so do its cards, so On Beta holds only cards waiting for the next train ([ADR-0121](../adr/0121-approved-train-cards-move-to-releasing.md)). A card move that fails is tried again next tick and never holds the train. A card you moved to another column stays there, and a card with `factory-pause` or `driver:interactive` waits until the label comes off. The factory releases each platform in turn:
    - **iOS and macOS:** the candidate build is submitted for App Review with automatic and phased release. The factory checks App Store Connect every `FACTORY_TRAIN_POLL_MIN` (30) minutes. If App Review approved a version but it waits for a manual release, the issue gets one comment asking you to press **Release this version**.
    - **Android:** the candidate goes to production as a staged rollout at 20%. The factory raises it to 50% and then 100%, a step every `FACTORY_TRAIN_PLAY_STEP_H` (24) hours, even after the train has closed.
    - **drafto.eu:** promoted to the staged web candidate once every store platform in the train has released (on sale on Apple, promoted on Play). A web-only train promotes at once.
@@ -147,7 +147,7 @@ Release issue:                         On Beta: collecting → bumping → build
 - before approval, you can drag the issue back to **On Beta** instead: it starts collecting again and cuts fresh candidates;
 - an approved train can't be re-cut, and closing its issue doesn't end it. If App Review rejected something you can fix in App Store Connect (metadata, a reply to the reviewer), fix it there and run `retry`. If the fix needs a new build, abandon the train. In the factory checkout:
   1. Pause the factory (`node scripts/lib/state-cli.mjs factory:pause "release train reset"`). Otherwise a tick between the next two steps opens a new train from the old baseline.
-  2. Run `node scripts/lib/release-train.mjs reset-train`.
+  2. Run `node scripts/lib/release-train.mjs reset-train`. It moves the train's cards from Releasing back to On Beta, where the next train collects them. If a move fails, its output names the cards to drag back by hand.
   3. Run `node scripts/lib/release-train.mjs bootstrap …` with what actually went live on the App Store, Google Play production, the Mac App Store and drafto.eu ([factory-runbook.md](../operations/factory-runbook.md#release-train), setup step 4).
   4. Close the Release issue.
   5. Resume the factory (`node scripts/lib/state-cli.mjs factory:resume`).

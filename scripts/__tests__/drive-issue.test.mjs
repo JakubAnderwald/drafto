@@ -792,7 +792,7 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     assert.equal(at("Releasing"), at("On Beta") + 1);
     assert.equal(at("Released"), at("Releasing") + 1);
     assert.match(HANDBACK_NEXT["On Beta"], /release train/);
-    assert.match(HANDBACK_NEXT.Releasing, /cards never go there/);
+    assert.match(HANDBACK_NEXT.Releasing, /approved Release issue/);
     assert.match(HANDBACK_NEXT.Approved, /On Beta/);
     assert.ok(!RISKY_CLAIM_COLUMNS.includes("On Beta"));
   });
@@ -802,6 +802,18 @@ describe("the production release train (FACTORY_TRAIN)", () => {
       const b = handbackBlocker("Releasing", { hasPlan: true, pr: merged(), issue: 1, train });
       assert.match(b.hard, /release train's own column/);
     }
+  });
+
+  it("hands a card the train put in Releasing back where it is", () => {
+    const train = { known: true, enabled: true, path: "p" };
+    const b = handbackBlocker("Releasing", {
+      hasPlan: true,
+      pr: merged(),
+      issue: 1,
+      train,
+      from: "Releasing",
+    });
+    assert.deepEqual(b, { hard: "", soft: "" });
   });
 
   it("hands back into On Beta only with the PR merged and the train on", () => {
@@ -1112,6 +1124,19 @@ describe("the production release train (FACTORY_TRAIN)", () => {
       /release train's own column/,
     );
     assert.equal(w.card.status, "Approved");
+  });
+
+  it("hands back a card already in Releasing (an approved train's card) in place", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL],
+      status: "Releasing",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    const r = await w.driver.release(42, { note: "looked into it" });
+    assert.equal(r.column, "Releasing");
+    assert.equal(w.card.status, "Releasing");
   });
 
   it("sends a merged card to Released only with the train off (or --force)", async () => {

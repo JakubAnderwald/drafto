@@ -149,3 +149,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0117](./0117-macos-secure-field-answers-as-nssecuretextfield.md)              | The macOS Secure Text Field Answers as an NSSecureTextField (rnm Patch)         | Accepted           | 2026-12-06 |
 | [0118](./0118-weekly-app-store-ratings-readout.md)                             | Weekly App Store Ratings Readout from the Store APIs on the Mac Mini            | Accepted           | 2026-12-10 |
 | [0120](./0120-released-is-the-last-board-column.md)                            | Released Is the Last Board Column (Done Retired)                                | Accepted           | 2026-12-13 |
+| [0121](./0121-approved-train-cards-move-to-releasing.md)                       | An Approved Release Train's Cards Move to Releasing                             | Accepted           | 2026-12-13 |

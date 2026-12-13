@@ -1,6 +1,6 @@
 # 0109 — Production Release Train
 
-- **Status**: Accepted (amended by [0116](./0116-no-app-change-cards-skip-the-release-train.md): cards with no app changes skip On Beta, and a train with no app changes closes itself)
+- **Status**: Accepted (amended by [0116](./0116-no-app-change-cards-skip-the-release-train.md): cards with no app changes skip On Beta, and a train with no app changes closes itself; and by [0121](./0121-approved-train-cards-move-to-releasing.md): an approved train's cards move to Releasing with its Release issue)
 - **Date**: 2026-11-28
 - **Authors**: Jakub Anderwald, with Claude Code
 
