@@ -2305,6 +2305,28 @@ async function finishTrain(state, train, ctx) {
     await ctx.save();
   }
   if (pending) return null;
+  // The body's end state, before the issue closes: nothing renders it once
+  // the train ends, so a failed edit is retried here, not on a later tick.
+  if (!train.markers["finish:body"]) {
+    try {
+      await syncBody(state, ctx);
+      train.markers["finish:body"] = ctx.iso();
+    } catch (err) {
+      const f = (train.finishFailures.body = (train.finishFailures.body ?? 0) + 1);
+      if (f < FINISH_MAX_FAILURES) {
+        ctx.log(
+          `updating Release issue #${train.issue}'s body failed (${f}/${FINISH_MAX_FAILURES}): ${err.message}`,
+        );
+        await ctx.save();
+        return null;
+      }
+      ctx.log(
+        `ERROR: gave up updating Release issue #${train.issue}'s body after ${f} failures: ${err.message}`,
+      );
+      train.markers["finish:body"] = "gave-up";
+    }
+    await ctx.save();
+  }
   if (!train.markers["finish:issue"]) {
     await commentOnce(train, ctx, "released", releasedComment(train));
     const st = await github.issue(train.issue);
@@ -2881,6 +2903,24 @@ export async function recordStoreLane(
       ctx.log(
         `${queued.platform} phased release: ${queued.action} done (version ${queued.version})`,
       );
+      // The train stops polling a store once it is on sale, so the body's
+      // phased-release state would otherwise stay what it was at release.
+      const t = state.train;
+      const s = t?.stores?.[queued.platform];
+      const app = queued.platform === "ios" ? "mobile" : "desktop";
+      if (s?.releasedAt && t.versions?.[app] === queued.version) {
+        const paused = queued.action === "pause";
+        // Apple resumes from the day it paused, so a paused release no longer
+        // finishes on the 7-day schedule (wasPaused drops the date).
+        s.phasedRelease = {
+          ...(s.phasedRelease ?? {}),
+          state: paused ? "PAUSED" : "ACTIVE",
+          ...(paused ? { wasPaused: true } : {}),
+        };
+        // run-ops never reaches trainStep's body sync, and a hold stops it.
+        await ctx.save();
+        await syncBodyBestEffort(state, ctx);
+      }
     } else {
       queued.attempts = (queued.attempts ?? 0) + 1;
       if (queued.attempts >= ctx.knobs.storeMaxAttempts) {

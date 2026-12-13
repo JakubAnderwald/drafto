@@ -47,6 +47,8 @@ import {
   applyRelease,
   bumpBlockers,
   renderIssueBody,
+  fmtTime,
+  fmtDate,
   readyComment,
   blockedComment,
   markerFor,
@@ -810,17 +812,229 @@ describe("renderIssueBody", () => {
     assert.match(same, /\| 1\.7\.1 \(iOS 92, Android 88\) \|/);
   });
 
-  it("lists the rollout while releasing", () => {
-    const t = fullTrain({ approval: { at: "A", sha: SHA } });
-    t.stores.android = { promotedAt: "P", rollout: 0.2 };
-    const body = renderIssueBody(t, {
-      lastProd: emptyTrainState().lastProd,
-      knobs: parseKnobs({}),
-      rollouts: [{ versionCode: 95, rollout: 0.2, nextStepAt: "N" }],
+  it("shows an approved train's release status in CET, with what it waits on", () => {
+    // The shape of train #974 on 13 Dec 2026.
+    const t = fullTrain({
+      approval: { at: "2026-12-12T23:03:32Z", sha: SHA },
+      cutAt: "2026-12-12T22:45:12Z",
+      migrations: ["supabase/migrations/2026_x.sql"],
+      versions: { mobile: "1.8.1", desktop: "0.6.1" },
+      candidates: {
+        ios: { build: 93 },
+        android: { versionCode: 101 },
+        macos: { build: 117 },
+        web: { deploymentId: "dpl_D1", url: "drafto-x.vercel.app" },
+      },
+      stores: {
+        ios: {
+          submittedAt: "2026-12-12T23:04:33Z",
+          state: "READY_FOR_SALE",
+          releasedAt: "2026-12-13T17:27:54Z",
+          lastPollAt: "2026-12-13T17:27:54Z",
+          phasedRelease: { state: "ACTIVE", currentDayNumber: 1 },
+        },
+        macos: { submittedAt: "2026-12-12T23:11:11Z", state: "IN_REVIEW" },
+        android: { promotedAt: "2026-12-12T23:17:16Z", rollout: 0.2 },
+        web: null,
+      },
     });
-    assert.match(body, /### Rollout/);
-    assert.match(body, /android: promoted at P \(rollout 20%\)/);
-    assert.match(body, /Google Play rollout 20%, next step at N/);
+    const rollouts = [
+      {
+        versionCode: 101,
+        rollout: 0.2,
+        startedAt: "2026-12-12T23:17:16Z",
+        nextStepAt: "2026-12-13T23:17:16Z",
+      },
+    ];
+    const opts = { lastProd: emptyTrainState().lastProd, knobs: parseKnobs({}), rollouts };
+    const body = renderIssueBody(t, opts);
+    assert.match(body, /\*\*Cut:\*\* `[0-9a-f]+` at 12 Dec 23:45 CET/);
+    assert.match(body, /### Release status\n\n\| Platform \| Status \| Next \|/);
+    assert.match(
+      body,
+      /\| iOS 1\.8\.1 \(build 93\) \| ✅ Live since 13 Dec 18:27 CET \(phased release\) \| Apple's 7-day phased release reaches every user about 19 Dec\. \|/,
+    );
+    assert.match(
+      body,
+      /\| Android 1\.8\.1 \(versionCode 101\) \| 🟡 20% of users since 13 Dec 00:17 CET \| 50% at 14 Dec 00:17 CET, then 100% at 15 Dec 00:17 CET/,
+    );
+    assert.match(
+      body,
+      /\| macOS 0\.6\.1 \(build 117\) \| 🔎 In App Review \(submitted 13 Dec 00:11 CET\) \| Apple decides; the factory checks every 30 min\. \|/,
+    );
+    assert.match(
+      body,
+      /\| Web \(drafto\.eu\) \| ⏸ Staged \(`dpl_D1`\) \| Promoted to drafto\.eu once macOS is live\. \|/,
+    );
+    assert.match(body, /\*\*Waiting on:\*\* Apple's review of macOS\./);
+    assert.match(body, /\*\*State:\*\* releasing/);
+    // The steps to approve are gone; the gates read as done.
+    assert.doesNotMatch(body, /### How to ship/);
+    assert.doesNotMatch(body, /\/cut/);
+    assert.doesNotMatch(body, /### Rollout/);
+    assert.match(body, /Migrations in this train \(pushed to production before approval\)/);
+    assert.doesNotMatch(body, /prod-migrated/);
+    // A poll that changes nothing shown leaves the body (and its hash) alone.
+    const polled = structuredClone(t);
+    polled.stores.macos.lastPollAt = "2026-12-13T19:55:02Z";
+    assert.equal(hashText(renderIssueBody(polled, opts)), hashText(body));
+  });
+
+  it("words each App Store state and what comes next", () => {
+    const row = (store, over = {}) =>
+      renderIssueBody(fullTrain({ approval: { at: "a" }, stores: { ios: store }, ...over }), {
+        knobs: parseKnobs({}),
+      })
+        .split("\n")
+        .find((l) => l.startsWith("| iOS 1.8.0"));
+    assert.match(
+      row({ submittedAt: "2026-12-12T23:04:33Z", state: "WAITING_FOR_REVIEW" }),
+      /⏳ Waiting for App Review \(submitted 13 Dec 00:04 CET\)/,
+    );
+    assert.match(
+      row(undefined),
+      /\| Not submitted yet \| The factory submits it for App Review\. \|/,
+    );
+    assert.match(row({ attempts: 2 }), /Submit failed 2×, retrying/);
+    assert.match(
+      row({ submittedAt: "x", state: "REJECTED" }, { state: "blocked", blockedPlatform: "ios" }),
+      /❌ Rejected \(`REJECTED`\) \| See the \*\*Blocked\*\* comment below\./,
+    );
+    assert.match(
+      row({ submittedAt: "x", state: "PENDING_DEVELOPER_RELEASE" }),
+      /waiting for a manual release \| Press \*\*Release this version\*\* in App Store Connect\./,
+    );
+    assert.match(
+      row({
+        state: "READY_FOR_SALE",
+        releasedAt: "2026-07-01T10:00:00Z",
+        phasedRelease: { state: "PAUSED" },
+      }),
+      /Live since 1 Jul 12:00 CEST; phased release \*\*paused\*\* \| Resume it in App Store Connect, or with `resume-apple`\./,
+    );
+    const resumed = row({
+      state: "READY_FOR_SALE",
+      releasedAt: "2026-12-13T17:27:54Z",
+      phasedRelease: { state: "ACTIVE", wasPaused: true },
+    });
+    assert.match(
+      resumed,
+      /resumed after a pause\) \| Apple's phased release continues from the day it paused/,
+    );
+    assert.doesNotMatch(resumed, /about \d+ Dec/);
+    assert.match(
+      row({ state: "READY_FOR_SALE", releasedAt: "2026-12-13T17:27:54Z", phasedRelease: null }),
+      /✅ Live for every user since 13 Dec 18:27 CET \| — \|/,
+    );
+    assert.match(
+      row({ submittedAt: "x", state: "PROCESSING_FOR_APP_STORE" }),
+      /🔎 App Store Connect: `PROCESSING_FOR_APP_STORE` \|/,
+    );
+  });
+
+  it("words each Play rollout state", () => {
+    const row = (store, r) =>
+      renderIssueBody(fullTrain({ approval: { at: "a" }, stores: { android: store } }), {
+        knobs: parseKnobs({}),
+        rollouts: r ? [{ versionCode: 95, ...r }] : [],
+      })
+        .split("\n")
+        .find((l) => l.startsWith("| Android"));
+    const promoted = { promotedAt: "2026-12-12T23:17:16Z", rollout: 0.2 };
+    assert.match(row(undefined), /\| Not started \|/);
+    assert.match(row({ attempts: 1 }), /Promote failed 1×, retrying/);
+    assert.match(
+      row(promoted, { rollout: 0.2, halted: true }),
+      /⛔ Halted at 20% \| Resume it in the Play Console\./,
+    );
+    assert.match(
+      row(promoted, { rollout: 0.2, supersededAt: "x", nextStepAt: "y" }),
+      /Replaced on the production track at 20% \| — \|/,
+    );
+    assert.match(
+      row(promoted, { rollout: 1, completedAt: "x", lastStepAt: "2026-12-15T00:00:00Z" }),
+      /✅ 100% of users since 15 Dec 01:00 CET/,
+    );
+    assert.match(
+      row(promoted, {
+        rollout: 0.5,
+        lastStepAt: "2026-12-13T23:20:00Z",
+        nextStepAt: "2026-12-14T23:20:00Z",
+      }),
+      /🟡 50% of users since 14 Dec 00:20 CET \| 100% at 15 Dec 00:20 CET \(each on the first tick after that time\)\. \|/,
+    );
+    // halt-android sets halted and haltPending together; until the lane runs
+    // (or after it gives up) users still get the rollout.
+    assert.match(
+      row(promoted, { rollout: 0.2, halted: true, haltPending: true }),
+      /🟡 20% of users; halt queued \| The factory halts it on the next tick\./,
+    );
+    assert.match(
+      row(promoted, { rollout: 0.2, halted: true, haltPending: false, haltFailed: true }),
+      /⚠️ 20% of users; \*\*the halt failed\*\* \| Halt it in the Play Console/,
+    );
+    assert.match(row(promoted, { rollout: 0.2, stalled: true }), /keeps failing/);
+  });
+
+  it("shows the web promote, then the released train", () => {
+    const live = {
+      ios: { state: "READY_FOR_SALE", releasedAt: "2026-12-14T08:00:00Z" },
+      macos: { state: "READY_FOR_SALE", releasedAt: "2026-12-14T09:00:00Z" },
+      android: { promotedAt: "2026-12-12T23:17:16Z", rollout: 0.5 },
+    };
+    const opts = {
+      knobs: parseKnobs({}),
+      rollouts: [{ versionCode: 95, rollout: 0.5, nextStepAt: "2026-12-14T23:17:16Z" }],
+    };
+    const promoting = renderIssueBody(fullTrain({ approval: { at: "a" }, stores: live }), opts);
+    assert.match(
+      promoting,
+      /\| Web \(drafto\.eu\) \| Promoting to drafto\.eu \| On the next tick\. \|/,
+    );
+    assert.match(promoting, /\*\*Waiting on:\*\* the drafto\.eu promote\./);
+    assert.match(promoting, /\*\*State:\*\* releasing/);
+
+    const done = renderIssueBody(
+      fullTrain({
+        approval: { at: "a" },
+        stores: { ...live, web: { promotedAt: "2026-12-14T09:05:00Z" } },
+      }),
+      opts,
+    );
+    assert.match(done, /\*\*State:\*\* released — every platform is live/);
+    assert.match(done, /✅ Live on drafto\.eu since 14 Dec 10:05 CET/);
+    assert.match(
+      done,
+      /\*\*Waiting on:\*\* nothing: every platform is live; Google Play keeps rolling out on its schedule\./,
+    );
+
+    const stalled = renderIssueBody(
+      fullTrain({
+        approval: { at: "a" },
+        stores: { ...live, web: { promotedAt: "2026-12-14T09:05:00Z" } },
+      }),
+      { ...opts, rollouts: [{ versionCode: 95, rollout: 0.5, stalled: true }] },
+    );
+    assert.match(
+      stalled,
+      /\*\*Waiting on:\*\* nothing: every platform is live; the Google Play rollout is stalled \(`retry` steps it again\)\./,
+    );
+    assert.doesNotMatch(stalled, /keeps rolling out/);
+
+    const failed = renderIssueBody(
+      fullTrain({ approval: { at: "a" }, stores: live, state: "blocked", blockedPlatform: "web" }),
+      opts,
+    );
+    assert.match(failed, /❌ The promote failed \| See the \*\*Blocked\*\* comment below\./);
+    assert.match(failed, /\*\*State:\*\* blocked/);
+  });
+
+  it("formats times in the operator's zone, CET or CEST", () => {
+    assert.equal(fmtTime("2026-12-13T17:27:54Z"), "13 Dec 18:27 CET");
+    assert.equal(fmtTime("2026-07-13T17:27:54Z"), "13 Jul 19:27 CEST");
+    assert.equal(fmtTime(null), "?");
+    assert.equal(fmtTime("garbage"), "?");
+    assert.equal(fmtDate("2026-12-19T17:27:54Z"), "19 Dec");
   });
 
   it("writes the ready and blocked comments with the recovery commands", () => {
@@ -963,21 +1177,6 @@ describe("gate labels", () => {
     assert.match(on, /may go to drafto\.eu without approval/);
     assert.match(on, /vercel-release\.mjs ensure-staged/);
     assert.doesNotMatch(on, /turned it off again/);
-  });
-
-  it("shows a halted Play rollout as halted in the issue body", () => {
-    const body = renderIssueBody(fullTrain({ approval: { at: "a" } }), {
-      rollouts: [{ versionCode: 95, rollout: 0.2, halted: true, nextStepAt: null }],
-    });
-    assert.match(body, /Google Play rollout 20% \(halted\)/);
-    assert.doesNotMatch(body, /next step at/);
-  });
-
-  it("shows a replaced Play rollout as such in the issue body", () => {
-    const body = renderIssueBody(fullTrain({ approval: { at: "a" } }), {
-      rollouts: [{ versionCode: 95, rollout: 0.2, supersededAt: "x", nextStepAt: "y" }],
-    });
-    assert.match(body, /Google Play rollout 20% \(replaced on the production track\)/);
   });
 });
 
