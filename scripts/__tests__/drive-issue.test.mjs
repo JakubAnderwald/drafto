@@ -792,7 +792,7 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     assert.equal(at("Releasing"), at("On Beta") + 1);
     assert.equal(at("Released"), at("Releasing") + 1);
     assert.match(HANDBACK_NEXT["On Beta"], /release train/);
-    assert.match(HANDBACK_NEXT.Releasing, /cards never go there/);
+    assert.match(HANDBACK_NEXT.Releasing, /approved Release issue/);
     assert.match(HANDBACK_NEXT.Approved, /On Beta/);
     assert.ok(!RISKY_CLAIM_COLUMNS.includes("On Beta"));
   });

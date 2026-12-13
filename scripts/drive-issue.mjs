@@ -188,7 +188,8 @@ export const HANDBACK_NEXT = Object.freeze({
     "--release runs its merge gates, squash-merges and dispatches the betas (with the release train on, the card goes to On Beta instead).",
   "On Beta":
     "it waits for the release train: the Release issue lists it, ships it to production once you approve that issue, posts a Now live note and moves the card to Released.",
-  Releasing: "nothing (Releasing is the Release issue's column; cards never go there).",
+  Releasing:
+    "nothing (the release train put it here with its approved Release issue; it moves the card to Released once every platform is live).",
   Released: "nothing (the card is shipped).",
   Blocked: "nothing until you move it out of Blocked.",
 });
@@ -416,7 +417,7 @@ export function handbackBlocker(to, { hasPlan, pr, issue, train = null, from = n
     out.hard = "Planning is the factory's own transient column; hand back to Ready instead";
   else if (to === "Releasing")
     out.hard =
-      "Releasing is the release train's own column (its Release issue rolls out there); a merged card goes to On Beta";
+      "Releasing is the release train's own column (it moves an approved train's Release issue and cards there); a merged card goes to On Beta";
   else if (!BOARD_COLUMNS.has(to)) out.hard = `unknown column "${to}"`;
   else if (PLAN_REQUIRED_COLUMNS.has(to) && !hasPlan) {
     out.soft = `${to} needs the factory plan comment (post it with \`drive-issue plan ${issue}\`)`;

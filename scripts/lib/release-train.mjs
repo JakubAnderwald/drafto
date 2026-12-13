@@ -2162,6 +2162,52 @@ async function closeCard(train, ctx, n) {
   }
 }
 
+// The column a train's cards belong in (ADR-0120): Releasing once the train
+// is approved, next to its Release issue (a block after approval keeps them
+// there), otherwise On Beta.
+function cardColumnFor(train) {
+  const approved = Boolean(train.approval) && ["releasing", "blocked"].includes(train.state);
+  return approved ? COLUMN.releasing : COLUMN.onBeta;
+}
+
+// Moves the train's cards to cardColumnFor(train). Board calls only for a card
+// whose recorded column (train.cardColumns, On Beta when unrecorded) differs,
+// so a settled train costs nothing per tick. A card a person moved anywhere
+// but On Beta or Releasing is left where it is. A failed move is logged and
+// tried again next tick; it never holds the train. A dry run moves no card.
+async function syncCardColumns(train, ctx) {
+  const want = cardColumnFor(train);
+  train.cardColumns ??= {};
+  const todo = train.cards.filter((n) => (train.cardColumns[n] ?? COLUMN.onBeta) !== want);
+  if (!todo.length) return;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      train,
+      ctx,
+      `cards:${want}`,
+      `a real run would move #${todo.join(", #")} to ${want}`,
+    );
+    return;
+  }
+  const { board } = ctx.deps;
+  for (const n of todo) {
+    try {
+      const item = await board.itemFor(n);
+      const from = item?.status ?? null;
+      if (item?.itemId && from !== want && [COLUMN.onBeta, COLUMN.releasing].includes(from)) {
+        await board.setStatus(item.itemId, want);
+        ctx.log(`moved #${n} to ${want} with release train #${train.issue}`);
+      } else if (from !== want) {
+        ctx.log(`#${n} is in ${from ?? "no column"}; left there, not moved to ${want}`);
+      }
+      train.cardColumns[n] = want;
+    } catch (err) {
+      ctx.log(`moving #${n} to ${want} failed: ${err.message}; trying again next tick`);
+    }
+  }
+  await ctx.save();
+}
+
 const FINISH_MAX_FAILURES = 3;
 
 async function finishTrain(state, train, ctx) {
@@ -2353,7 +2399,11 @@ async function trainStep(state, ctx) {
   if (!state.train) return openTrainStep(state, ctx);
   const train = state.train;
   train.dryRun = ctx.dryRun;
-  if (!ctx.dryRun && train.simulated) return endSimulation(state, train, ctx);
+  if (!ctx.dryRun && train.simulated) {
+    const action = await endSimulation(state, train, ctx);
+    await syncCardColumns(train, ctx);
+    return action;
+  }
   const issue = await ctx.deps.github.issue(train.issue);
   if (issue.state === "CLOSED" && !train.approval) {
     ctx.log(`Release issue #${train.issue} was closed by hand; abandoning that train`);
@@ -2388,6 +2438,8 @@ async function trainStep(state, ctx) {
     default:
       throw new Error(`unknown train state ${train.state}`);
   }
+  // A train that finished this tick has already moved its cards to Released.
+  if (state.train === train) await syncCardColumns(train, ctx);
   await syncBody(state, ctx);
   return action;
 }
@@ -3035,20 +3087,44 @@ export async function retryTrain(state, ctx) {
   return { retried: did };
 }
 
-export function resetTrain(state) {
+// Forgets the open train. Its cards go back to On Beta first, where the next
+// train collects them (an approved train had moved them to Releasing). With no
+// ctx (no board), or when a move fails, `next` says which to drag by hand.
+export async function resetTrain(state, ctx = null) {
   const t = state.train;
-  state.train = null;
   if (!t) return { reset: false, next: ["no release train is open"] };
+  const stuck = [];
+  const moved = Object.entries(t.cardColumns ?? {})
+    .filter(([, col]) => col === COLUMN.releasing)
+    .map(([n]) => Number(n));
+  for (const n of moved) {
+    try {
+      if (!ctx) throw new Error("no board");
+      const item = await ctx.deps.board.itemFor(n);
+      if (item?.itemId && item.status === COLUMN.releasing) {
+        await ctx.deps.board.setStatus(item.itemId, COLUMN.onBeta);
+      }
+    } catch {
+      stuck.push(n);
+    }
+  }
+  state.train = null;
   return {
     reset: true,
     issue: t.issue,
     was: t.state,
+    cardsBack: moved.filter((n) => !stuck.includes(n)),
     next: [
       `Release issue #${t.issue} is left open: the next tick adopts it as a new train (collecting). Close it to start over with a fresh issue.`,
       "Candidate lanes still running keep running; store steps already taken are not undone.",
       t.approval
         ? "The train was approved: check App Store Connect, the Play Console and drafto.eu for what already went out."
         : "Nothing was released.",
+      ...(stuck.length
+        ? [
+            `Drag #${stuck.join(", #")} from Releasing back to On Beta: the next train collects cards from On Beta only.`,
+          ]
+        : []),
     ],
   };
 }
@@ -3400,7 +3476,7 @@ export async function main(argv, { env = process.env, deps } = {}) {
     case "retry":
       return locked((state, ctx) => retryTrain(state, ctx));
     case "reset-train":
-      return locked(async (state) => resetTrain(state));
+      return locked((state, ctx) => resetTrain(state, ctx));
     case "halt-android":
       return locked(async (state, ctx) => haltAndroid(state, ctx, flags["version-code"]));
     case "pause-apple":

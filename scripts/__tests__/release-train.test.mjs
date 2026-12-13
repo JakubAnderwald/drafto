@@ -1976,6 +1976,69 @@ describe("next: releasing", () => {
     assert.ok(!state.train.cards.includes(44), "a later card waits for the next train");
   });
 
+  it("moves the train's cards to Releasing at approval, once; a later card stays in On Beta", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    assert.equal(state.train.cardColumns[40], "Releasing");
+    w.addCard(41);
+    await step(w, state);
+    await step(w, state);
+    assert.equal(w.status(41), "On Beta", "not in this train");
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "a settled card isn't moved again");
+  });
+
+  it("moves the cards of a train approved before cardColumns existed on its next tick", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(r.action.type, "store-lane");
+    assert.equal(w.status(40), "Releasing");
+    assert.match(r.logs.join("\n"), /moved #40 to Releasing with release train #900/);
+  });
+
+  it("retries a failed card move next tick without holding the train", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    w.moveFails.add("Releasing");
+    let r = await step(w, state);
+    assert.equal(r.action.type, "store-lane", "the train goes on");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: .*trying again next tick/);
+    assert.equal(w.status(40), "On Beta");
+    r = await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("leaves a card a person moved elsewhere where it is", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "Blocked");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(w.status(40), "Blocked");
+    assert.match(r.logs.join("\n"), /#40 is in Blocked; left there, not moved to Releasing/);
+    assert.equal(state.train.cardColumns[40], "Releasing", "not looked up again");
+  });
+
+  it("keeps the cards in Releasing when an approved train blocks", async () => {
+    const { w, state } = await releasing();
+    state.train.state = "blocked";
+    state.train.blockedFrom = "releasing";
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("moves no card in a dry run", async () => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    const r = await step(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "On Beta");
+    assert.match(r.logs.join("\n"), /DRY RUN: a real run would move #40 to Releasing/);
+  });
+
   it("only logs the store lanes in a dry run", async () => {
     const { w, state } = await releasing();
     const dry = { FACTORY_TRAIN_DRY_RUN: "1" };
@@ -2001,6 +2064,7 @@ describe("next: releasing", () => {
     assert.equal(state.train.state, "collecting");
     assert.equal(state.train.approval, null);
     assert.equal(w.status(900), "On Beta");
+    assert.equal(w.status(40), "On Beta", "its cards go back to On Beta with it");
     assert.match(w.posted.at(-1).body, /The dry run is over/);
   });
 
@@ -2638,15 +2702,47 @@ describe("blocked trains", () => {
       "nothing to retry: no blocked train, no stalled rollout and no failed halt",
     ]);
     await step(w, state);
-    const out = resetTrain(state);
+    const out = await resetTrain(state, ctxFor(w));
     assert.equal(out.reset, true);
     assert.equal(out.issue, 900);
     assert.match(out.next[0], /the next tick adopts it/);
     assert.equal(state.train, null);
-    assert.equal(resetTrain(state).reset, false);
+    assert.equal((await resetTrain(state, ctxFor(w))).reset, false);
     await step(w, state);
     assert.equal(state.train.issue, 900, "the open issue is adopted, not duplicated");
     assert.equal(w.created.length, 1);
+  });
+});
+
+describe("reset-train and the cards of an approved train", () => {
+  async function approved() {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+    return { w, state };
+  }
+
+  it("moves them back to On Beta, where the next train collects them", async () => {
+    const { w, state } = await approved();
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.equal(out.next.length, 3, "nothing to drag by hand");
+    await step(w, state);
+    assert.ok(state.train.cards.includes(40));
+  });
+
+  it("names the cards to drag by hand when a move fails", async () => {
+    const { w, state } = await approved();
+    w.moveFails.add("On Beta");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.equal(state.train, null, "the train is forgotten anyway");
+    assert.deepEqual(out.cardsBack, []);
+    assert.match(out.next.at(-1), /Drag #40 from Releasing back to On Beta/);
+    assert.equal(w.status(40), "Releasing");
   });
 });
 
