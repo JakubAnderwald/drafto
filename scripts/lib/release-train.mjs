@@ -2157,7 +2157,7 @@ async function closeCard(train, ctx, n) {
   const st = await github.issue(n);
   if (st?.state === "OPEN") await github.close(n);
   const item = await board.itemFor(n);
-  if (item?.itemId && item.status !== COLUMN.released && item.status !== "Done") {
+  if (item?.itemId && item.status !== COLUMN.released) {
     await board.setStatus(item.itemId, COLUMN.released);
   }
 }

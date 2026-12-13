@@ -190,7 +190,6 @@ export const HANDBACK_NEXT = Object.freeze({
     "it waits for the release train: the Release issue lists it, ships it to production once you approve that issue, posts a Now live note and moves the card to Released.",
   Releasing: "nothing (Releasing is the Release issue's column; cards never go there).",
   Released: "nothing (the card is shipped).",
-  Done: "nothing (the card is closed out).",
   Blocked: "nothing until you move it out of Blocked.",
 });
 
@@ -218,7 +217,6 @@ export const COLUMN_ORDER = Object.freeze([
   "On Beta",
   "Releasing",
   "Released",
-  "Done",
 ]);
 
 // The production release train (FACTORY_TRAIN on the factory). Its state file
@@ -436,14 +434,14 @@ export const TRAIN_COLUMNS = new Set(["On Beta", "Released"]);
 // Why a card can't go to `to` while the release train is as `train` says
 // (readTrainState()'s result; absent: unknown), or "": On Beta needs the PR
 // merged into main and the train known and on, and with the train on Released is only
-// for a card already in Released or Done. Every other column gets "". Both
+// for a card already in Released. Every other column gets "". Both
 // `release` (through handbackBlocker) and `move` apply it, so a card can't
 // reach On Beta or Released by a `move` that a handback would refuse, and then
 // be released from there: On Beta is the column the train collects from, so an
 // unmerged card there, or one merged into another branch, could be listed on a
 // Release issue (and get "Now live") for a change no build has, and a card moved to
 // Released would skip the train. A factory state file that exists but can't
-// be parsed refuses Released too (from any column but Released and Done): the
+// be parsed refuses Released too (from any column but Released): the
 // train may be on, and this checkout's copy can't stand in for it. --force
 // waives it in both.
 export function trainBlocker(to, { pr, issue, train = null, from = null }) {
@@ -460,10 +458,10 @@ export function trainBlocker(to, { pr, issue, train = null, from = null }) {
     }
     return "";
   }
-  if (to === "Released" && train?.unreadable && from !== "Released" && from !== "Done") {
+  if (to === "Released" && train?.unreadable && from !== "Released") {
     return `the factory's release-train state (${train.unreadable}) can't be parsed, so the train may be on and own this card (a merged card would wait in On Beta); check it on the Mac mini, then pass --force if the train is off`;
   }
-  if (to === "Released" && train?.enabled && from !== "Released" && from !== "Done") {
+  if (to === "Released" && train?.enabled && from !== "Released") {
     return 'the release train is on: a merged card waits in On Beta and the train moves it to Released once it is live (hand back with --to "On Beta")';
   }
   return "";

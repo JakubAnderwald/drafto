@@ -38,24 +38,23 @@ The runtime phase is set by `FACTORY_PHASE` on the launchd plist (see the runboo
 
 To re-bootstrap (e.g. after a deletion), run `scripts/setup-factory-board.sh`. It is idempotent and prints the URL on success. On a board that's already in use it keeps every existing option's id, so cards keep their Status. It refuses to delete an option unless you pass `--allow-drop`, and `--dry-run` previews the change. To add a column to the live board, follow the runbook's "Changing the board's Status options".
 
-The board has one custom Status field with fourteen values (On Beta and Releasing are used only with the release train on, and on a Release issue Approved is the production approval; see "Release train"):
+The board has one custom Status field with thirteen values (On Beta and Releasing are used only with the release train on, and on a Release issue Approved is the production approval; see "Release train"):
 
-| Status      | Who sets it           | Meaning                                                                    |
-| ----------- | --------------------- | -------------------------------------------------------------------------- |
-| Backlog     | human                 | Filed, not yet specced. Factory ignores.                                   |
-| Ready       | human                 | Spec complete; factory may **plan** (read-only).                           |
-| Planning    | factory               | Claude is reading the issue and writing a plan.                            |
-| Plan Review | factory               | Plan posted as a comment; awaiting human approval.                         |
-| In Progress | human / allowlisted   | Plan approved; factory implements per the approved plan.                   |
-| In Review   | factory               | PR open; factory monitors CI and review comments.                          |
-| Testing     | factory               | Factory verifies the change before In Test (ADR-0053; `FACTORY_VERIFY=1`). |
-| In Test     | factory               | Testable build + test scenario posted; awaiting human approval.            |
-| Approved    | human / allowlisted   | Authorise prod release. Migration and hosted-config gates enforced.        |
-| On Beta     | factory               | Train on: merged; waits for the release train. Release issue too.          |
-| Releasing   | factory               | Train on: the approved Release issue while it rolls out.                   |
-| Released    | factory               | PR merged; beta channels dispatched (Phase D). Train on: in prod.          |
-| Done        | human / support-agent | Final acceptance; issue closed.                                            |
-| Blocked     | factory               | Spec incomplete, retry budget exhausted, parity violation, hard gate.      |
+| Status      | Who sets it         | Meaning                                                                    |
+| ----------- | ------------------- | -------------------------------------------------------------------------- |
+| Backlog     | human               | Filed, not yet specced. Factory ignores.                                   |
+| Ready       | human               | Spec complete; factory may **plan** (read-only).                           |
+| Planning    | factory             | Claude is reading the issue and writing a plan.                            |
+| Plan Review | factory             | Plan posted as a comment; awaiting human approval.                         |
+| In Progress | human / allowlisted | Plan approved; factory implements per the approved plan.                   |
+| In Review   | factory             | PR open; factory monitors CI and review comments.                          |
+| Testing     | factory             | Factory verifies the change before In Test (ADR-0053; `FACTORY_VERIFY=1`). |
+| In Test     | factory             | Testable build + test scenario posted; awaiting human approval.            |
+| Approved    | human / allowlisted | Authorise prod release. Migration and hosted-config gates enforced.        |
+| On Beta     | factory             | Train on: merged; waits for the release train. Release issue too.          |
+| Releasing   | factory             | Train on: the approved Release issue while it rolls out.                   |
+| Released    | factory             | Last column. Merged + betas out; train on: live in production.             |
+| Blocked     | factory             | Spec incomplete, retry budget exhausted, parity violation, hard gate.      |
 
 The factory agent reads the Status field directly via the GitHub GraphQL API on each 5-min tick. It also writes a matching `status:*` label as a transition side-effect (for filtering on the Issues list); the labels are observability, not the agent's queue.
 
@@ -75,8 +74,7 @@ The full set is created idempotently by `scripts/setup-factory-labels.sh`. Refer
 | `status:approved`       | human / factory      | Approved for release; merge + dispatch authorised.                                                                                                              |
 | `status:on-beta`        | factory              | Release train on: merged, waiting for the release train.                                                                                                        |
 | `status:releasing`      | factory              | Release train on: the Release issue is rolling out.                                                                                                             |
-| `status:released`       | factory              | Merged + beta dispatched; with the release train on, live in production.                                                                                        |
-| `status:done`           | human / support      | Final acceptance.                                                                                                                                               |
+| `status:released`       | factory              | Last column. Merged + beta dispatched; with the release train on, live in production.                                                                           |
 | `status:blocked`        | factory              | Hard stop — see comment on issue.                                                                                                                               |
 | `factory-pause`         | operator             | Global kill switch on this issue (factory ignores).                                                                                                             |
 | `driver:interactive`    | interactive session  | An interactive Claude Code session owns the card (`/drive-issue`); the factory skips it (ADR-0091).                                                             |
@@ -137,7 +135,7 @@ Release issue:                         On Beta: collecting → bumping → build
    - **iOS and macOS:** the candidate build is submitted for App Review with automatic and phased release. The factory checks App Store Connect every `FACTORY_TRAIN_POLL_MIN` (30) minutes. If App Review approved a version but it waits for a manual release, the issue gets one comment asking you to press **Release this version**.
    - **Android:** the candidate goes to production as a staged rollout at 20%. The factory raises it to 50% and then 100%, a step every `FACTORY_TRAIN_PLAY_STEP_H` (24) hours, even after the train has closed.
    - **drafto.eu:** promoted to the staged web candidate once every store platform in the train has released (on sale on Apple, promoted on Play). A web-only train promotes at once.
-9. **Released.** Every card and support issue gets one "Now live" comment naming each platform it reached. A support issue's comment is forwarded to the customer. The factory tags the cut `prod/<platform>@…`, closes the cards' issues if they're still open and moves the cards to **Released**. It closes the Release issue with a "✅ **Released.**" comment and moves it to **Released** too. Drag cards to **Done** as before. Then it opens and merges the post-release patch bump, so TestFlight accepts the next betas.
+9. **Released.** Every card and support issue gets one "Now live" comment naming each platform it reached. A support issue's comment is forwarded to the customer. The factory tags the cut `prod/<platform>@…`, closes the cards' issues if they're still open and moves the cards to **Released**. It closes the Release issue with a "✅ **Released.**" comment and moves it to **Released** too. Released is the last column: there is nothing left to drag. Then it opens and merges the post-release patch bump, so TestFlight accepts the next betas.
 
 **Before approval, `main` can move on.** A commit that changes an app after the cut re-cuts the train: one "🔁 **Re-cutting.**" comment, the issue back in **On Beta**, new candidates, and a fresh Approved drag needed. A card that reaches On Beta with no app change since the cut just joins the train, and a card you drag out of On Beta leaves it. Once a train is approved it is never re-cut: anything merged later goes in the next train.
 
@@ -440,7 +438,7 @@ Comment the change on the **issue** while the card is in **In Test** (e.g. "the 
 `support-agent.sh`'s accept-signal classifier requires:
 
 - The reporter's address matches `reporter-email` from the issue body footer (no impersonation via cc/bcc).
-- The card is in one of the two transitionable states (`status:plan-review` → `status:in-progress`, or `status:released` → `status:done`).
+- The card is in Plan Review (`status:plan-review` → `status:in-progress`).
 - The reply text reads as accept-intent ("go ahead", "ship it", "thanks", `[ACCEPT]`, `[GO]`).
 
 Check `logs/support/support-agent-*.log` for the per-thread classification line. If the classifier flagged the reply as non-accept-intent (e.g. it mentioned a new direction), the agent treated the reply as a fresh comment and the card stays where it is — drag it manually if needed.

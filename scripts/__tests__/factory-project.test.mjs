@@ -610,7 +610,7 @@ describe("exportStatuses (mocked gh)", () => {
     const pages = [
       page(
         [
-          itemNode("PVTI_c", { __typename: "Issue", number: 30 }, "Done"),
+          itemNode("PVTI_c", { __typename: "Issue", number: 30 }, "Released"),
           itemNode("PVTI_d", { __typename: "DraftIssue" }, "Backlog"),
         ],
         "CUR_1",
@@ -654,7 +654,7 @@ describe("exportStatuses (mocked gh)", () => {
     let n = 0;
     lib._setExecFileForTests(async () => {
       n += 1;
-      return page([itemNode(`PVTI_${n}`, { __typename: "Issue", number: n }, "Done")], `C${n}`);
+      return page([itemNode(`PVTI_${n}`, { __typename: "Issue", number: n }, "Released")], `C${n}`);
     });
     await assert.rejects(() => lib.exportStatuses("PVT_xyz"), /refusing to return an incomplete/);
   });

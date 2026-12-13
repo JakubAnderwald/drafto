@@ -1095,7 +1095,7 @@ describe("housekeeping and stop", () => {
   it("stops a run whose card left Testing / In Test, keeping the attempt spent", async () => {
     await start();
     h.alive.add(SUP_PID);
-    h.column = "Done";
+    h.column = "Released";
     const out = await runHousekeeping({ repoRoot: h.repoRoot }, h.deps);
     assert.equal(out.reason, "left-column");
     assert.equal(out.refund, "none");

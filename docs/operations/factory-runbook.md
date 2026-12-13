@@ -1613,7 +1613,7 @@ The support agent finds the factory checkout's state file by itself while the bu
 
 - [ ] The store-lanes PR and the release-train PR are merged, and the factory checkout has synced (`git -C /Volumes/DraftoFactory/drafto-factory log -1`).
 - [ ] One-time setup steps 1–4 are done.
-- [ ] **Cards in Released.** With the train on, Released means live in production. Cards already there have their web change live, but their native change may be on TestFlight only. Drag a card whose native change isn't in the stores to **On Beta**: the first train lists it, posts its "Now live" note and moves it back to Released. Drag the rest to **Done**. Either way the first train ships every app change since the bootstrap commits; On Beta only decides which cards it announces.
+- [ ] **Cards in Released.** With the train on, Released means live in production. Cards already there have their web change live, but their native change may be on TestFlight only. Drag a card whose native change isn't in the stores to **On Beta**: the first train lists it, posts its "Now live" note and moves it back to Released. Leave the rest in Released. Either way the first train ships every app change since the bootstrap commits; On Beta only decides which cards it announces.
 - [ ] **Migrations.** Every migration on `main` is pushed to prod before the first approval (see [migrations.md](./migrations.md#migrations-and-the-release-train)).
 - [ ] Step 5's dry run went through at least one cut, with the candidates and gates you expected.
 - [ ] Steps 6 and 7.
@@ -2299,7 +2299,7 @@ To rehearse a resume by hand, on a scratch card:
 5. Run the same command again. Change nothing in between: the resume conditions above all have to hold.
 6. In the same log, check for `Issue #<n>: resume session <id>` from the second run, with the same `<id>`. A `fresh session <id> (no resume: <reason>)` line means the drill failed, and the reason says why.
 7. Check that the second run appended to the same transcript: `ls -l ~/.claude/projects/*/<id>.jsonl` still shows one file, and it is larger than the size you noted in step 4.
-8. Move the scratch card to **Blocked** or **Done** (or Backlog): no mode reads those columns. Closing the issue too is fine. Closing it alone isn't enough: `--implement` picks cards by column, not by issue state. Ready, Planning, Plan Review, In Progress, In Review, Testing, In Test or Approved gets the card worked again: Ready is re-planned, and Approved merges its PR. Remove `factory-pause` from the cards you added it to in step 2, and leave it on the ones that already had it. Only then reload the job, so its first tick can't take the scratch card:
+8. Move the scratch card to **Blocked** or **Released** (or Backlog): no mode reads those columns. Closing the issue too is fine. Closing it alone isn't enough: `--implement` picks cards by column, not by issue state. Ready, Planning, Plan Review, In Progress, In Review, Testing, In Test or Approved gets the card worked again: Ready is re-planned, and Approved merges its PR. Remove `factory-pause` from the cards you added it to in step 2, and leave it on the ones that already had it. Only then reload the job, so its first tick can't take the scratch card:
 
    ```bash
    launchctl load ~/Library/LaunchAgents/eu.drafto.factory.plist

@@ -113,21 +113,21 @@ Everything in `CLAUDE.md` applies to both modes. These are the rules that differ
 
 **Handing a card to the factory.** Commit and push everything first: unpushed commits make the factory's worktree diverge, and its implement stage then blocks the card. Then run `drive-issue.mjs release <n> --to <Column> --note "<state, what's left>"`.
 
-| Hand back to                        | Needs            | The factory then                                                            |
-| ----------------------------------- | ---------------- | --------------------------------------------------------------------------- |
-| Ready                               | —                | plans it (spec gate first)                                                  |
-| Plan Review                         | —                | waits for your board drag; your comments trigger a replan                   |
-| In Progress                         | the plan comment | implements the plan on `factory/issue-<n>` (see below for an oversize plan) |
-| In Review                           | plan + open PR   | fixes CI and threads, runs its code review, hands on                        |
-| Testing                             | plan + open PR   | runs its verification lanes                                                 |
-| In Test                             | plan + open PR   | waits for your board drag; actionable comments trigger a revision           |
-| Approved                            | plan + open PR   | runs `--release`: gates, merge, betas (train on: On Beta, no betas)         |
-| On Beta                             | merged PR        | release train on: waits for the train, which ships it to Released           |
-| Released / Done / Blocked / Backlog | —                | nothing                                                                     |
+| Hand back to                 | Needs            | The factory then                                                            |
+| ---------------------------- | ---------------- | --------------------------------------------------------------------------- |
+| Ready                        | —                | plans it (spec gate first)                                                  |
+| Plan Review                  | —                | waits for your board drag; your comments trigger a replan                   |
+| In Progress                  | the plan comment | implements the plan on `factory/issue-<n>` (see below for an oversize plan) |
+| In Review                    | plan + open PR   | fixes CI and threads, runs its code review, hands on                        |
+| Testing                      | plan + open PR   | runs its verification lanes                                                 |
+| In Test                      | plan + open PR   | waits for your board drag; actionable comments trigger a revision           |
+| Approved                     | plan + open PR   | runs `--release`: gates, merge, betas (train on: On Beta, no betas)         |
+| On Beta                      | merged PR        | release train on: waits for the train, which ships it to Released           |
+| Released / Blocked / Backlog | —                | nothing                                                                     |
 
 Oversize plans: a card handed back to In Progress before it has started, whose plan estimates `FACTORY_PLAN_OVERSIZE_LINES` (1,500) added lines or more, is sent back to Plan Review by the factory's oversize hold unless the issue has `oversize-approved` ([ADR-0103](../adr/0103-factory-oversize-hold.md)). Add the label first to have the factory run it as one PR, or split the card. A card that has started is never held: one with a `factory/issue-<n>` branch on origin (work pushed without a PR), a PR (open or closed), a worktree slot assigned to it, or an implement run or resume record in the factory's state (`implementSessionId`, `implementResumeSession`). The full rules are in the runbook's [oversize hold](../operations/factory-runbook.md#plan-size-and-the-oversize-label).
 
-Approvals: handing a card from a column before In Progress to In Progress or any later column (through Done) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, On Beta, Released or Done needs `approved` logged after the latest revision. With the release train on, Released is refused unless the card is already in Released or Done: a merged card goes to On Beta, and the train moves it on. This applies when the current column is one of the flow columns (Backlog through Done); `--force` never waives it.
+Approvals: handing a card from a column before In Progress to In Progress or any later column (through Released) needs `plan-approved` logged after the latest plan or replan. Handing it from a column before Approved to Approved, On Beta or Released needs `approved` logged after the latest revision. With the release train on, Released is refused unless the card is already in Released: a merged card goes to On Beta, and the train moves it on. This applies when the current column is one of the flow columns (Backlog through Released); `--force` never waives it.
 
 Planning can't be a handback target, even with `--force`: it is the factory's own transient column, so a card in Planning goes back to Ready. Releasing can't be one either: it is the release train's own column, and a merged card goes to On Beta (`move` refuses it too). `--force` waives only the plan, open-PR and merged-PR requirements and the release-train checks (a train state the session can't read, or the train off), never a missing approval. A `migration-approved` label whose SQL changed since the session's approval blocks the handback. If a card has lost its label without a handback entry (an older release), re-running `release` posts just the log.
 
@@ -136,7 +136,7 @@ The factory keeps its SHA-keyed state on the Mac mini. On a handed-back card it 
 ## Troubleshooting
 
 - **The factory worked a card you're driving.** Check that the label is exactly `driver:interactive` (`drive-issue.mjs status <n>` shows `driver: interactive`). A tick that started before the claim can still finish; see "Taking a card" above.
-- **The factory ignores a handed-back card.** Check that the label is gone. Then check that the card is in a polled column: Backlog, Released, Done and Blocked aren't polled. A card in In Review needs an open PR on `factory/issue-<n>`.
+- **The factory ignores a handed-back card.** Check that the label is gone. Then check that the card is in a polled column: Backlog, Released and Blocked aren't polled. A card in In Review needs an open PR on `factory/issue-<n>`.
 - **`claim` fails on the board.** The `gh` token needs `project` scope: run `gh auth refresh -s project`.
 - **`gates` says "migration order: check out the PR head locally first".** Run it from the worktree with the PR head checked out.
 - **The label doesn't exist yet.** Run `bash scripts/setup-factory-labels.sh`.
