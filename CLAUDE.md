@@ -139,6 +139,7 @@ Every module must follow SOLID:
 - Named exports only (no default exports except for Next.js pages/layouts, Next.js metadata routes such as `robots.ts` and `sitemap.ts`, and Expo Router route modules under `apps/mobile/app/`, which the router requires to default-export their screen)
 - Kebab-case file names (e.g., `user-profile.tsx`, not `UserProfile.tsx`)
 - Use `@/` import alias for all `src/` imports
+- Comments describe current behaviour and why; history goes in the commit message. No "used to", "as before" or "previously": a fresh session can't see what came before
 
 ## Design System (Enforced)
 
