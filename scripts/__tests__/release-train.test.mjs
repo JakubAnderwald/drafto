@@ -2020,6 +2020,23 @@ describe("next: releasing", () => {
     assert.equal(state.train.cardColumns[40], "Releasing", "not looked up again");
   });
 
+  it("leaves a paused or claimed card alone until the label comes off", async () => {
+    for (const label of ["factory-pause", "driver:interactive"]) {
+      const { w, state } = await releasing();
+      w.drag(40, "On Beta");
+      state.train.cardColumns = {};
+      w.issues.get(40).labels.push(label);
+      let r = await step(w, state);
+      assert.equal(w.status(40), "On Beta", label);
+      assert.match(r.logs.join("\n"), new RegExp(`#40 has ${label}; not moved to Releasing`));
+      r = await step(w, state);
+      assert.doesNotMatch(r.logs.join("\n"), /#40 has/, "logged once");
+      w.issues.get(40).labels = [];
+      await step(w, state);
+      assert.equal(w.status(40), "Releasing", label);
+    }
+  });
+
   it("keeps the cards in Releasing when an approved train blocks", async () => {
     const { w, state } = await releasing();
     state.train.state = "blocked";
@@ -2087,6 +2104,21 @@ describe("next: releasing", () => {
     assert.match(r.logs.join("\n"), /gave up announcing \/ closing #50 after 3 failures/);
     assert.equal(state.train, null);
     assert.equal(w.commentsOn(40).length, 1, "the card was announced once");
+  });
+
+  it("still moves a card it gave up announcing out of Releasing", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.commentThrows = new Set([40]);
+    for (let i = 0; i < 3; i++) await step(w, state);
+    assert.equal(state.train, null);
+    assert.equal(w.status(40), "Released", "no later train looks in Releasing");
   });
 });
 

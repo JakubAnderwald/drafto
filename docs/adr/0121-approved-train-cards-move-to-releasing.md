@@ -16,12 +16,12 @@ While a train is approved, its cards sit in **Releasing** next to the Release is
 
 - **One idempotent step.** `syncCardColumns` in `scripts/lib/release-train.mjs` runs at the end of every train tick, and after a dry run ends. It puts the train's cards (`train.cards`) in Releasing when the train is approved (`releasing`, or `blocked` after approval), and in On Beta otherwise.
 - **Recorded, not re-read.** `train.cardColumns` records the column each card was put in or found in, with On Beta for a card not listed. The step calls the board only for a card whose record differs from the column it should be in, so a settled train costs no board calls. A column query pages through the whole board, so the step never queries one.
-- **It never fights a person.** A card someone moved to a column other than On Beta or Releasing stays there, and is recorded so it isn't looked up again.
+- **It never fights a person.** A card someone moved to a column other than On Beta or Releasing stays there, and is recorded so it isn't looked up again. A card with `factory-pause` or an interactive session's `driver:interactive` claim isn't moved until the label comes off, like every other kill switch.
 - **Best effort.** A failed move is logged and retried on the next tick. It never holds the train or its store steps.
 - **Dry runs move no card.** They log the move once instead, as ADR-0109 requires.
 - **`reset-train` hands the cards back.** A train is collected from On Beta only, and only before approval, so a reset train's cards in Releasing would be orphaned. `reset-train` moves them back to On Beta before forgetting the train. When a move fails, its output names the cards to drag back by hand.
-- **The finish is unchanged.** `closeCard` already moves a card to Released from any column.
-- **Handbacks are unchanged.** Releasing stays a refused `drive-issue` handback and `move` target. Only the train puts cards there.
+- **The finish moves cards from any column.** `closeCard` already did. When the finish gives up on a card after its retries (an announcement that keeps failing), it still tries once to move the card to Released, because no later train looks in Releasing. Before this change such a card stayed in On Beta, and the next train collected it.
+- **Handbacks.** Releasing stays a refused `drive-issue` handback and `move` target: only the train puts cards there. A session that claimed a card already in Releasing can hand it back in place (`release <n>` without `--to`).
 
 The in-flight train needs no migration. A train approved before this change has no `cardColumns`, so its cards count as On Beta, and the first tick after the factory self-updates moves them to Releasing.
 

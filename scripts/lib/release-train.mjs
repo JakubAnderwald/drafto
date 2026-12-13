@@ -2173,8 +2173,10 @@ function cardColumnFor(train) {
 // Moves the train's cards to cardColumnFor(train). Board calls only for a card
 // whose recorded column (train.cardColumns, On Beta when unrecorded) differs,
 // so a settled train costs nothing per tick. A card a person moved anywhere
-// but On Beta or Releasing is left where it is. A failed move is logged and
-// tried again next tick; it never holds the train. A dry run moves no card.
+// but On Beta or Releasing is left where it is. A card held with
+// factory-pause or claimed by an interactive session (driver:interactive) is
+// left alone until the label comes off. A failed move is logged and tried
+// again next tick; it never holds the train. A dry run moves no card.
 async function syncCardColumns(train, ctx) {
   const want = cardColumnFor(train);
   train.cardColumns ??= {};
@@ -2189,9 +2191,20 @@ async function syncCardColumns(train, ctx) {
     );
     return;
   }
-  const { board } = ctx.deps;
+  const { board, github } = ctx.deps;
   for (const n of todo) {
     try {
+      const held = ((await github.issue(n))?.labels ?? []).find(
+        (l) => l === PAUSE_LABEL || l === INTERACTIVE_LABEL,
+      );
+      if (held) {
+        const key = `card-held:${n}:${held}:${want}`;
+        if (!train.markers[key]) {
+          train.markers[key] = ctx.iso();
+          ctx.log(`#${n} has ${held}; not moved to ${want} until it comes off`);
+        }
+        continue;
+      }
       const item = await board.itemFor(n);
       const from = item?.status ?? null;
       if (item?.itemId && from !== want && [COLUMN.onBeta, COLUMN.releasing].includes(from)) {
@@ -2247,6 +2260,16 @@ async function finishTrain(state, train, ctx) {
       const f = (train.finishFailures[n] = (train.finishFailures[n] ?? 0) + 1);
       if (f >= FINISH_MAX_FAILURES) {
         ctx.log(`ERROR: gave up announcing / closing #${n} after ${f} failures: ${err.message}`);
+        // No later train looks in Releasing: a card left there would stay.
+        if (train.cards.includes(n) && train.cardColumns?.[n] === COLUMN.releasing) {
+          try {
+            await closeCard(train, ctx, n);
+          } catch (e) {
+            ctx.log(
+              `ERROR: #${n} is left in Releasing; move it to Released by hand (${e.message})`,
+            );
+          }
+        }
         train.markers[key] = "gave-up";
       } else {
         pending++;
