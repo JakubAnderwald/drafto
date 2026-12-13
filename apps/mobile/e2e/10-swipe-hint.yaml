@@ -38,10 +38,16 @@ tags:
 
 - tapOn: "you@example.com"
 - inputText: ${E2E_TEST_EMAIL}
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn: "Your password"
 - inputText: "${typeof E2E_TEST_PASSWORD !== 'undefined' ? E2E_TEST_PASSWORD : MAESTRO_E2E_TEST_PASSWORD}"
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn:
     id: "login-button"
 

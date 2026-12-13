@@ -91,7 +91,9 @@ on run argv
   tell application "System Events" to tell process "DeviceHub"
     set target to missing value
     repeat with w in windows
-      if (name of w) starts with deviceName then
+      -- "<name> – iOS 27.2": the name in full, so "iPhone Duo" never picks
+      -- "iPhone Duo 2".
+      if (name of w) is deviceName or (name of w) starts with (deviceName & " – ") then
         set target to w
         exit repeat
       end if

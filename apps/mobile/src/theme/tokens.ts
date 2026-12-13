@@ -18,4 +18,4 @@ export {
   fontSizes,
 } from "@drafto/shared";
 export type { SemanticColors } from "@drafto/shared";
-export { layout } from "./layout";
+export { layout } from "@/theme/layout";

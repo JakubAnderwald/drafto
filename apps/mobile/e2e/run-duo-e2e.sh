@@ -60,6 +60,22 @@ UDID="${DUO_UDID:-$(xcrun simctl list devices available -j |
   echo "  xcodebuild -downloadPlatform iOS   (or Xcode → Settings → Components)" >&2
   exit 1
 }
+# DeviceHub knows a device only by its window name ("<name> – iOS 27.2"), so
+# the controls below need the selected simulator's name, and it must be unique.
+DUO_NAME="$(xcrun simctl list devices available -j | UDID="$UDID" node -e '
+const all = Object.values(JSON.parse(require("fs").readFileSync(0)).devices).flat();
+const me = all.find((x) => x.udid === process.env.UDID);
+if (!me) process.exit(3);
+if (all.filter((x) => x.name === me.name).length > 1) { process.stdout.write(me.name); process.exit(4); }
+process.stdout.write(me.name);
+')" || {
+  case $? in
+  3) echo "ERROR: no available simulator with UDID $UDID" >&2 ;;
+  4) echo "ERROR: more than one simulator is named '$DUO_NAME'; DeviceHub can't tell them apart. Rename one (xcrun simctl rename)." >&2 ;;
+  *) echo "ERROR: couldn't read the simulator list" >&2 ;;
+  esac
+  exit 1
+}
 xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl get_app_container "$UDID" "$APP_ID" > /dev/null 2>&1 || {
   echo "ERROR: Drafto isn't installed on the Duo ($UDID). Install a debug build first." >&2
@@ -125,24 +141,24 @@ check_display() {
 
 echo "=== iPhone Duo fold E2E (RUN_ID $RUN_ID, $UDID) ==="
 
-bash "$DUO_SIM" orientation portrait
-bash "$DUO_SIM" posture closed
+bash "$DUO_SIM" orientation portrait "$DUO_NAME"
+bash "$DUO_SIM" posture closed "$DUO_NAME"
 run_phase start
 check_display folded-editor "$OUTER_DISPLAY" "$OUTER_SIZES"
 
-bash "$DUO_SIM" posture open
+bash "$DUO_SIM" posture open "$DUO_NAME"
 check_display unfolded-upright-editor "$INNER_DISPLAY" "$INNER_UPRIGHT_SIZE"
 run_phase unfolded
 
-bash "$DUO_SIM" orientation landscape-left
+bash "$DUO_SIM" orientation landscape-left "$DUO_NAME"
 check_display unfolded-turned-editor "$INNER_DISPLAY" "$INNER_TURNED_SIZE"
 run_phase unfolded
 
-bash "$DUO_SIM" orientation portrait
-bash "$DUO_SIM" posture closed
+bash "$DUO_SIM" orientation portrait "$DUO_NAME"
+bash "$DUO_SIM" posture closed "$DUO_NAME"
 check_display refolded-editor "$OUTER_DISPLAY" "$OUTER_SIZES"
 run_phase folded
-check_display refolded-list "$OUTER_DISPLAY" "$OUTER_SIZES"
+check_display refolded-reopened "$OUTER_DISPLAY" "$OUTER_SIZES"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "=== FAILED: see the screenshots in $OUT_DIR ===" >&2

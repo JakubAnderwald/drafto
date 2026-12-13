@@ -19,7 +19,8 @@ tags:
 #   -e DUO_PHASE=unfolded  inner display: the same note, title and text, with
 #                          no reload
 #   -e DUO_PHASE=folded    folded again: the same note; type another line, it
-#                          saves, and the note is in its notebook's list
+#                          saves, the note is in its notebook's list, and
+#                          reopened it shows both lines
 #
 # Required env: -e RUN_ID=<timestamp> -e DUO_PHASE=<phase>
 # For the login: -e E2E_TEST_EMAIL=... and MAESTRO_E2E_TEST_PASSWORD in the
@@ -127,3 +128,11 @@ tags:
       - extendedWaitUntil:
           visible: ".*Note ${RUN_ID}.*"
           timeout: 10000
+      # Reopen it: both lines come back from the database, so the edit made
+      # after the fold was saved, not only shown ("Saved" can still describe
+      # the first line during the autosave debounce).
+      - tapOn: ".*Note ${RUN_ID}.*"
+      - extendedWaitUntil:
+          visible: ".*Body ${RUN_ID}.*"
+          timeout: 10000
+      - assertVisible: ".*Bold ${RUN_ID}.*"
