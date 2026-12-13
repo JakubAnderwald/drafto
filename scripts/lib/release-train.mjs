@@ -2164,13 +2164,14 @@ async function closeCard(train, ctx, n) {
   const st = await github.issue(n);
   if (st?.state === "OPEN") await github.close(n);
   const item = await board.itemFor(n);
-  if (item?.itemId && item.status !== COLUMN.released) {
-    await board.setStatus(item.itemId, COLUMN.released);
-    await syncStatusLabel(ctx, n, COLUMN.released, st?.labels ?? []);
-  }
+  if (!item?.itemId) return;
+  if (item.status !== COLUMN.released) await board.setStatus(item.itemId, COLUMN.released);
+  // Also when the board already shows Released: a retry after a failed swap
+  // repairs the label without moving the card again.
+  await syncStatusLabel(ctx, n, COLUMN.released, st?.labels ?? []);
 }
 
-// The column a train's cards belong in (ADR-0120): Releasing once the train
+// The column a train's cards belong in (ADR-0121): Releasing once the train
 // is approved, next to its Release issue (a block after approval keeps them
 // there), otherwise On Beta.
 function cardColumnFor(train) {

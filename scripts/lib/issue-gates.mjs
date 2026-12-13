@@ -30,7 +30,7 @@ export const STATUS_LABELS = Object.freeze({
   Approved: "status:approved",
   // The production release train (FACTORY_TRAIN): a merged card waits in On
   // Beta; the Release issue and its cards sit in Releasing while the train
-  // rolls out (ADR-0120).
+  // rolls out (ADR-0121).
   "On Beta": "status:on-beta",
   Releasing: "status:releasing",
   Released: "status:released",

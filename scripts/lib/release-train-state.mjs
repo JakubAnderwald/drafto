@@ -125,7 +125,7 @@ export function emptyTrain({ id = null, issue, itemId = null, openedAt, dryRun =
     cardTitles: {},
     // Card → the board column the train last put it in or found it in: "On
     // Beta", or "Releasing" while the train is approved (release-train.mjs
-    // syncCardColumns, ADR-0120). A card not listed is in On Beta.
+    // syncCardColumns, ADR-0121). A card not listed is in On Beta.
     cardColumns: {},
     supportIssues: [],
     supportTitles: {},

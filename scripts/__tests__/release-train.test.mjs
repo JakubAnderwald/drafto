@@ -2136,6 +2136,24 @@ describe("next: releasing", () => {
     assert.equal(w.commentsOn(40).length, 1, "the card was announced once");
   });
 
+  it("repairs a released card's label on the retry after a failed swap", async () => {
+    const { w, state } = await releasing();
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.labelThrows = new Set([40]);
+    await step(w, state);
+    assert.equal(w.status(40), "Released", "the move stands");
+    assert.ok(state.train, "the finish retries the card");
+    await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"]);
+    assert.equal(w.moves.filter(([n, s]) => n === 40 && s === "Released").length, 1);
+    assert.equal(w.commentsOn(40).length, 1, "announced once");
+  });
+
   it("still moves a card it gave up announcing out of Releasing", async () => {
     const { w, state } = await releasing();
     assert.equal(w.status(40), "Releasing");
