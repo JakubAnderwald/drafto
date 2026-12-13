@@ -189,7 +189,7 @@ export const HANDBACK_NEXT = Object.freeze({
   "On Beta":
     "it waits for the release train: the Release issue lists it, ships it to production once you approve that issue, posts a Now live note and moves the card to Released.",
   Releasing: "nothing (Releasing is the Release issue's column; cards never go there).",
-  Released: "nothing (the card is shipped and its issue closed).",
+  Released: "nothing (the card is shipped).",
   Blocked: "nothing until you move it out of Blocked.",
 });
 

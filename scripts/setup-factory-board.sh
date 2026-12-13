@@ -74,7 +74,7 @@ fi
 # On Beta and Releasing belong to the production release train (FACTORY_TRAIN):
 # a merged card waits in On Beta, and the Release issue sits in Releasing
 # while the stores and drafto.eu roll out. Released is the last column: the
-# card's issue is closed and, with the train on, its change is live in
+# card's PR is merged and, with the train on, its change is live in
 # production (ADR-0120). There is no Done column.
 STATUS_OPTIONS=(
   "Backlog"

@@ -53,7 +53,7 @@ The board has one custom Status field with thirteen values (On Beta and Releasin
 | Approved    | human / allowlisted | Authorise prod release. Migration and hosted-config gates enforced.        |
 | On Beta     | factory             | Train on: merged; waits for the release train. Release issue too.          |
 | Releasing   | factory             | Train on: the approved Release issue while it rolls out.                   |
-| Released    | factory             | Last column; issue closed. Merged + betas out; train on: in prod.          |
+| Released    | factory             | Last column. Merged + betas out; train on: live in production.             |
 | Blocked     | factory             | Spec incomplete, retry budget exhausted, parity violation, hard gate.      |
 
 The factory agent reads the Status field directly via the GitHub GraphQL API on each 5-min tick. It also writes a matching `status:*` label as a transition side-effect (for filtering on the Issues list); the labels are observability, not the agent's queue.
