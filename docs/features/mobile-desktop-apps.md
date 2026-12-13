@@ -18,29 +18,30 @@ Both link the same `@nozbe/watermelondb@0.28.x` native module and reuse the
 
 ## Code paths
 
-| Concern                            | Path                                                                                                                          |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Mobile package manifest            | `apps/mobile/package.json`                                                                                                    |
-| Mobile Expo config (iOS + Android) | `apps/mobile/app.config.ts`                                                                                                   |
-| Mobile app routes (expo-router)    | `apps/mobile/app/`                                                                                                            |
-| Mobile source tree                 | `apps/mobile/src/{components,db,hooks,lib,providers,screens,theme}/`                                                          |
-| Mobile Expo config plugins         | `apps/mobile/plugins/with-android-{optimizations,gradle-memory,signing}.js`, `with-ios-*.js`                                  |
-| Mobile local Expo modules          | `apps/mobile/modules/backup-exclusion/` (iOS only, autolinked from `./modules`)                                               |
-| Mobile Fastlane                    | `apps/mobile/fastlane/{Fastfile,Appfile,Matchfile,Pluginfile}`                                                                |
-| Mobile release-notes scripts       | `apps/mobile/scripts/{generate-release-notes.sh,post-release-notes.mjs}`                                                      |
-| Mobile tests                       | `apps/mobile/__tests__/{components,hooks,lib,performance,providers,screens}/`                                                 |
-| Mobile Maestro E2E                 | `apps/mobile/e2e/`                                                                                                            |
-| Desktop package manifest           | `apps/desktop/package.json`                                                                                                   |
-| Desktop Xcode workspace            | `apps/desktop/macos/Drafto.xcworkspace`                                                                                       |
-| Desktop native target              | `apps/desktop/macos/Drafto-macOS/` (AppDelegate, Info.plist, entitlements, menu manager, crypto)                              |
-| Desktop source tree                | `apps/desktop/src/{components,db,helpers,hooks,lib,screens}/` plus `App.tsx`, `navigation/`, `providers/`, `theme/`, `types/` |
-| Desktop Fastlane                   | `apps/desktop/fastlane/{Fastfile,Appfile,Matchfile,Pluginfile}`                                                               |
-| Desktop release-notes scripts      | `apps/desktop/scripts/{generate-release-notes.sh,post-release-notes.mjs}`                                                     |
-| Desktop tests                      | `apps/desktop/__tests__/{components,db,helpers,lib,screens}/`                                                                 |
-| Shared types and constants         | `packages/shared/src/`                                                                                                        |
-| Shared markdown converter (MCP)    | `packages/shared/src/editor/markdown-converter.ts`                                                                            |
-| Dev env (both apps)                | `apps/mobile/.env`, `apps/desktop/.env` (gitignored)                                                                          |
-| Prod env (both apps)               | `apps/mobile/.env.production`, `apps/desktop/.env.production` (gitignored)                                                    |
+| Concern                            | Path                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Mobile package manifest            | `apps/mobile/package.json`                                                                                                        |
+| Mobile Expo config (iOS + Android) | `apps/mobile/app.config.ts`                                                                                                       |
+| Mobile app routes (expo-router)    | `apps/mobile/app/`                                                                                                                |
+| Mobile source tree                 | `apps/mobile/src/{components,db,hooks,lib,providers,screens,theme}/`                                                              |
+| Mobile Expo config plugins         | `apps/mobile/plugins/with-android-{optimizations,gradle-memory,signing}.js`, `with-ios-*.js`                                      |
+| Mobile local Expo modules          | `apps/mobile/modules/backup-exclusion/` (iOS only, autolinked from `./modules`)                                                   |
+| Mobile Fastlane                    | `apps/mobile/fastlane/{Fastfile,Appfile,Matchfile,Pluginfile}`                                                                    |
+| Mobile release-notes scripts       | `apps/mobile/scripts/{generate-release-notes.sh,post-release-notes.mjs}`                                                          |
+| Mobile tests                       | `apps/mobile/__tests__/{components,hooks,lib,performance,providers,screens}/`                                                     |
+| Mobile Maestro E2E                 | `apps/mobile/e2e/`                                                                                                                |
+| Mobile wide-window layout          | `apps/mobile/src/theme/layout.ts`, `src/hooks/use-{layout-width,readable-layout}.ts`, `src/components/layout/readable-column.tsx` |
+| Desktop package manifest           | `apps/desktop/package.json`                                                                                                       |
+| Desktop Xcode workspace            | `apps/desktop/macos/Drafto.xcworkspace`                                                                                           |
+| Desktop native target              | `apps/desktop/macos/Drafto-macOS/` (AppDelegate, Info.plist, entitlements, menu manager, crypto)                                  |
+| Desktop source tree                | `apps/desktop/src/{components,db,helpers,hooks,lib,screens}/` plus `App.tsx`, `navigation/`, `providers/`, `theme/`, `types/`     |
+| Desktop Fastlane                   | `apps/desktop/fastlane/{Fastfile,Appfile,Matchfile,Pluginfile}`                                                                   |
+| Desktop release-notes scripts      | `apps/desktop/scripts/{generate-release-notes.sh,post-release-notes.mjs}`                                                         |
+| Desktop tests                      | `apps/desktop/__tests__/{components,db,helpers,lib,screens}/`                                                                     |
+| Shared types and constants         | `packages/shared/src/`                                                                                                            |
+| Shared markdown converter (MCP)    | `packages/shared/src/editor/markdown-converter.ts`                                                                                |
+| Dev env (both apps)                | `apps/mobile/.env`, `apps/desktop/.env` (gitignored)                                                                              |
+| Prod env (both apps)               | `apps/mobile/.env.production`, `apps/desktop/.env.production` (gitignored)                                                        |
 
 ## Related ADRs
 
@@ -51,6 +52,18 @@ Both link the same `@nozbe/watermelondb@0.28.x` native module and reuse the
 - [0062 — Desktop PKCE Draws From a Native CSPRNG](../adr/0062-desktop-pkce-native-csprng.md) (in-project native modules)
 - [0087 — Android Navigation Bar Follows the In-App Theme](../adr/0087-android-navigation-bar-follows-in-app-theme.md)
 - [0107 — Mobile Attachment Cache Excluded from Device Backups](../adr/0107-mobile-attachment-cache-excluded-from-backups.md) (mobile's first local Expo module)
+- [0119 — Mobile Wide-Window Layout and the iOS 27.1 SDK Floor for iPhone Duo](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)
+
+## Window sizes (iPad, iPhone Duo)
+
+The mobile app sizes its layout from the window's width, not the device type ([ADR-0119](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)). Below 600 pt it is the phone layout. From 600 pt (an iPad, the iPhone Duo's inner display, an Android tablet) the lists, settings and the editor's title and body sit in a centred column of at most 720 pt, and the auth forms in one of 400 pt; headers, the tab bar, the toolbar and full-width bars keep full-width backgrounds. The width comes from the safe-area frame, and it changes only style values, so folding or unfolding a Duo re-flows the open screen without remounting it. `Dimensions.get()` is banned in app code by a lint rule. Both Duo displays keep a strip for a floating status pill, which iOS reports as a side safe-area inset (84 pt on the right of the outer display); the same column style keeps the screens' content, the FAB and the toasts out of it, and the editor's `OffsetAwareKeyboardAvoidingView` keeps the toolbar on the keyboard when the inner display turns with the keyboard up. iOS builds must use the iOS 27.1+ SDK, or the app is letterboxed on the Duo's inner display: the Fastfile's `assert_ios_sdk!` enforces it.
+
+| Device                    | Window (pt)                                | Layout |
+| ------------------------- | ------------------------------------------ | ------ |
+| iPhone 17 Pro Max         | 440 × 956                                  | phone  |
+| iPhone Duo, outer display | 466 × 678                                  | phone  |
+| iPhone Duo, inner display | 951 × 669 held upright, 669 × 951 sideways | wide   |
+| iPad Pro 13-inch          | 1032 × 1376                                | wide   |
 
 ## Cross-platform notes
 

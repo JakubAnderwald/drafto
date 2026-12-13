@@ -6,6 +6,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useTheme } from "@/providers/theme-provider";
 import { useSearch } from "@/hooks/use-search";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { ReadableColumn } from "@/components/layout/readable-column";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
@@ -21,9 +23,11 @@ export default function SearchScreen() {
   // A stack screen on Android and a sheet on iOS, both without a tab bar: pad
   // the last result clear of the navigation bar or home indicator.
   const { bottom: bottomInset } = useSafeAreaInsets();
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
   const listContentStyle = useMemo(
-    () => [styles.list, { paddingBottom: spacing.sm + bottomInset }],
-    [styles.list, bottomInset],
+    () => [styles.list, { paddingBottom: spacing.sm + bottomInset }, columnStyle],
+    [styles.list, bottomInset, columnStyle],
   );
 
   const renderResult = useCallback(
@@ -52,15 +56,19 @@ export default function SearchScreen() {
 
   return (
     <View style={styles.container}>
-      <TextInput
-        style={styles.searchInput}
-        placeholder="Search notes and notebooks..."
-        placeholderTextColor={semantic.fgSubtle}
-        value={query}
-        onChangeText={setQuery}
-        autoFocus
-        returnKeyType="search"
-      />
+      <View style={styles.searchBar}>
+        <ReadableColumn>
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search notes and notebooks..."
+            placeholderTextColor={semantic.fgSubtle}
+            value={query}
+            onChangeText={setQuery}
+            autoFocus
+            returnKeyType="search"
+          />
+        </ReadableColumn>
+      </View>
       {loading && trimmedQuery ? (
         <ListSkeleton variant="note" />
       ) : results.length === 0 && trimmedQuery ? (
@@ -90,14 +98,16 @@ const createStyles = (semantic: SemanticColors) =>
       flex: 1,
       backgroundColor: semantic.bgSubtle,
     },
+    searchBar: {
+      backgroundColor: semantic.bg,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: semantic.border,
+    },
     searchInput: {
       fontSize: fontSizes.xl,
       color: semantic.fg,
-      backgroundColor: semantic.bg,
       paddingVertical: spacing.md,
       paddingHorizontal: spacing.lg,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: semantic.border,
     },
     list: {
       paddingVertical: spacing.sm,

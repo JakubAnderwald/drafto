@@ -1,9 +1,17 @@
 import React from "react";
-import { Alert, KeyboardAvoidingView, StyleSheet, AccessibilityInfo, Platform } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  Alert,
+  KeyboardAvoidingView,
+  ScrollView,
+  StyleSheet,
+  AccessibilityInfo,
+  Platform,
+} from "react-native";
+import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
 import LoginScreen from "../../app/(auth)/login";
+import { layout } from "@/theme/tokens";
 import { OfflineBannerHeightContext } from "@/hooks/use-offline-banner-height";
 import {
   ACCOUNT_DELETED_MESSAGE,
@@ -347,5 +355,45 @@ describe("LoginScreen — VoiceOver announcements (PrimeTestLab 11035 review)", 
       expect(getByTestId("login-error").props.accessibilityLiveRegion).toBe("polite");
     });
     expect(announce).not.toHaveBeenCalled();
+  });
+
+  describe("wide window (iPad, iPhone Duo unfolded; ADR-0119)", () => {
+    const mockedFrame = jest.mocked(useSafeAreaFrame);
+    const setWidth = (width: number) =>
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width, height: 900 });
+
+    afterEach(() => {
+      mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: 844 }));
+    });
+
+    it("sits in a narrow centred column on the unfolded display", () => {
+      setWidth(669);
+      const { UNSAFE_getByType } = render(<LoginScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(ScrollView).props.contentContainerStyle);
+      expect(content).toEqual(
+        expect.objectContaining({ maxWidth: layout.formMaxWidth, alignSelf: "center" }),
+      );
+    });
+
+    it("keeps the phone form on the folded display", () => {
+      setWidth(466);
+      const { UNSAFE_getByType } = render(<LoginScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(ScrollView).props.contentContainerStyle);
+      expect(content.maxWidth).toBeUndefined();
+    });
+
+    it("keeps the typed email across a fold", () => {
+      setWidth(669);
+      const ui = () => <LoginScreen />;
+      const { getByPlaceholderText, rerender } = render(ui());
+      fireEvent.changeText(getByPlaceholderText("you@example.com"), "me@example.com");
+
+      setWidth(466);
+      rerender(ui());
+
+      expect(getByPlaceholderText("you@example.com").props.value).toBe("me@example.com");
+    });
   });
 });

@@ -1,0 +1,76 @@
+appId: eu.drafto.mobile
+---
+# iPhone Duo inner-display screenshots: driven by generate-ios.sh, not part of
+# the E2E suite. Read-only on the App Review demo account.
+#
+# Maestro taps only on the Duo's OUTER display, and its screenshots show only
+# that one, so this flow takes no screenshot: run folded, it opens one screen
+# and stops there. generate-ios.sh then unfolds the simulator, captures the
+# inner display with `simctl io --display`, and folds it again. The screen
+# stays put across the unfold (ADR-0119).
+#
+# Runs after app-store.yaml on the same simulator, which leaves the review
+# account signed in and the swipe hints dismissed.
+#
+# Env (passed by generate-ios.sh):
+#   SHOT       notebooks | notes | editor | search | settings
+#   NOTEBOOK   notebook to open
+#   NOTE       note to open in the editor
+#   QUERY      search query
+
+- launchApp
+- extendedWaitUntil:
+    visible: "Log In|.*${NOTEBOOK}.*"
+    timeout: 60000
+- assertNotVisible:
+    text: "Log In"
+    label: "Signed out: run app-store.yaml on this simulator first"
+- waitForAnimationToEnd
+
+# --- notes, editor: into the notebook ---
+- runFlow:
+    when:
+      true: ${SHOT == 'notes' || SHOT == 'editor'}
+    commands:
+      - tapOn: ".*${NOTEBOOK}.*"
+      - extendedWaitUntil:
+          visible: ".*${NOTE}.*"
+          timeout: 15000
+      - waitForAnimationToEnd
+
+# --- editor: open the note ---
+- runFlow:
+    when:
+      true: ${SHOT == 'editor'}
+    commands:
+      - tapOn: ".*${NOTE}.*"
+      - extendedWaitUntil:
+          visible: ".*${NOTE}.*"
+          timeout: 15000
+      # The editor is a WebView; give it time to render the note body.
+      - waitForAnimationToEnd:
+          timeout: 5000
+      - hideKeyboard
+
+# --- search ---
+- runFlow:
+    when:
+      true: ${SHOT == 'search'}
+    commands:
+      - tapOn:
+          id: "search-button"
+      - extendedWaitUntil:
+          visible: "Search notes and notebooks..."
+          timeout: 10000
+      - tapOn: "Search notes and notebooks..."
+      - inputText: ${QUERY}
+      - hideKeyboard
+      - waitForAnimationToEnd
+
+# --- settings ---
+- runFlow:
+    when:
+      true: ${SHOT == 'settings'}
+    commands:
+      - tapOn: "Settings, tab.*"
+      - waitForAnimationToEnd

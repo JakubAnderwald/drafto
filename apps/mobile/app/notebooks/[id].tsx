@@ -21,7 +21,9 @@ import { useNotebookName } from "@/hooks/use-notebook-name";
 import { useHaptics } from "@/hooks/use-haptics";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { generateId } from "@/lib/generate-id";
+import { ReadableColumn } from "@/components/layout/readable-column";
 import { SwipeableRow } from "@/components/swipeable-row";
 import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
 import { ListSkeleton } from "@/components/ui/skeleton";
@@ -54,9 +56,11 @@ export default function NotesListScreen() {
   // its resting padding. useFabLayout adds the system-bar inset only off the
   // tab navigator, whose tab bar already takes it.
   const { listPaddingBottom } = useFabLayout(!creating);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
   const listContentStyle = useMemo(
-    () => [styles.list, { paddingBottom: listPaddingBottom }],
-    [styles.list, listPaddingBottom],
+    () => [styles.list, { paddingBottom: listPaddingBottom }, columnStyle],
+    [styles.list, listPaddingBottom, columnStyle],
   );
 
   const handleCreate = async () => {
@@ -248,31 +252,33 @@ export default function NotesListScreen() {
       {header}
       {creating && (
         <View style={styles.createBar}>
-          <TextInput
-            style={[styles.input, styles.createInput]}
-            placeholder="Note title (optional)"
-            placeholderTextColor={semantic.fgSubtle}
-            value={newTitle}
-            onChangeText={setNewTitle}
-            autoFocus
-            autoCorrect={false}
-            autoComplete="off"
-            onSubmitEditing={handleCreate}
-            returnKeyType="done"
-          />
-          <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
-            <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
-          </Pressable>
-          <Pressable
-            testID="close"
-            onPress={() => {
-              setCreating(false);
-              setNewTitle("");
-            }}
-            style={styles.iconButton}
-          >
-            <Ionicons name="close" size={22} color={semantic.fgMuted} />
-          </Pressable>
+          <ReadableColumn style={styles.createRow}>
+            <TextInput
+              style={[styles.input, styles.createInput]}
+              placeholder="Note title (optional)"
+              placeholderTextColor={semantic.fgSubtle}
+              value={newTitle}
+              onChangeText={setNewTitle}
+              autoFocus
+              autoCorrect={false}
+              autoComplete="off"
+              onSubmitEditing={handleCreate}
+              returnKeyType="done"
+            />
+            <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
+              <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
+            </Pressable>
+            <Pressable
+              testID="close"
+              onPress={() => {
+                setCreating(false);
+                setNewTitle("");
+              }}
+              style={styles.iconButton}
+            >
+              <Ionicons name="close" size={22} color={semantic.fgMuted} />
+            </Pressable>
+          </ReadableColumn>
         </View>
       )}
 
@@ -371,13 +377,15 @@ const createStyles = (semantic: SemanticColors) =>
       color: semantic.fg,
     },
     createBar: {
-      flexDirection: "row",
-      alignItems: "center",
       paddingHorizontal: spacing.lg,
       paddingVertical: spacing.md,
       backgroundColor: semantic.bg,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: semantic.border,
+    },
+    createRow: {
+      flexDirection: "row",
+      alignItems: "center",
     },
     createInput: {
       flex: 1,

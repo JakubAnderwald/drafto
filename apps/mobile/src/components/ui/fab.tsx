@@ -80,7 +80,12 @@ export function useFabLayout(fabVisible = true): FabLayout {
 export function Fab({ onPress, accessibilityLabel, testID, icon = "add" }: FabProps) {
   const { semantic } = useTheme();
   const { fabBottom } = useFabLayout();
-  const offset = useMemo(() => ({ bottom: fabBottom }), [fabBottom]);
+  // Clear of a right safe-area inset (the iPhone Duo's status-pill strip).
+  const { right: rightInset } = useSafeAreaInsets();
+  const offset = useMemo(
+    () => ({ bottom: fabBottom, right: FAB_MARGIN + rightInset }),
+    [fabBottom, rightInset],
+  );
 
   return (
     <Pressable

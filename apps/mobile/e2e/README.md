@@ -64,7 +64,7 @@ maestro test apps/mobile/e2e/ios-only/ --platform ios -e RUN_ID=$(date +%s) \
 
 Maestro runs a folder's flows in no fixed order, and some of them leave the device signed out (`android-only/07-auth-callback-link.yaml` starts clean and stays on Log In). So each platform flow that needs a session either starts through `helpers/sign-in-if-needed.yaml`, which signs in only when the app shows Log In, or has a sign-in of its own. Run on its own on a signed-in device, such a flow needs no account variables, and on a signed-out one it fails fast without them. A folder run of `android-only/` always needs them, because 07 signs the device out. To keep the password off the command line that `ps` shows, export `MAESTRO_E2E_TEST_PASSWORD` instead of passing `-e E2E_TEST_PASSWORD` (Maestro hands `MAESTRO_*` shell variables to flows). `apps/mobile/__tests__/unit/e2e-platform-flows-sign-in.test.ts` fails for a new platform flow that uses the app without one of these.
 
-A folder run also picks up the report 10668 flows below. Their pass/fail is a host check the folder run doesn't do, and the iOS offline ones need the Mac offline between phases, so add `--exclude-tags qa-10668,requires-host-offline` and run them through their runner.
+A folder run also picks up the report 10668 flows below. Their pass/fail is a host check the folder run doesn't do, and the iOS offline ones need the Mac offline between phases. The iPhone Duo flow (`ios-only/11-duo-fold.yaml`, tag `iphone-duo`) runs in phases around folds that only its runner makes. So add `--exclude-tags qa-10668,requires-host-offline,iphone-duo` and run them through their runners.
 
 ### PrimeTestLab report 10668 flows
 
@@ -189,3 +189,13 @@ The main navigation difference between platforms:
 ## App Store screenshots
 
 `../store/screenshots/app-store.yaml` is not part of this suite. It is the Maestro flow behind `pnpm store:screenshots:ios`, which signs in as the App Review demo account. See `docs/operations/builds-and-releases.md` → "App Store screenshots".
+
+## iPhone Duo fold / unfold (`run-duo-e2e.sh`)
+
+`ios-only/11-duo-fold.yaml` runs only through `run-duo-e2e.sh`, which folds and unfolds the iPhone Duo simulator between the flow's phases with `duo-sim.sh` (DeviceHub's posture and orientation controls) and checks each display's screenshot with the `fills-screen` check in `scripts/lib/maestro-layout-checks.mjs`:
+
+```bash
+bash apps/mobile/e2e/run-duo-e2e.sh   # DUO_UDID=… to pick a simulator, OUT_DIR=… for the screenshots
+```
+
+It needs the iOS 27.1+ simulator runtime, a debug build on the Duo with Metro running, an unlocked Mac with DeviceHub showing the Duo, Accessibility access for the terminal, and `apps/web/.env.local` for the E2E account. Maestro taps and captures only the Duo's outer display, so the flow types folded and only asserts unfolded. See `docs/architecture/testing.md` → "iPhone Duo simulator".

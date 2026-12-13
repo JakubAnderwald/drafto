@@ -15,7 +15,8 @@ import { useOfflineBannerHeight } from "@/hooks/use-offline-banner-height";
 import { useErrorAnnouncement } from "@/hooks/use-error-announcement";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/providers/theme-provider";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { Button } from "@/components/ui/button";
@@ -25,6 +26,8 @@ import { PasswordInput } from "@/components/ui/password-input";
 export default function SignupScreen() {
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The form sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // The keyboard is in window coordinates, so the offset is everything above this
   // view: the header (kept for its Back button) and, while offline, the banner below it.
   const keyboardOffset = useHeaderHeight() + useOfflineBannerHeight();
@@ -115,7 +118,10 @@ export default function SignupScreen() {
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.container, columnStyle]}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={styles.title}>Sign Up</Text>
         <Text style={styles.subtitle}>Create your Drafto account</Text>
 

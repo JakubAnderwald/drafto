@@ -27,8 +27,10 @@ import { useNotebooks } from "@/hooks/use-notebooks";
 import { useHaptics } from "@/hooks/use-haptics";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { generateId } from "@/lib/generate-id";
 import { DuplicateNotebookNameError, assertNotebookNameFree } from "@/lib/data/notebook-name-guard";
+import { ReadableColumn } from "@/components/layout/readable-column";
 import { SwipeableRow } from "@/components/swipeable-row";
 import { NotebookListRow } from "@/components/notebook-list-row";
 import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
@@ -63,9 +65,11 @@ export default function NotebooksScreen() {
   // its resting padding. useFabLayout adds the system-bar inset only off the
   // tab navigator, whose tab bar already takes it.
   const { listPaddingBottom } = useFabLayout(!creating);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
   const listContentStyle = useMemo(
-    () => [styles.list, { paddingBottom: listPaddingBottom }],
-    [styles.list, listPaddingBottom],
+    () => [styles.list, { paddingBottom: listPaddingBottom }, columnStyle],
+    [styles.list, listPaddingBottom, columnStyle],
   );
 
   const handleCreate = async () => {
@@ -332,38 +336,40 @@ export default function NotebooksScreen() {
     <View style={styles.container}>
       {creating && (
         <View style={styles.createBar}>
-          <View style={styles.inputRow}>
-            <TextInput
-              testID="notebook-name-input"
-              style={[styles.input, styles.createInput]}
-              placeholder="Notebook name"
-              placeholderTextColor={semantic.fgSubtle}
-              value={newName}
-              onChangeText={changeNewName}
-              autoFocus
-              autoCorrect={false}
-              autoComplete="off"
-              maxLength={MAX_NOTEBOOK_NAME_LENGTH}
-              onSubmitEditing={handleCreate}
-              submitBehavior="submit"
-              returnKeyType="done"
-            />
-            <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
-              <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
-            </Pressable>
-            <Pressable
-              testID="close"
-              onPress={() => {
-                setCreating(false);
-                setNewName("");
-                setCreateError(null);
-              }}
-              style={styles.iconButton}
-            >
-              <Ionicons name="close" size={22} color={semantic.fgMuted} />
-            </Pressable>
-          </View>
-          {renderNameError(createError)}
+          <ReadableColumn>
+            <View style={styles.inputRow}>
+              <TextInput
+                testID="notebook-name-input"
+                style={[styles.input, styles.createInput]}
+                placeholder="Notebook name"
+                placeholderTextColor={semantic.fgSubtle}
+                value={newName}
+                onChangeText={changeNewName}
+                autoFocus
+                autoCorrect={false}
+                autoComplete="off"
+                maxLength={MAX_NOTEBOOK_NAME_LENGTH}
+                onSubmitEditing={handleCreate}
+                submitBehavior="submit"
+                returnKeyType="done"
+              />
+              <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
+                <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
+              </Pressable>
+              <Pressable
+                testID="close"
+                onPress={() => {
+                  setCreating(false);
+                  setNewName("");
+                  setCreateError(null);
+                }}
+                style={styles.iconButton}
+              >
+                <Ionicons name="close" size={22} color={semantic.fgMuted} />
+              </Pressable>
+            </View>
+            {renderNameError(createError)}
+          </ReadableColumn>
         </View>
       )}
 

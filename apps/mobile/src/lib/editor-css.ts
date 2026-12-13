@@ -1,6 +1,6 @@
 import { buildAttachmentCardCss } from "@drafto/shared";
 
-import { spacing } from "@/theme/tokens";
+import { layout, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
 // The note body uses the same font stack as the desktop editor. Without it the
@@ -16,6 +16,19 @@ export const EDITOR_FONT_CSS = `body, .ProseMirror { font-family: -apple-system,
  * keyboard).
  */
 export const EDITOR_LAYOUT_CSS = `.ProseMirror { padding-left: ${spacing.lg}px; padding-right: ${spacing.lg}px; }`;
+
+/**
+ * Holds the note body in a centred column no wider than
+ * `layout.readableMaxWidth` (ADR-0119), so lines stay readable on a wide
+ * window: an iPad, or an iPhone Duo unfolded and held sideways. It is inert on
+ * a phone, where the WebView is narrower than the cap. The cap leaves room for
+ * the `EDITOR_LAYOUT_CSS` gutter, so the column with its gutter is exactly
+ * `readableMaxWidth` wide and the text lines up with the title field, which
+ * the screen holds in a column of that width. Only the width is set: the box
+ * model is left alone, since TenTap owns `padding-bottom`. A WebView resize (a
+ * fold or an unfold) re-flows the column with no reload.
+ */
+export const EDITOR_COLUMN_CSS = `.ProseMirror { max-width: ${layout.readableMaxWidth - 2 * spacing.lg}px; margin-left: auto; margin-right: auto; }`;
 
 /**
  * Colour rules for the TenTap WebView. The WebView's default stylesheet renders
@@ -41,5 +54,5 @@ blockquote { border-left: 3px solid ${semantic.borderStrong}; padding-left: 1rem
  * the colours survive a WebView reload — a post-load `injectCSS` alone does not.
  */
 export function buildEditorCss(semantic: SemanticColors, isDark: boolean): string {
-  return `${EDITOR_FONT_CSS}\n${EDITOR_LAYOUT_CSS}\n${buildEditorColorCss(semantic, isDark)}`;
+  return `${EDITOR_FONT_CSS}\n${EDITOR_LAYOUT_CSS}\n${EDITOR_COLUMN_CSS}\n${buildEditorColorCss(semantic, isDark)}`;
 }

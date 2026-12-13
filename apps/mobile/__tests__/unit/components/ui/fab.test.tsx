@@ -83,6 +83,16 @@ describe("Fab", () => {
     expect(style.position).toBe("absolute");
   });
 
+  it("clears a right safe-area inset (the iPhone Duo's status-pill strip)", () => {
+    mockedInsets.mockReturnValue({ top: 0, bottom: 34, left: 0, right: 84 });
+
+    const { getByTestId } = render(
+      <Fab testID="fab" accessibilityLabel="New note" onPress={jest.fn()} />,
+    );
+
+    expect(fabStyle(getByTestId).right).toBe(FAB_MARGIN + 84);
+  });
+
   it("is an accessible button that calls onPress", () => {
     const onPress = jest.fn();
     const { getByRole } = render(

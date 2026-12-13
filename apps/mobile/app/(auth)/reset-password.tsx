@@ -18,7 +18,8 @@ import { useOfflineBannerHeight } from "@/hooks/use-offline-banner-height";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/providers/auth-provider";
 import { useTheme } from "@/providers/theme-provider";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
 const MIN_PASSWORD_LENGTH = 6;
@@ -30,6 +31,8 @@ const EXPIRED_MESSAGE =
 export default function ResetPasswordScreen() {
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The form sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // No header above this screen, so it keeps its own content clear of the status bar.
   const { top: topInset } = useSafeAreaInsets();
   const messageInset = { paddingTop: topInset + spacing["2xl"] };
@@ -185,7 +188,10 @@ export default function ResetPasswordScreen() {
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       keyboardVerticalOffset={offlineBannerHeight}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[styles.container, columnStyle]}
+        keyboardShouldPersistTaps="handled"
+      >
         <Text style={styles.title}>Reset Password</Text>
         <Text style={styles.subtitle}>Choose a new password for your Drafto account</Text>
 

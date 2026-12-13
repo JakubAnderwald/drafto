@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useMemo } from "react";
-import {
-  View,
-  TextInput,
-  Text,
-  Pressable,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-} from "react-native";
+import { View, TextInput, Text, Pressable, StyleSheet, Platform } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,6 +10,8 @@ import { useTheme } from "@/providers/theme-provider";
 import { useNote } from "@/hooks/use-note";
 import { useKeyboardVisible } from "@/hooks/use-keyboard-visible";
 import { useKeyboardVerticalOffset } from "@/hooks/use-keyboard-vertical-offset";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { OffsetAwareKeyboardAvoidingView } from "@/components/layout/offset-aware-keyboard-avoiding-view";
 import { useOfflineBannerHeight } from "@/hooks/use-offline-banner-height";
 import { NoteEditor } from "@/components/editor/note-editor";
 import { ImageRenderStatus } from "@/components/editor/image-render-status";
@@ -191,6 +185,10 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   const keyboardOffset = useKeyboardVerticalOffset(headerHeight + offlineBannerHeight);
   const insets = useSafeAreaInsets();
   const isKeyboardUp = useKeyboardVisible();
+  // On a wide window the title sits in the same centred column as the body
+  // (EDITOR_COLUMN_CSS). Style only: a fold or an unfold never remounts the
+  // title field or the editor WebView (ADR-0119).
+  const { columnStyle, sideInsetStyle } = useReadableLayout();
   const [title, setTitle] = useState(initialNote.title);
   const noteIdRef = useRef(noteId);
   // Gate autosave on TenTap's readiness. Without this, onChange emissions during
@@ -447,7 +445,7 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   // header (title "", back label "Notes") is set once in app/_layout.tsx.
   return (
     <View testID="editor-window" style={styles.container} onLayout={keyboardOffset.onLayout}>
-      <KeyboardAvoidingView
+      <OffsetAwareKeyboardAvoidingView
         testID="editor-keyboard-avoiding-view"
         style={styles.fill}
         // Android runs edge-to-edge, so the window no longer shrinks for the
@@ -462,19 +460,21 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
         keyboardVerticalOffset={keyboardOffset.offset}
       >
         <View style={styles.titleRow}>
-          <TextInput
-            style={styles.titleInput}
-            value={title}
-            onChangeText={handleTitleChange}
-            placeholder="Untitled"
-            placeholderTextColor={semantic.fgSubtle}
-            returnKeyType="next"
-          />
-          {saveStatus === "saving" && <Text style={styles.statusText}>Saving...</Text>}
-          {saveStatus === "saved" && <Text style={styles.statusTextSaved}>Saved</Text>}
-          {saveStatus === "error" && <Text style={styles.statusTextError}>Save failed</Text>}
+          <View testID="editor-title-column" style={[styles.titleColumn, columnStyle]}>
+            <TextInput
+              style={styles.titleInput}
+              value={title}
+              onChangeText={handleTitleChange}
+              placeholder="Untitled"
+              placeholderTextColor={semantic.fgSubtle}
+              returnKeyType="next"
+            />
+            {saveStatus === "saving" && <Text style={styles.statusText}>Saving...</Text>}
+            {saveStatus === "saved" && <Text style={styles.statusTextSaved}>Saved</Text>}
+            {saveStatus === "error" && <Text style={styles.statusTextError}>Save failed</Text>}
+          </View>
         </View>
-        <View style={styles.editorContainer}>
+        <View style={[styles.editorContainer, sideInsetStyle]}>
           <NoteEditor
             editor={editor}
             onMessage={imageStatus.handleMessage}
@@ -491,7 +491,7 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
           testID="editor-bottom-inset"
           style={[styles.bottomInset, { height: isKeyboardUp ? 0 : insets.bottom }]}
         />
-      </KeyboardAvoidingView>
+      </OffsetAwareKeyboardAvoidingView>
     </View>
   );
 }
@@ -513,11 +513,13 @@ const createStyles = (semantic: SemanticColors) =>
       backgroundColor: semantic.bgSubtle,
     },
     titleRow: {
-      flexDirection: "row",
-      alignItems: "center",
       backgroundColor: semantic.bg,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: semantic.border,
+    },
+    titleColumn: {
+      flexDirection: "row",
+      alignItems: "center",
     },
     titleInput: {
       flex: 1,
@@ -544,6 +546,9 @@ const createStyles = (semantic: SemanticColors) =>
     },
     editorContainer: {
       flex: 1,
+      // The editor's own background, so the side-inset padding (the iPhone
+      // Duo's status-pill strip) reads as part of the page.
+      backgroundColor: semantic.bg,
     },
     bottomInset: {
       backgroundColor: semantic.bg,

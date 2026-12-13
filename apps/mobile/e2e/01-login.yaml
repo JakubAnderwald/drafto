@@ -44,7 +44,7 @@ appId: eu.drafto.mobile
           id: "signup-password-input-toggle"
 - tapOn: "Min. 6 characters"
 - inputText: "not-the-real-password"
-# hideKeyboard fails on iOS; a tap on the screen's static subtitle closes it.
+# hideKeyboard fails on iOS; helpers/close-keyboard.yaml taps the static subtitle until it closes.
 - runFlow:
     when:
       platform: Android
@@ -54,7 +54,10 @@ appId: eu.drafto.mobile
     when:
       platform: iOS
     commands:
-      - tapOn: "Create your Drafto account"
+      - runFlow:
+          file: helpers/close-keyboard.yaml
+          env:
+            TAP_TEXT: "Create your Drafto account"
 - tapOn:
     id: "signup-submit"
 - extendedWaitUntil:
@@ -69,13 +72,19 @@ appId: eu.drafto.mobile
 # --- Test: successful login ---
 - tapOn: "you@example.com"
 - inputText: ${E2E_TEST_EMAIL}
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn: "Your password"
 # -e E2E_TEST_PASSWORD=… or, from run-qa-10668-e2e.sh, MAESTRO_E2E_TEST_PASSWORD in
 # the environment (Maestro passes MAESTRO_* shell variables to flows), which keeps
 # the password out of the maestro command line that `ps` shows.
 - inputText: "${typeof E2E_TEST_PASSWORD !== 'undefined' ? E2E_TEST_PASSWORD : MAESTRO_E2E_TEST_PASSWORD}"
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn:
     id: "login-button"
 

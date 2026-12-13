@@ -1,0 +1,58 @@
+appId: eu.drafto.mobile
+---
+# Subflow: close the keyboard by tapping static text on the screen, and don't
+# return until it has gone. Pass the text to tap: -e TAP_TEXT="..." (runFlow
+# env), such as a screen's subtitle or a dialog's prompt.
+#
+# hideKeyboard fails on iOS, and a single tap on static text didn't always close
+# the keyboard: a tap that arrives while the keyboard or the
+# KeyboardAvoidingView is still moving can leave it up. The next tap, aimed at
+# a button measured with the keyboard up, then landed on whatever had moved
+# under it, such as the Google sign-in button, which opened iOS's out-of-process
+# sign-in sheet over the app (the iOS suite's flaky failures, issue #940). So
+# this scrolls the text back into view if it has moved out, taps it, taps again
+# (up to twice more) while the keyboard is still up, and only then requires it
+# to be gone. The re-taps are conditional rather than a retry around an
+# assertion: a retried assertion's failed attempts are logged as FAILED, and
+# Maestro reprints the last one after a passing run.
+#
+# On iOS the keyboard is in the app's hierarchy as `inputView`. On Android it
+# is a separate window and never is, so there one tap (which closes it there)
+# is all that happens and the checks pass at once.
+
+- scrollUntilVisible:
+    element:
+      text: ${TAP_TEXT}
+    direction: UP
+    timeout: 5000
+- tapOn: ${TAP_TEXT}
+- waitForAnimationToEnd
+- runFlow:
+    when:
+      visible:
+        id: "inputView"
+    commands:
+      - scrollUntilVisible:
+          element:
+            text: ${TAP_TEXT}
+          direction: UP
+          timeout: 5000
+      - tapOn: ${TAP_TEXT}
+      - waitForAnimationToEnd
+- runFlow:
+    when:
+      visible:
+        id: "inputView"
+    commands:
+      - scrollUntilVisible:
+          element:
+            text: ${TAP_TEXT}
+          direction: UP
+          timeout: 5000
+      - tapOn: ${TAP_TEXT}
+      - waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible:
+      id: "inputView"
+    timeout: 3000
+- waitForAnimationToEnd
