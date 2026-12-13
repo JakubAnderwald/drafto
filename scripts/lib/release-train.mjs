@@ -94,6 +94,7 @@ import {
   BUMP_FILES,
 } from "./release-version.mjs";
 import { waitForMainCi } from "./support-release.mjs";
+import { ALL_STATUS_LABELS, statusLabelFor } from "./issue-gates.mjs";
 import { extractIssueRefs } from "./github-sync.mjs";
 import {
   DEFAULT_TRAIN_STATE_PATH,
@@ -416,6 +417,12 @@ export function createGithub({ repo = REPO } = {}) {
     },
     async removeLabel(number, label) {
       await gh(["issue", "edit", String(number), "--repo", repo, "--remove-label", label]);
+    },
+    // Adds <add> and removes the <remove> labels in one edit.
+    async swapLabels(number, add, remove = []) {
+      const args = ["issue", "edit", String(number), "--repo", repo, "--add-label", add];
+      for (const l of remove) args.push("--remove-label", l);
+      await gh(args);
     },
     // support-labelled issues (PRs excluded): number → {title, state, stateReason}
     async supportIssues() {
@@ -2159,6 +2166,7 @@ async function closeCard(train, ctx, n) {
   const item = await board.itemFor(n);
   if (item?.itemId && item.status !== COLUMN.released) {
     await board.setStatus(item.itemId, COLUMN.released);
+    await syncStatusLabel(ctx, n, COLUMN.released, st?.labels ?? []);
   }
 }
 
@@ -2170,13 +2178,27 @@ function cardColumnFor(train) {
   return approved ? COLUMN.releasing : COLUMN.onBeta;
 }
 
-// Moves the train's cards to cardColumnFor(train). Board calls only for a card
+// Gives card #<n> the status:* label of board column <column> and takes its
+// other status:* labels off, as factory-agent.sh's transition_status does. The
+// train's board writes don't go through that, and nothing else mirrors the
+// board into labels. No call when the labels already match.
+async function syncStatusLabel(ctx, n, column, labels) {
+  const want = statusLabelFor(column);
+  if (!want) return;
+  const stale = labels.filter((l) => ALL_STATUS_LABELS.includes(l) && l !== want);
+  if (labels.includes(want) && !stale.length) return;
+  await ctx.deps.github.swapLabels(n, want, stale);
+}
+
+// Moves the train's cards to cardColumnFor(train), with their status:* label.
+// Board calls only for a card
 // whose recorded column (train.cardColumns, On Beta when unrecorded) differs,
 // so a settled train costs nothing per tick. A card a person moved anywhere
 // but On Beta or Releasing is left where it is. A card held with
 // factory-pause or claimed by an interactive session (driver:interactive) is
-// left alone until the label comes off. A failed move is logged and tried
-// again next tick; it never holds the train. A dry run moves no card.
+// left alone until the label comes off. A failed move or label swap is logged
+// and tried again next tick (a card the board already shows in place gets just
+// its label); it never holds the train. A dry run moves no card.
 async function syncCardColumns(train, ctx) {
   const want = cardColumnFor(train);
   train.cardColumns ??= {};
@@ -2194,9 +2216,8 @@ async function syncCardColumns(train, ctx) {
   const { board, github } = ctx.deps;
   for (const n of todo) {
     try {
-      const held = ((await github.issue(n))?.labels ?? []).find(
-        (l) => l === PAUSE_LABEL || l === INTERACTIVE_LABEL,
-      );
+      const labels = (await github.issue(n))?.labels ?? [];
+      const held = labels.find((l) => l === PAUSE_LABEL || l === INTERACTIVE_LABEL);
       if (held) {
         const key = `card-held:${n}:${held}:${want}`;
         if (!train.markers[key]) {
@@ -2207,18 +2228,22 @@ async function syncCardColumns(train, ctx) {
       }
       const item = await board.itemFor(n);
       const from = item?.status ?? null;
-      if (item?.itemId && from !== want && [COLUMN.onBeta, COLUMN.releasing].includes(from)) {
-        await board.setStatus(item.itemId, want);
-        ctx.log(`moved #${n} to ${want} with release train #${train.issue}`);
-      } else if (from !== want) {
+      const movable = Boolean(item?.itemId) && [COLUMN.onBeta, COLUMN.releasing].includes(from);
+      if (!movable) {
         ctx.log(`#${n} is in ${from ?? "no column"}; left there, not moved to ${want}`);
+      } else {
+        if (from !== want) {
+          await board.setStatus(item.itemId, want);
+          ctx.log(`moved #${n} to ${want} with release train #${train.issue}`);
+        }
+        await syncStatusLabel(ctx, n, want, labels);
       }
       train.cardColumns[n] = want;
+      await ctx.save();
     } catch (err) {
       ctx.log(`moving #${n} to ${want} failed: ${err.message}; trying again next tick`);
     }
   }
-  await ctx.save();
 }
 
 const FINISH_MAX_FAILURES = 3;
@@ -3110,25 +3135,35 @@ export async function retryTrain(state, ctx) {
   return { retried: did };
 }
 
-// Forgets the open train. Its cards go back to On Beta first, where the next
-// train collects them (an approved train had moved them to Releasing). With no
-// ctx (no board), or when a move fails, `next` says which to drag by hand.
+// Forgets the open train. Its cards in Releasing go back to On Beta first,
+// where the next train collects them. Every card of the train is checked on
+// the board, not just the ones train.cardColumns records: a move whose record
+// wasn't saved counts too. A card a person moved elsewhere stays there. With
+// no ctx (no board), or when a move fails, `next` says which to drag by hand.
 export async function resetTrain(state, ctx = null) {
   const t = state.train;
   if (!t) return { reset: false, next: ["no release train is open"] };
-  const stuck = [];
-  const moved = Object.entries(t.cardColumns ?? {})
+  const recorded = Object.entries(t.cardColumns ?? {})
     .filter(([, col]) => col === COLUMN.releasing)
     .map(([n]) => Number(n));
-  for (const n of moved) {
-    try {
-      if (!ctx) throw new Error("no board");
-      const item = await ctx.deps.board.itemFor(n);
-      if (item?.itemId && item.status === COLUMN.releasing) {
+  const stuck = [];
+  const back = [];
+  const staleLabel = [];
+  if (!ctx) stuck.push(...recorded);
+  else {
+    const cards = [...new Set([...(t.cards ?? []), ...recorded])].sort((a, b) => a - b);
+    for (const n of cards) {
+      try {
+        const item = await ctx.deps.board.itemFor(n);
+        if (!item?.itemId || item.status !== COLUMN.releasing) continue;
         await ctx.deps.board.setStatus(item.itemId, COLUMN.onBeta);
+        back.push(n);
+        const labels = (await ctx.deps.github.issue(n))?.labels ?? [];
+        await syncStatusLabel(ctx, n, COLUMN.onBeta, labels);
+      } catch {
+        if (back.includes(n)) staleLabel.push(n);
+        else stuck.push(n);
       }
-    } catch {
-      stuck.push(n);
     }
   }
   state.train = null;
@@ -3136,7 +3171,7 @@ export async function resetTrain(state, ctx = null) {
     reset: true,
     issue: t.issue,
     was: t.state,
-    cardsBack: moved.filter((n) => !stuck.includes(n)),
+    cardsBack: back,
     next: [
       `Release issue #${t.issue} is left open: the next tick adopts it as a new train (collecting). Close it to start over with a fresh issue.`,
       "Candidate lanes still running keep running; store steps already taken are not undone.",
@@ -3146,6 +3181,11 @@ export async function resetTrain(state, ctx = null) {
       ...(stuck.length
         ? [
             `Drag #${stuck.join(", #")} from Releasing back to On Beta: the next train collects cards from On Beta only.`,
+          ]
+        : []),
+      ...(staleLabel.length
+        ? [
+            `Give #${staleLabel.join(", #")} the status:on-beta label in place of status:releasing: the label swap failed.`,
           ]
         : []),
     ],

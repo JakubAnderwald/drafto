@@ -273,6 +273,16 @@ function depsFor(w) {
         w.issues.get(n).state = "CLOSED";
         w.closed.push(n);
       },
+      swapLabels: async (n, add, remove) => {
+        // One failed swap per issue listed (a GitHub API error).
+        if (w.labelThrows?.has(n)) {
+          w.labelThrows.delete(n);
+          throw new Error(`HTTP 502 editing #${n}`);
+        }
+        const i = w.issues.get(n);
+        i.labels = [...i.labels.filter((l) => !remove.includes(l) && l !== add), add];
+        (w.labelSwaps ??= []).push([n, add, [...remove]]);
+      },
       removeLabel: async (n, label) => {
         const i = w.issues.get(n);
         i.labels = i.labels.filter((l) => l !== label);
@@ -1651,6 +1661,7 @@ describe("next: releasing", () => {
     // Cards closed and moved; the Release issue closed and moved.
     assert.deepEqual(w.closed, [40, 900]);
     assert.equal(w.status(40), "Released");
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"], "no stale status:releasing");
     assert.equal(w.status(900), "Released");
     assert.equal(state.history.length, 1);
     assert.equal(state.history[0].issue, 900);
@@ -1980,6 +1991,7 @@ describe("next: releasing", () => {
     const { w, state } = await releasing();
     assert.equal(w.status(40), "Releasing");
     assert.equal(state.train.cardColumns[40], "Releasing");
+    assert.ok(w.issues.get(40).labels.includes("status:releasing"));
     w.addCard(41);
     await step(w, state);
     await step(w, state);
@@ -1995,6 +2007,24 @@ describe("next: releasing", () => {
     assert.equal(r.action.type, "store-lane");
     assert.equal(w.status(40), "Releasing");
     assert.match(r.logs.join("\n"), /moved #40 to Releasing with release train #900/);
+  });
+
+  it("swaps the card's status label, and retries only the label when that fails", async () => {
+    const w = shippingWorld();
+    w.issues.get(40).labels.push("status:on-beta");
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    w.labelThrows = new Set([40]);
+    let r = await step(w, state);
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "Releasing", "the board move stands");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: HTTP 502/);
+    assert.equal(state.train.cardColumns[40], undefined, "not settled without its label");
+    r = await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:releasing"]);
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "the board isn't written again");
+    assert.equal(state.train.cardColumns[40], "Releasing");
   });
 
   it("retries a failed card move next tick without holding the train", async () => {
@@ -2765,6 +2795,33 @@ describe("reset-train and the cards of an approved train", () => {
     assert.equal(out.next.length, 3, "nothing to drag by hand");
     await step(w, state);
     assert.ok(state.train.cards.includes(40));
+  });
+
+  it("checks every card on the board, including a move whose record wasn't saved", async () => {
+    const { w, state } = await approved();
+    state.train.cardColumns = {};
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.deepEqual(w.issues.get(40).labels, ["status:on-beta"]);
+  });
+
+  it("leaves a card a person moved elsewhere, and doesn't report it as returned", async () => {
+    const { w, state } = await approved();
+    w.drag(40, "Blocked");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, []);
+    assert.equal(w.status(40), "Blocked");
+    assert.equal(out.next.length, 3);
+  });
+
+  it("names a card whose label swap failed after the move", async () => {
+    const { w, state } = await approved();
+    w.labelThrows = new Set([40]);
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.match(out.next.at(-1), /Give #40 the status:on-beta label/);
   });
 
   it("names the cards to drag by hand when a move fails", async () => {
@@ -4545,6 +4602,21 @@ describe("createGithub (gh calls, exec injected)", () => {
         "JakubAnderwald/drafto",
         "--body",
         "hi",
+      ]);
+      await gh.swapLabels(7, "status:releasing", ["status:on-beta", "status:approved"]);
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "issue",
+        "edit",
+        "7",
+        "--repo",
+        "JakubAnderwald/drafto",
+        "--add-label",
+        "status:releasing",
+        "--remove-label",
+        "status:on-beta",
+        "--remove-label",
+        "status:approved",
       ]);
     } finally {
       _setExecFileForTests(null);
