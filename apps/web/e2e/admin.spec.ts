@@ -119,14 +119,49 @@ const LAYOUT_VIEWPORTS = [
   { width: 1920, height: 1080 },
 ];
 
-/** Deletes what the round trip created as the admin: the note goes to the trash, then the notebook takes it along. */
-async function deleteAdminData(
-  request: APIRequestContext,
-  notebookId: string | null,
-  noteId: string | null,
-) {
-  if (noteId) await request.delete(`/api/notes/${noteId}`);
-  if (notebookId) await request.delete(`/api/notebooks/${notebookId}`);
+interface AdminNote {
+  id: string;
+  notebookName: string;
+}
+
+/**
+ * Creates a note in the admin's most recently updated notebook, over the admin's own
+ * session. The admin always has one: the (app) layout creates a default notebook. The
+ * run-end teardown deletes only the E2E user's data, so the test deletes the note itself
+ * with `deleteAdminNote`.
+ */
+async function createAdminNote(request: APIRequestContext): Promise<AdminNote> {
+  const notebooksRes = await request.get("/api/notebooks");
+  expect(notebooksRes.ok()).toBe(true);
+  const notebooks = (await notebooksRes.json()) as { id: string; name: string }[];
+  const notebook = notebooks[0];
+  if (!notebook) throw new Error("The admin account has no notebook");
+
+  const noteRes = await request.post(`/api/notebooks/${notebook.id}/notes`);
+  expect(noteRes.ok()).toBe(true);
+  const { id } = (await noteRes.json()) as { id: string };
+  return { id, notebookName: notebook.name };
+}
+
+async function setNoteTitle(request: APIRequestContext, noteId: string, title: string) {
+  const res = await request.patch(`/api/notes/${noteId}`, { data: { title } });
+  expect(res.ok()).toBe(true);
+}
+
+/** Selects the notebook, then clicks the note's row in the list. */
+async function openNote(page: Page, notebookName: string, noteTitle: string) {
+  await page
+    .getByTestId("notebooks-pane")
+    .getByText(notebookName, { exact: true })
+    .click({ timeout: 2000 });
+  await page.getByTestId("notes-pane").getByText(noteTitle).click({ timeout: 3000 });
+}
+
+/** Moves the note to the trash, then deletes it for good, leaving nothing behind. */
+async function deleteAdminNote(request: APIRequestContext, noteId: string | null) {
+  if (!noteId) return;
+  await request.delete(`/api/notes/${noteId}`);
+  await request.delete(`/api/notes/${noteId}/permanent`);
 }
 
 test.describe("Admin pages take the editor's column", () => {
@@ -175,35 +210,21 @@ test.describe("Admin pages take the editor's column", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1466, height: 900 });
-    const suffix = randomUUID().slice(0, 8);
-    const notebookName = `E2E admin layout ${suffix}`;
-    const noteTitle = `E2E admin layout note ${suffix}`;
-    let notebookId: string | null = null;
+    const noteTitle = `E2E admin layout note ${randomUUID().slice(0, 8)}`;
     let noteId: string | null = null;
 
     try {
-      // Created over the admin's own session: the run-end teardown deletes only the E2E
-      // user's notebooks, so this test deletes its own in `finally`.
-      const notebookRes = await page.request.post("/api/notebooks", {
-        data: { name: notebookName },
-      });
-      expect(notebookRes.ok()).toBe(true);
-      notebookId = ((await notebookRes.json()) as { id: string }).id;
-
-      const noteRes = await page.request.post(`/api/notebooks/${notebookId}/notes`);
-      expect(noteRes.ok()).toBe(true);
-      noteId = ((await noteRes.json()) as { id: string }).id;
-      const titleRes = await page.request.patch(`/api/notes/${noteId}`, {
-        data: { title: noteTitle },
-      });
-      expect(titleRes.ok()).toBe(true);
+      const note = await createAdminNote(page.request);
+      noteId = note.id;
+      await setNoteTitle(page.request, note.id, noteTitle);
 
       await page.goto("/");
-      await page.getByTestId("notebooks-pane").getByText(notebookName).click();
-      await page.getByTestId("notes-pane").getByText(noteTitle).click();
-
       const titleInput = page.getByRole("textbox", { name: "Note title" });
-      await expect(titleInput).toHaveValue(noteTitle, { timeout: 15000 });
+      // A click before the page hydrates does nothing, so retry until the note opens.
+      await expect(async () => {
+        await openNote(page, note.notebookName, noteTitle);
+        await expect(titleInput).toHaveValue(noteTitle, { timeout: 3000 });
+      }).toPass({ timeout: 20000 });
       const editor = page.locator("main [contenteditable='true']").first();
       await expect(editor).toBeVisible({ timeout: 10000 });
       await editor.click();
@@ -244,7 +265,7 @@ test.describe("Admin pages take the editor's column", () => {
       await expect(editor).toContainText("Before the admin pages and after");
       await expect(page.getByText("Saved")).toBeVisible({ timeout: 10000 });
     } finally {
-      await deleteAdminData(page.request, notebookId, noteId);
+      await deleteAdminNote(page.request, noteId);
     }
   });
 
@@ -252,37 +273,28 @@ test.describe("Admin pages take the editor's column", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1466, height: 900 });
-    const suffix = randomUUID().slice(0, 8);
-    const notebookName = `E2E admin pick ${suffix}`;
-    const noteTitle = `E2E admin pick note ${suffix}`;
-    let notebookId: string | null = null;
+    const noteTitle = `E2E admin pick note ${randomUUID().slice(0, 8)}`;
     let noteId: string | null = null;
 
     try {
-      const notebookRes = await page.request.post("/api/notebooks", {
-        data: { name: notebookName },
-      });
-      expect(notebookRes.ok()).toBe(true);
-      notebookId = ((await notebookRes.json()) as { id: string }).id;
-      const noteRes = await page.request.post(`/api/notebooks/${notebookId}/notes`);
-      expect(noteRes.ok()).toBe(true);
-      noteId = ((await noteRes.json()) as { id: string }).id;
-      const titleRes = await page.request.patch(`/api/notes/${noteId}`, {
-        data: { title: noteTitle },
-      });
-      expect(titleRes.ok()).toBe(true);
+      const note = await createAdminNote(page.request);
+      noteId = note.id;
+      await setNoteTitle(page.request, note.id, noteTitle);
 
       await openAdminPanel(page);
-      await page.getByTestId("notebooks-pane").getByText(notebookName).click();
-      await page.getByTestId("notes-pane").getByText(noteTitle).click();
-
-      await page.waitForURL((url) => url.pathname === "/", { timeout: 15000 });
+      // A click before the page hydrates does nothing, so retry until the panel closes.
+      await expect(async () => {
+        if (new URL(page.url()).pathname !== "/") {
+          await openNote(page, note.notebookName, noteTitle);
+        }
+        await page.waitForURL((url) => url.pathname === "/", { timeout: 2000 });
+      }).toPass({ timeout: 20000 });
       await expect(page.getByRole("heading", { name: HEADING })).toBeHidden();
       await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue(noteTitle, {
         timeout: 15000,
       });
     } finally {
-      await deleteAdminData(page.request, notebookId, noteId);
+      await deleteAdminNote(page.request, noteId);
     }
   });
 });
