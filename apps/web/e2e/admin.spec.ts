@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { ADMIN_E2E_SKIP_REASON, getAdminCredentials } from "./helpers/admin-credentials";
 
 /**
@@ -105,5 +106,183 @@ test.describe("Admin product metrics", () => {
     const last = page.getByRole("heading", { level: 2, name: STATS_SECTIONS.at(-1) });
     await last.scrollIntoViewIfNeeded();
     await expect(last).toBeInViewport();
+  });
+});
+
+/** The notebooks pane (`w-60`) and the note list (300 px), beside the editor's column from `lg` up. */
+const LISTS_WIDTH = 240 + 300;
+/** The /admin/stats root's `max-w-4xl`. */
+const STATS_MAX_WIDTH = 896;
+const LAYOUT_VIEWPORTS = [
+  { width: 1280, height: 800 },
+  { width: 1466, height: 900 },
+  { width: 1920, height: 1080 },
+];
+
+/** Deletes what the round trip created as the admin: the note goes to the trash, then the notebook takes it along. */
+async function deleteAdminData(
+  request: APIRequestContext,
+  notebookId: string | null,
+  noteId: string | null,
+) {
+  if (noteId) await request.delete(`/api/notes/${noteId}`);
+  if (notebookId) await request.delete(`/api/notebooks/${notebookId}`);
+}
+
+test.describe("Admin pages take the editor's column", () => {
+  test.skip(!hasAdminCredentials, ADMIN_E2E_SKIP_REASON);
+
+  for (const viewport of LAYOUT_VIEWPORTS) {
+    test(`at ${viewport.width}×${viewport.height}, /admin/stats has no squeezed "Select a note" beside it`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.goto("/admin/stats");
+      await expect(page.getByRole("heading", { level: 1, name: "Product metrics" })).toBeVisible({
+        timeout: 15000,
+      });
+
+      await expect(page.getByText("Select a note")).toBeHidden();
+
+      // The page takes the editor's whole column, up to its own max width.
+      const stats = page.getByTestId("admin-stats");
+      const box = await stats.boundingBox();
+      if (!box) throw new Error("The admin-stats panel has no bounding box");
+      const expectedWidth = Math.min(STATS_MAX_WIDTH, viewport.width - LISTS_WIDTH);
+      expect(Math.abs(box.width - expectedWidth)).toBeLessThanOrEqual(1);
+
+      // Wide tables scroll inside their cards: no card reaches past the panel, and the
+      // panel itself never scrolls sideways.
+      const cards = page.locator('[data-testid^="metrics-section-"]');
+      expect(await cards.count()).toBeGreaterThan(0);
+      const panelRight = box.x + box.width;
+      const overflowing = await cards.evaluateAll(
+        (elements, right) =>
+          elements
+            .filter((element) => element.getBoundingClientRect().right > right + 1)
+            .map((element) => element.getAttribute("data-testid")),
+        panelRight,
+      );
+      expect(overflowing).toEqual([]);
+      const scrollsSideways = await stats.evaluate(
+        (element) => element.scrollWidth > element.clientWidth + 1,
+      );
+      expect(scrollsSideways).toBe(false);
+    });
+  }
+
+  test("an open note is still open and editable after a visit to the admin pages", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1466, height: 900 });
+    const suffix = randomUUID().slice(0, 8);
+    const notebookName = `E2E admin layout ${suffix}`;
+    const noteTitle = `E2E admin layout note ${suffix}`;
+    let notebookId: string | null = null;
+    let noteId: string | null = null;
+
+    try {
+      // Created over the admin's own session: the run-end teardown deletes only the E2E
+      // user's notebooks, so this test deletes its own in `finally`.
+      const notebookRes = await page.request.post("/api/notebooks", {
+        data: { name: notebookName },
+      });
+      expect(notebookRes.ok()).toBe(true);
+      notebookId = ((await notebookRes.json()) as { id: string }).id;
+
+      const noteRes = await page.request.post(`/api/notebooks/${notebookId}/notes`);
+      expect(noteRes.ok()).toBe(true);
+      noteId = ((await noteRes.json()) as { id: string }).id;
+      const titleRes = await page.request.patch(`/api/notes/${noteId}`, {
+        data: { title: noteTitle },
+      });
+      expect(titleRes.ok()).toBe(true);
+
+      await page.goto("/");
+      await page.getByTestId("notebooks-pane").getByText(notebookName).click();
+      await page.getByTestId("notes-pane").getByText(noteTitle).click();
+
+      const titleInput = page.getByRole("textbox", { name: "Note title" });
+      await expect(titleInput).toHaveValue(noteTitle, { timeout: 15000 });
+      const editor = page.locator("main [contenteditable='true']").first();
+      await expect(editor).toBeVisible({ timeout: 10000 });
+      await editor.click();
+      await page.keyboard.type("Before the admin pages");
+      await expect(page.getByText("Saved")).toBeVisible({ timeout: 10000 });
+
+      // Admin, through the menu, then the product metrics page.
+      await page.getByRole("button", { name: "App menu" }).click();
+      await page.getByTestId("admin-button").click();
+      await page.waitForURL((url) => url.pathname === "/admin", { timeout: 15000 });
+      await page.getByRole("link", { name: "Product metrics" }).click();
+      await page.waitForURL((url) => url.pathname === "/admin/stats", { timeout: 15000 });
+      await expect(page.getByRole("heading", { level: 1, name: "Product metrics" })).toBeVisible({
+        timeout: 15000,
+      });
+      // The page has the editor's column to itself.
+      await expect(titleInput).toBeHidden();
+      await expect(page.getByText("Select a note")).toBeHidden();
+
+      // Back to admin, then close it with ✕.
+      await page.getByRole("link", { name: "Back to admin" }).click();
+      await page.waitForURL((url) => url.pathname === "/admin", { timeout: 15000 });
+      await expect(async () => {
+        if (new URL(page.url()).pathname !== "/") {
+          await page.getByRole("button", { name: "Close admin" }).click({ timeout: 1000 });
+        }
+        await page.waitForURL((url) => url.pathname === "/", { timeout: 2000 });
+      }).toPass({ timeout: 15000 });
+
+      // The same note is open, and still takes typing.
+      await expect(titleInput).toBeVisible();
+      await expect(titleInput).toHaveValue(noteTitle);
+      await expect(editor).toBeVisible();
+      await expect(editor).toContainText("Before the admin pages");
+      await editor.click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" and after");
+      await expect(editor).toContainText("Before the admin pages and after");
+      await expect(page.getByText("Saved")).toBeVisible({ timeout: 10000 });
+    } finally {
+      await deleteAdminData(page.request, notebookId, noteId);
+    }
+  });
+
+  test("picking a note while /admin is open closes the panel and opens the note", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1466, height: 900 });
+    const suffix = randomUUID().slice(0, 8);
+    const notebookName = `E2E admin pick ${suffix}`;
+    const noteTitle = `E2E admin pick note ${suffix}`;
+    let notebookId: string | null = null;
+    let noteId: string | null = null;
+
+    try {
+      const notebookRes = await page.request.post("/api/notebooks", {
+        data: { name: notebookName },
+      });
+      expect(notebookRes.ok()).toBe(true);
+      notebookId = ((await notebookRes.json()) as { id: string }).id;
+      const noteRes = await page.request.post(`/api/notebooks/${notebookId}/notes`);
+      expect(noteRes.ok()).toBe(true);
+      noteId = ((await noteRes.json()) as { id: string }).id;
+      const titleRes = await page.request.patch(`/api/notes/${noteId}`, {
+        data: { title: noteTitle },
+      });
+      expect(titleRes.ok()).toBe(true);
+
+      await openAdminPanel(page);
+      await page.getByTestId("notebooks-pane").getByText(notebookName).click();
+      await page.getByTestId("notes-pane").getByText(noteTitle).click();
+
+      await page.waitForURL((url) => url.pathname === "/", { timeout: 15000 });
+      await expect(page.getByRole("heading", { name: HEADING })).toBeHidden();
+      await expect(page.getByRole("textbox", { name: "Note title" })).toHaveValue(noteTitle, {
+        timeout: 15000,
+      });
+    } finally {
+      await deleteAdminData(page.request, notebookId, noteId);
+    }
   });
 });

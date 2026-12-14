@@ -3,8 +3,34 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act, StrictMode } from "react";
 
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+// The route the shell renders on: `/` unless a test opens a route panel. One router
+// object with a shared `push` spy, as Next's useRouter returns a stable instance.
+const navigation = vi.hoisted(() => ({ pathname: "/", push: vi.fn() }));
+vi.mock("next/navigation", () => {
+  const router = { push: navigation.push };
+  return {
+    useRouter: () => router,
+    usePathname: () => navigation.pathname,
+  };
+});
+
+// The real overlay searches over fetch. Its own tests cover that; here it only needs to
+// hand the shell a result, either one in a notebook or one in the trash.
+vi.mock("@/components/search/search-overlay", () => ({
+  SearchOverlay: ({
+    onSelectNote,
+  }: {
+    onSelectNote: (noteId: string, notebookId: string, isTrashed: boolean) => void;
+  }) => (
+    <div data-testid="search-overlay">
+      <button type="button" onClick={() => onSelectNote("note-2", "nb-1", false)}>
+        Open search result
+      </button>
+      <button type="button" onClick={() => onSelectNote("note-9", "nb-1", true)}>
+        Open trashed search result
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("@/env", () => ({
@@ -105,6 +131,7 @@ let AppShell: typeof import("@/components/layout/app-shell").AppShell;
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.resetModules();
+  navigation.pathname = "/";
 
   try {
     window.localStorage.clear();
@@ -2610,6 +2637,238 @@ describe("AppShell", () => {
 
       expect(screen.getByTestId("notebooks-pane").className).toContain("lg:hidden");
       expect(screen.getByLabelText("Show notebook list")).toBeInTheDocument();
+    });
+  });
+
+  describe("route panel — a page beside the lists takes the editor's column", () => {
+    /** Whether `className` has `token` as a whole class, not as part of `sm:hidden`. */
+    const hasClass = (className: string | undefined, token: string) =>
+      (className ?? "").split(/\s+/).includes(token);
+
+    const createdNote = { id: "note-new", title: "Untitled", content: null };
+
+    /** Answers the create POST with `createdNote`, and everything else as `beforeEach` does. */
+    function mockCreateNote(ok: boolean) {
+      const fallback = mockFetch.getMockImplementation();
+      mockFetch.mockImplementation((url: string, options?: { method?: string }) => {
+        if (options?.method === "POST" && /\/api\/notebooks\/[^/]+\/notes$/.test(url)) {
+          return Promise.resolve({
+            ok,
+            status: ok ? 201 : 500,
+            json: () => Promise.resolve(ok ? createdNote : {}),
+          });
+        }
+        return fallback?.(url, options);
+      });
+    }
+
+    async function renderOn(pathname: string) {
+      navigation.pathname = pathname;
+      const view = await act(async () =>
+        render(
+          <AppShell>
+            {pathname === "/" ? null : <div data-testid="admin-stats">Product metrics</div>}
+          </AppShell>,
+        ),
+      );
+      await waitFor(() => {
+        expect(screen.getByText("My First Note")).toBeInTheDocument();
+      });
+      return view;
+    }
+
+    it("on /, shows the editor column with its placeholder and hides the route panel", async () => {
+      const { container } = await renderOn("/");
+
+      const main = container.querySelector("main");
+      expect(hasClass(main?.className, "sm:flex")).toBe(true);
+      expect(within(main as HTMLElement).getByText("Select a note")).toBeInTheDocument();
+      expect(hasClass(screen.getByTestId("route-panel").className, "hidden")).toBe(true);
+      expect(hasClass(screen.getByTestId("route-panel").className, "block")).toBe(false);
+    });
+
+    it("on /admin/stats, hides the editor at every width and shows the page in its place", async () => {
+      const { container } = await renderOn("/admin/stats");
+
+      const main = container.querySelector("main");
+      expect(hasClass(main?.className, "hidden")).toBe(true);
+      expect(hasClass(main?.className, "sm:flex")).toBe(false);
+      expect(hasClass(main?.className, "flex")).toBe(false);
+
+      const panel = screen.getByTestId("route-panel");
+      expect(hasClass(panel.className, "block")).toBe(true);
+      expect(hasClass(panel.className, "flex-1")).toBe(true);
+      expect(hasClass(panel.className, "min-w-0")).toBe(true);
+      expect(within(panel).getByTestId("admin-stats")).toBeInTheDocument();
+      // The editor's placeholder is not beside the page.
+      expect(main?.contains(screen.getByText("Select a note"))).toBe(true);
+      expect(panel.contains(screen.getByText("Select a note"))).toBe(false);
+    });
+
+    it("keeps the open note's editor mounted while a route panel covers it", async () => {
+      const user = userEvent.setup();
+      navigation.pathname = "/";
+      const view = await act(async () => render(<AppShell>{null}</AppShell>));
+      await waitFor(() => {
+        expect(screen.getByText("My First Note")).toBeInTheDocument();
+      });
+      await act(async () => {
+        await user.click(screen.getByText("My First Note"));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("blocknote-editor")).toBeInTheDocument();
+      });
+      const editor = screen.getByTestId("blocknote-editor");
+
+      navigation.pathname = "/admin/stats";
+      await act(async () => {
+        view.rerender(
+          <AppShell>
+            <div data-testid="admin-stats">Product metrics</div>
+          </AppShell>,
+        );
+      });
+
+      const main = view.container.querySelector("main");
+      expect(hasClass(main?.className, "hidden")).toBe(true);
+      expect(hasClass(main?.className, "sm:flex")).toBe(false);
+      // The same editor element: the note was not unmounted or reloaded.
+      expect(screen.getByTestId("blocknote-editor")).toBe(editor);
+      expect(within(screen.getByTestId("route-panel")).getByTestId("admin-stats")).toBeVisible();
+    });
+
+    it("in the phone view, shows only the route panel; the lists keep sm:flex", async () => {
+      await renderOn("/admin/stats");
+
+      const notebooksPane = screen.getByTestId("notebooks-pane");
+      const notesPane = screen.getByTestId("notes-pane");
+      expect(hasClass(notebooksPane.className, "hidden")).toBe(true);
+      expect(hasClass(notebooksPane.className, "sm:flex")).toBe(true);
+      expect(hasClass(notesPane.className, "hidden")).toBe(true);
+      expect(hasClass(notesPane.className, "sm:flex")).toBe(true);
+      expect(hasClass(screen.getByTestId("route-panel").className, "block")).toBe(true);
+    });
+
+    it("clicking a note row closes the route panel", async () => {
+      const user = userEvent.setup();
+      await renderOn("/admin/stats");
+
+      await act(async () => {
+        await user.click(screen.getByText("My First Note"));
+      });
+
+      expect(navigation.push).toHaveBeenCalledWith("/");
+    });
+
+    it("clicking a note row on / doesn't navigate", async () => {
+      const user = userEvent.setup();
+      await renderOn("/");
+
+      await act(async () => {
+        await user.click(screen.getByText("My First Note"));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("blocknote-editor")).toBeInTheDocument();
+      });
+
+      expect(navigation.push).not.toHaveBeenCalled();
+    });
+
+    it("choosing a search result in a notebook closes the route panel", async () => {
+      const user = userEvent.setup();
+      await renderOn("/admin/stats");
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("Search notes"));
+      });
+      await act(async () => {
+        await user.click(screen.getByText("Open search result"));
+      });
+
+      expect(navigation.push).toHaveBeenCalledWith("/");
+    });
+
+    it("choosing a trashed search result leaves the route panel open", async () => {
+      const user = userEvent.setup();
+      await renderOn("/admin/stats");
+      const fallback = mockFetch.getMockImplementation();
+      mockFetch.mockImplementation((url: string, options?: { method?: string }) =>
+        url === "/api/notes/trash"
+          ? Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+          : fallback?.(url, options),
+      );
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("Search notes"));
+      });
+      await act(async () => {
+        await user.click(screen.getByText("Open trashed search result"));
+      });
+
+      expect(screen.queryByTestId("search-overlay")).not.toBeInTheDocument();
+      expect(navigation.push).not.toHaveBeenCalled();
+    });
+
+    it("choosing a search result on / doesn't navigate", async () => {
+      const user = userEvent.setup();
+      await renderOn("/");
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("Search notes"));
+      });
+      await act(async () => {
+        await user.click(screen.getByText("Open search result"));
+      });
+
+      expect(screen.queryByTestId("search-overlay")).not.toBeInTheDocument();
+      expect(navigation.push).not.toHaveBeenCalled();
+    });
+
+    it("creating a note closes the route panel once the note exists", async () => {
+      const user = userEvent.setup();
+      await renderOn("/admin/stats");
+      mockCreateNote(true);
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("New note"));
+      });
+
+      await waitFor(() => {
+        expect(navigation.push).toHaveBeenCalledWith("/");
+      });
+    });
+
+    it("a failed create leaves the route panel open", async () => {
+      const user = userEvent.setup();
+      await renderOn("/admin/stats");
+      mockCreateNote(false);
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("New note"));
+      });
+
+      await waitFor(() => {
+        expect(actionAlert()).toBeInTheDocument();
+      });
+      expect(navigation.push).not.toHaveBeenCalled();
+    });
+
+    it("creating a note on / doesn't navigate", async () => {
+      const user = userEvent.setup();
+      await renderOn("/");
+      mockCreateNote(true);
+
+      await act(async () => {
+        await user.click(screen.getByLabelText("New note"));
+      });
+
+      await waitFor(() => {
+        const posts = mockFetch.mock.calls.filter(
+          (args) => (args[1] as { method?: string } | undefined)?.method === "POST",
+        );
+        expect(posts.length).toBe(1);
+      });
+      expect(navigation.push).not.toHaveBeenCalled();
     });
   });
 });
