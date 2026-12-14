@@ -148,6 +148,19 @@ async function setNoteTitle(request: APIRequestContext, noteId: string, title: s
   expect(res.ok()).toBe(true);
 }
 
+/** Waits until the note's saved content, as the API returns it, contains `text`. */
+async function expectSavedContent(request: APIRequestContext, noteId: string, text: string) {
+  await expect
+    .poll(
+      async () => {
+        const res = await request.get(`/api/notes/${noteId}`);
+        return res.ok() ? JSON.stringify(await res.json()) : "";
+      },
+      { timeout: 15000 },
+    )
+    .toContain(text);
+}
+
 /** Selects the notebook, then clicks the note's row in the list. */
 async function openNote(page: Page, notebookName: string, noteTitle: string) {
   await page
@@ -186,19 +199,16 @@ test.describe("Admin pages take the editor's column", () => {
       const expectedWidth = Math.min(STATS_MAX_WIDTH, viewport.width - LISTS_WIDTH);
       expect(Math.abs(box.width - expectedWidth)).toBeLessThanOrEqual(1);
 
-      // Wide tables scroll inside their cards: no card reaches past the panel, and the
-      // panel itself never scrolls sideways.
+      // Wide tables scroll inside their cards: no card's content spills past the card,
+      // and the panel itself never scrolls sideways.
       const cards = page.locator('[data-testid^="metrics-section-"]');
       expect(await cards.count()).toBeGreaterThan(0);
-      const panelRight = box.x + box.width;
-      const overflowing = await cards.evaluateAll(
-        (elements, right) =>
-          elements
-            .filter((element) => element.getBoundingClientRect().right > right + 1)
-            .map((element) => element.getAttribute("data-testid")),
-        panelRight,
+      const spilling = await cards.evaluateAll((elements) =>
+        elements
+          .filter((element) => element.scrollWidth > element.clientWidth + 1)
+          .map((element) => element.getAttribute("data-testid")),
       );
-      expect(overflowing).toEqual([]);
+      expect(spilling).toEqual([]);
       const scrollsSideways = await stats.evaluate(
         (element) => element.scrollWidth > element.clientWidth + 1,
       );
@@ -229,7 +239,7 @@ test.describe("Admin pages take the editor's column", () => {
       await expect(editor).toBeVisible({ timeout: 10000 });
       await editor.click();
       await page.keyboard.type("Before the admin pages");
-      await expect(page.getByText("Saved")).toBeVisible({ timeout: 10000 });
+      await expectSavedContent(page.request, note.id, "Before the admin pages");
 
       // Admin, through the menu, then the product metrics page.
       await page.getByRole("button", { name: "App menu" }).click();
@@ -263,7 +273,9 @@ test.describe("Admin pages take the editor's column", () => {
       await page.keyboard.press("End");
       await page.keyboard.type(" and after");
       await expect(editor).toContainText("Before the admin pages and after");
-      await expect(page.getByText("Saved")).toBeVisible({ timeout: 10000 });
+      // The edit reaches the server, so the shown-again editor still saves. Waiting for it
+      // also keeps the delete in `finally` from racing a save still in flight.
+      await expectSavedContent(page.request, note.id, "Before the admin pages and after");
     } finally {
       await deleteAdminNote(page.request, noteId);
     }
