@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseAllDocuments } from "yaml";
 
 import {
+  IOS_BACK_KEY_REASON,
   MAX_COMMANDS,
   MAX_FLOW_BYTES,
   iosOnlyTabLabel,
@@ -408,6 +409,73 @@ describe("validateFlow: tab labels (iOS's 'Title, tab, N of M', Android's bare t
   });
 });
 
+describe("validateFlow: the back key (Android's; iOS has none)", () => {
+  const ios = { platform: "ios" };
+  const CROSS = /platform: Android.*platform: iOS.*search-close/;
+  const guarded = (cmds, extraWhen = "") =>
+    `- runFlow:\n    when:\n      platform: Android\n${extraWhen}    commands:\n${cmds}`;
+
+  it("names the cross-platform form in its reason", () => {
+    assert.match(IOS_BACK_KEY_REASON, CROSS);
+  });
+
+  it("rejects pressKey: back on iOS outside an Android-only runFlow", () => {
+    for (const body of [
+      "- pressKey: back\n",
+      "- pressKey: Back\n",
+      "- pressKey: BACK\n",
+      "- repeat:\n    times: 2\n    commands:\n      - pressKey: back\n",
+      "- retry:\n    commands:\n      - pressKey: Back\n",
+      '- runFlow:\n    when:\n      visible: "Search"\n    commands:\n      - pressKey: back\n',
+      "- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - pressKey: back\n",
+      "- runFlow:\n    commands:\n      - pressKey: back\n",
+    ]) {
+      bad(body, CROSS, ios);
+    }
+  });
+
+  it("allows the guarded form on iOS", () => {
+    ok(guarded("      - pressKey: back\n      - pressKey: Back\n"), ios);
+    ok(guarded("      - pressKey: back\n", '      visible: "Search"\n'), ios);
+    ok(
+      guarded(
+        "      - repeat:\n          times: 2\n          commands:\n            - pressKey: back\n",
+      ),
+      ios,
+    );
+    // The search.yaml shape: Android presses back, iOS taps the close button.
+    ok(
+      `${guarded("      - pressKey: back\n      - pressKey: back\n")}- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - tapOn:\n          id: "search-close"\n`,
+      ios,
+    );
+  });
+
+  it("checks again after the Android-only runFlow ends", () => {
+    bad(`${guarded("      - pressKey: back\n")}- pressKey: back\n`, CROSS, ios);
+  });
+
+  it("allows pressKey: back on Android, guarded or not", () => {
+    ok("- pressKey: back\n");
+    ok("- pressKey: Back\n");
+    ok(guarded("      - pressKey: back\n"));
+    ok("- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - pressKey: back\n");
+  });
+
+  it("reads key names case-insensitively, as Maestro does, and still refuses unknown keys", () => {
+    for (const key of ["back", "Back", "enter", "Enter", "home", "volume up", "Volume Down"]) {
+      ok(`- pressKey: ${key}\n`);
+    }
+    ok("- pressKey: enter\n", ios);
+    bad("- pressKey: Power\n", /must be one of/);
+    bad("- pressKey: Power\n", /must be one of/, ios);
+    bad("- pressKey:\n    key: back\n", /must be one of/);
+  });
+
+  it("leaves the other keys alone on iOS", () => {
+    ok("- pressKey: Enter\n- pressKey: Backspace\n- pressKey: Home\n", ios);
+  });
+});
+
 describe("example flows per platform", () => {
   /** Every string in the parsed flow (comments aren't values). */
   function strings(v, out = []) {
@@ -460,6 +528,41 @@ describe("example flows per platform", () => {
     } finally {
       fs.rmSync(runDir, { recursive: true, force: true });
     }
+  });
+
+  /** `pressKey: back` values outside a runFlow whose `when` is `platform: Android`. */
+  function unguardedBack(v, guarded = false, out = []) {
+    if (Array.isArray(v)) {
+      v.forEach((x) => unguardedBack(x, guarded, out));
+    } else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        if (k === "pressKey" && typeof x === "string" && x.toLowerCase() === "back") {
+          if (!guarded) out.push(x);
+        } else if (k === "runFlow" && x && typeof x === "object") {
+          unguardedBack(x.commands, guarded || x.when?.platform === "Android", out);
+        } else {
+          unguardedBack(x, guarded, out);
+        }
+      }
+    }
+    return out;
+  }
+  const unguardedBackIn = (file) => {
+    const text = fs.readFileSync(path.join(REPO, "apps", "mobile", "e2e", file), "utf8");
+    return parseAllDocuments(text).flatMap((d) => unguardedBack(d.toJS()));
+  };
+
+  it("iOS keeps search.yaml, which closes Search on both platforms", () => {
+    assert.ok(exampleFlowsFor("ios").includes("search.yaml"));
+    assert.ok(exampleFlowsFor("android").includes("search.yaml"));
+  });
+
+  it("no iOS example flow in the repo presses back outside an Android-only runFlow", () => {
+    for (const file of exampleFlowsFor("ios")) {
+      assert.deepEqual(unguardedBackIn(file), [], file);
+    }
+    // The guard bites: the Android-only flow presses back bare.
+    assert.ok(unguardedBackIn("android-all.yaml").length > 0);
   });
 
   it("no Android example flow in the repo holds an iOS-only tab selector", () => {

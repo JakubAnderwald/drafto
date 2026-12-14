@@ -39,7 +39,7 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 | Web E2E                                        | `apps/web/e2e/search.spec.ts`                                                                       |
 | Mobile sheet close buttons (iOS)               | `apps/mobile/app/_layout.tsx`, `apps/mobile/src/components/navigation/header-close-button.tsx`      |
 | Mobile unit test                               | `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/mobile/__tests__/screens/search.test.tsx`   |
-| Mobile E2E                                     | `apps/mobile/e2e/search.yaml` (Android), `apps/mobile/e2e/ios-only/search.yaml` (iOS)               |
+| Mobile E2E                                     | `apps/mobile/e2e/search.yaml` (Android, iOS), `apps/mobile/e2e/ios-only/search.yaml` (iOS)          |
 | Desktop tests                                  | `apps/desktop/__tests__/hooks/use-search.test.ts`, `__tests__/components/search-overlay.test.tsx`   |
 
 ## Related ADRs
@@ -89,6 +89,7 @@ set -a && source apps/web/.env.local && set +a && cd apps/web && pnpm test:e2e -
 # Mobile (unit + Maestro)
 cd apps/mobile && pnpm test -- use-search
 maestro test apps/mobile/e2e/search.yaml --platform android
+maestro test apps/mobile/e2e/search.yaml --platform ios
 maestro test apps/mobile/e2e/ios-only/search.yaml --platform ios -e RUN_ID=$(date +%s)
 
 # Desktop

@@ -311,6 +311,13 @@ appId: eu.drafto.mobile
   selector that needs `, tab` (`"Settings, tab.*"`) is refused, except inside a
   `runFlow` whose `when` is `platform: iOS`. A step written only for iOS stays
   iOS-only: Android's `examples/` leave out the flows that tap an iOS tab label.
+- **Back key:** `pressKey: back` is Android-only: iOS has no back key, so it
+  does nothing there. On iOS it is refused, except inside a `runFlow` whose
+  `when` is `platform: Android`. On iOS a sheet or screen closes through its
+  own button, inside a `runFlow` whose `when` is `platform: iOS`, such as
+  `tapOn: {id: "search-close"}` for Search (see `examples/search.yaml`). Write
+  the back press inline under `commands:`: a separate file it runs is checked
+  on its own, without the `when`.
 - **Variables:** only `${RUN_ID}`. No other `${…}`: no JavaScript and no
   account variables. End the name of everything you create with a space and
   `${RUN_ID}`, such as `NB ${RUN_ID}` or `Photo note ${RUN_ID}`, and delete what
