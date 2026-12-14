@@ -198,4 +198,4 @@ The main navigation difference between platforms:
 bash apps/mobile/e2e/run-duo-e2e.sh   # DUO_UDID=… to pick a simulator, OUT_DIR=… for the screenshots
 ```
 
-It needs the iOS 27.1+ simulator runtime, a debug build on the Duo with Metro running, an unlocked Mac with DeviceHub showing the Duo, Accessibility access for the terminal, and `apps/web/.env.local` for the E2E account. Maestro taps and captures only the Duo's outer display, so the flow types folded and only asserts unfolded. See `docs/architecture/testing.md` → "iPhone Duo simulator".
+It needs the iOS 27.1+ simulator runtime, a debug build on the Duo with Metro running, an unlocked Mac with DeviceHub open (`duo-sim.sh` selects the Duo in its sidebar), Accessibility access for the terminal, and `apps/web/.env.local` for the E2E account. Maestro taps and captures only the Duo's outer display, so the flow types folded and only asserts unfolded. See `docs/architecture/testing.md` → "iPhone Duo simulator".
