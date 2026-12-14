@@ -34,7 +34,7 @@
     "@10play/tentap-editor": "^1.1.0",
     "@drafto/shared": "workspace:*",
     "@expo/vector-icons": "^15.1.1",
-    "@nozbe/watermelondb": "^0.28.0",
+    "@nozbe/watermelondb": "0.28.0",
     "@nozbe/with-observables": "^1.6.0",
     "@react-native-community/netinfo": "^11.5.2",
     "@react-native-google-signin/google-signin": "^16.1.5",
