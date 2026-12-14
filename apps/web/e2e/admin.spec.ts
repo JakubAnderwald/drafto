@@ -170,11 +170,19 @@ async function openNote(page: Page, notebookName: string, noteTitle: string) {
   await page.getByTestId("notes-pane").getByText(noteTitle).click({ timeout: 3000 });
 }
 
-/** Moves the note to the trash, then deletes it for good, leaving nothing behind. */
+/**
+ * Moves the note to the trash, then deletes it for good, leaving nothing behind. A failed
+ * step fails the test and names the note left in the admin account. The checks are soft,
+ * so called from a `finally`, they don't replace the error that failed the test body.
+ */
 async function deleteAdminNote(request: APIRequestContext, noteId: string | null) {
   if (!noteId) return;
-  await request.delete(`/api/notes/${noteId}`);
-  await request.delete(`/api/notes/${noteId}/permanent`);
+  const trashed = await request.delete(`/api/notes/${noteId}`);
+  expect.soft(trashed.status(), `moving admin note ${noteId} to the trash`).toBe(200);
+  // An untrashed note can't be deleted for good: that request would only 404.
+  if (!trashed.ok()) return;
+  const deleted = await request.delete(`/api/notes/${noteId}/permanent`);
+  expect.soft(deleted.status(), `deleting admin note ${noteId} for good`).toBe(200);
 }
 
 test.describe("Admin pages take the editor's column", () => {
