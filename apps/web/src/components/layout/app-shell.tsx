@@ -6,6 +6,7 @@ import { NoteList } from "@/components/notes/note-list";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { NoteEditorPanel } from "@/components/notes/note-editor-panel";
 import { TrashList } from "@/components/notes/trash-list";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert } from "@/components/ui/alert";
@@ -734,13 +735,21 @@ export function AppShell({
           routePanelOpen ? "" : "sm:flex"
         } bg-surface-lowest min-w-0 flex-1 flex-col overflow-hidden`}
       >
-        {/* Mobile: back to notes */}
+        {/* Mobile: back to notes. The arrow and the word "Back" are one button, so a
+            tap on either goes back. */}
         {selectedNoteId && (
           <div className="bg-bg-subtle flex items-center p-2 sm:hidden">
-            <IconButton size="sm" onClick={handleMobileBackToNotes} aria-label="Back to notes">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleMobileBackToNotes}
+              aria-label="Back to notes"
+              className="-ml-1.5 gap-1"
+            >
               <ChevronLeftIcon />
-            </IconButton>
-            <span className="text-fg ml-1 text-sm font-semibold">Back</span>
+              <span className="text-fg font-semibold">Back</span>
+            </Button>
           </div>
         )}
 

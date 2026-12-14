@@ -2236,6 +2236,39 @@ describe("AppShell", () => {
       expect(main?.className).toContain("hidden");
     });
 
+    it("the word 'Back' is part of the 'Back to notes' button, so tapping it goes back", async () => {
+      const user = userEvent.setup();
+
+      const { container } = await act(async () => {
+        return render(<AppShell />);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText("My First Note")).toBeInTheDocument();
+      });
+
+      await act(async () => {
+        await user.click(screen.getByText("My First Note"));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("blocknote-editor")).toBeInTheDocument();
+      });
+
+      const backButton = screen.getByRole("button", { name: "Back to notes" });
+      const backLabel = within(backButton).getByText("Back", { exact: true });
+
+      await act(async () => {
+        await user.click(backLabel);
+      });
+
+      const section = container.querySelector("section");
+      const main = container.querySelector("main");
+      expect(section?.className).toMatch(/(?:^|\s)flex(?:\s|$)/);
+      expect(main?.className).toContain("hidden");
+      expect(screen.queryByRole("button", { name: "Back to notes" })).not.toBeInTheDocument();
+    });
+
     it("sidebar has mobile-responsive CSS (w-full on mobile, sm:w-60 on tablet)", async () => {
       const { container } = await act(async () => {
         return render(<AppShell />);
