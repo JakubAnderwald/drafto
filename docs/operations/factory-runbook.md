@@ -1185,12 +1185,18 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
      -k "system-images;android-35;google_apis;arm64-v8a" -d pixel_6
    "$SDK/emulator/emulator" -avd drafto-factory -port 5580 -no-window -no-audio -no-snapshot-load &
    "$SDK/platform-tools/adb" -s emulator-5580 wait-for-device
-   # once `adb -s emulator-5580 shell getprop sys.boot_completed` prints 1:
+   # once `adb -s emulator-5580 shell getprop sys.boot_completed` prints 1,
+   # wait until the guest has settled: the first number below 1 (about 5 minutes after boot)
+   "$SDK/platform-tools/adb" -s emulator-5580 shell cat /proc/loadavg
    "$SDK/platform-tools/adb" -s emulator-5580 emu avd snapshot save clean
    "$SDK/platform-tools/adb" -s emulator-5580 emu kill
    ```
 
    The lane boots it with `-port 5580 -snapshot clean -no-snapshot-save`, so the operator's `emulator-5554` is never touched and the snapshot stays clean.
+
+   Every run restores the snapshot exactly as it was saved, so save it only once Android has finished starting up. `sys.boot_completed` turns 1 while system services are still busy for a few more minutes. A snapshot saved then makes every run resume into that busy state: the warm-ups time out with `Maestro Android driver did not start up in time`, and a "System UI isn't responding" dialog covers the app, so the first flow fails on `Assertion is false: "Log In" is visible`.
+
+   Use the SDK's `adb` (`$SDK/platform-tools/adb`) for this and for any other command on the Mac mini, not a bare `adb`. The `adb` on PATH can be a different version (Homebrew's `android-platform-tools` cask, for one). A client whose version differs from the running adb server kills that server and starts its own, which drops every connected device, the lane's emulator included, in the middle of a run.
 
 3. **The simulator** `drafto-factory-iphone`, driven by `simctl` alone (Xcode 27 has no Simulator.app), and its UDID in `logs/factory/device-config.json`:
 
@@ -1270,9 +1276,14 @@ node scripts/lib/verify-report.mjs render --kind device \
 
 `--device-account-file` is the file the run signed in with (`meta.json`'s `paths.accountFile`, else `FACTORY_DEVICE_ACCOUNT_FILE`, as `verify_device_account_file` picks it). The composer scans the text for its password, and an unreadable file withholds the text. When neither names a file, the recipe stops before rendering: set `acct` to the run's account file and run the last command again. An empty value turns the scan off, so pass `--device-account-file ""` only on purpose, for a run that didn't sign in. All of `--issue`, `--pr`, `--sha`, `--device-out`, `--device-account-file` and `--out` are required.
 
-**The Android adb drop.** Now and then the emulator drops off adb in the middle of a flow, and Maestro fails with `device offline` or `device '…' not found`. That's the harness, not the app, so the supervisor runs that flow once more. The log says `lost the device (adb); retrying once`, and a failure after the retry says `(after one retry for an adb drop)`. A flow that drops twice is reported as it failed. If it keeps happening, cold-boot the AVD and save its `clean` snapshot again (setup step 2).
+**The Android adb drop.** Now and then the emulator drops off adb in the middle of a flow, and Maestro fails with `device offline` or `device '…' not found`. That's the harness, not the app, so the supervisor runs that flow once more. The log says `lost the device (adb); retrying once`, and a failure after the retry says `(after one retry for an adb drop)`. A flow that drops twice is reported as it failed, usually as `Unable to launch app eu.drafto.mobile (after one retry for an adb drop)`. If it keeps happening, reset the emulator and adb between runs:
 
-The report's Android row gives the run's adb-drop count whenever it had any, such as `2 adb drops (1 in setup steps)`, and it's in `device-output.json` as `platforms.android.adbDrops` (`{total, setup}`). The count includes drops in the lane's own setup steps (the warm-up, a scenario run's `.reset.yaml` and the sign-ins), which no flow row names. `supervisor.log` has an `adb drop in <flow>` line for each. At 3 or more the row points here: do the cold boot above before the next run.
+1. Check that `node scripts/lib/device-lane.mjs status` reports `idle`, then pause the factory (`node scripts/lib/state-cli.mjs factory:pause "<reason>"`) so no run starts meanwhile. Run both from the factory checkout.
+2. Restart the adb server with the SDK's adb: `~/Library/Android/sdk/platform-tools/adb kill-server`. The server is shared with every Android session on the Mac mini and can run for days. Its log (`$TMPDIR/adb.$(id -u).log`) shows each drop as `emulator-5580: connection terminated: read failed`, and a server whose log has also repeated `timeout expired while flushing socket` for hours is worth replacing even if the snapshot turns out to be the cause.
+3. Cold-boot the AVD and save its `clean` snapshot again once the guest has settled (setup step 2).
+4. Resume the factory (`factory:resume`), and add the `factory-device-run` label to the cards whose runs dropped, to run them again.
+
+The report's Android row gives the run's adb-drop count whenever it had any, such as `2 adb drops (1 in setup steps)`, and it's in `device-output.json` as `platforms.android.adbDrops` (`{total, setup}`). The count includes drops in the lane's own setup steps (the warm-up, a scenario run's `.reset.yaml` and the sign-ins), which no flow row names. `supervisor.log` has an `adb drop in <flow>` line for each. At 3 or more the row points here: do the reset above before the next run.
 
 **Host stall.** When the Mac mini sleeps or freezes, a device run can sit long past its `deadlineAt`, because a macOS Node timer may not count the time the host slept. The supervisor compares the wall clock with `deadlineAt`, so when its run cap fires, a step returns, one of its checks runs (the poll while a step runs, for one), or a stop signal lands more than 10 minutes (`HOST_STALL_GRACE_MS`) past the deadline, it ends the run as `stopped:host-stall` instead of `failed:timeout`. `supervisor.log` records the gap, such as `host stall: the run cap fired 15 h 41 m late (deadline <iso>, now <iso>)`; the other ways it notices read `a step returned`, `the supervisor noticed its deadline` and `the stop signal came`. The delay goes into `device-output.json` and `exit.json` as `hostStall` (`{by, lateMin, deadlineAt, at}`), the ledger records `timeout:host-stall` (terminal, the follow-up is posted, no attempt given back, no automatic retry), and the report's row says `stopped: the host stalled; the run cap fired 15 h 41 m late`.
 
