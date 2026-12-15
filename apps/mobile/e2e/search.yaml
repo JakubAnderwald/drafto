@@ -1,6 +1,8 @@
 appId: eu.drafto.mobile
 ---
-# Assumes user is already logged in (run after 01-login or android-all)
+# Runs on Android and iOS. Assumes the user is already signed in (run after
+# 01-login, or android-all on Android).
+# Run with: maestro test apps/mobile/e2e/search.yaml --platform android|ios
 - launchApp
 - extendedWaitUntil:
     visible: "Notebooks"
@@ -37,9 +39,26 @@ appId: eu.drafto.mobile
 - assertNotVisible:
     id: "search-result"
 
-# Go back (first back dismisses keyboard, second navigates)
-- pressKey: back
-- pressKey: back
+# Close Search. Android: the first back dismisses the keyboard, the second
+# navigates. iOS has no back key: Search is a sheet closed by its header
+# button. The screen under an iOS sheet stays in the hierarchy, so wait for
+# the button to go before checking "Notebooks".
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - pressKey: back
+      - pressKey: back
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "search-close"
+      - extendedWaitUntil:
+          notVisible:
+            id: "search-close"
+          timeout: 10000
 - extendedWaitUntil:
     visible: "Notebooks"
     timeout: 10000

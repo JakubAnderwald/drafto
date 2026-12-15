@@ -21,6 +21,10 @@
 //   - on Android, no text selector that needs iOS's tab label ("Title, tab,
 //     N of M"; Android's is the bare title): "Title(, tab.*)?" matches both
 //     (iosOnlyTabLabel). A runFlow whose `when` is `platform: iOS` is exempt;
+//   - on iOS, no `pressKey: back` (any case): iOS has no back key, so the
+//     press does nothing there (IOS_BACK_KEY_REASON names the form that works
+//     on both platforms). A runFlow whose `when` is `platform: Android` is
+//     exempt;
 //   - at most MAX_FLOW_BYTES and MAX_COMMANDS commands, nested ones included;
 //   - with <keepApp> (a flow step of a sequence, and what it runFlows),
 //     nothing that restarts, stops or clears the app: a sequence exists so
@@ -70,6 +74,12 @@ export const DENIED_COMMANDS = Object.freeze({
 
 const DIRECTIONS = ["UP", "DOWN", "LEFT", "RIGHT"];
 const KEYS = ["Enter", "Backspace", "Back", "Home", "Tab", "Escape", "Volume Up", "Volume Down"];
+// Maestro matches a key name case-insensitively (`pressKey: back` is Back).
+const KEY_BY_NAME = new Map(KEYS.map((k) => [k.toLowerCase(), k]));
+// Why iOS refuses a back press outside an Android-only runFlow, with the form
+// that works on both platforms.
+export const IOS_BACK_KEY_REASON =
+  'iOS has no back key, so this press does nothing there: put it inside a `runFlow` whose `when` is `platform: Android` (`runFlow: {when: {platform: Android}, commands: [pressKey: back]}`), and close the screen on iOS with its own button inside a `runFlow` whose `when` is `platform: iOS`, such as `tapOn: {id: "search-close"}` for Search';
 
 // Keys a selector mapping may carry; a relative one takes a selector itself.
 const SELECTOR_SCALARS = {
@@ -146,6 +156,9 @@ class Checker {
     this.keepApp = keepApp === true;
     // Inside a runFlow whose `when` is `platform: iOS` (tabLabel skips it).
     this.iosOnly = false;
+    // Inside a runFlow whose `when` is `platform: Android` (pressKey's iOS
+    // back-key check skips it).
+    this.androidOnly = false;
     this.allow = new Set((runFlowAllow ?? []).map((f) => normaliseRef(f)).filter(Boolean));
     this.errors = [];
     this.commands = 0;
@@ -452,7 +465,12 @@ const COMMANDS = {
     if (a !== null) this.error(w, "takes no argument");
   },
   pressKey(w, a) {
-    if (!KEYS.includes(a)) this.error(w, `must be one of ${KEYS.join(", ")}`);
+    const key = typeof a === "string" ? KEY_BY_NAME.get(a.toLowerCase()) : undefined;
+    if (!key) return this.error(w, `must be one of ${KEYS.join(", ")}`);
+    if (key === "Back" && this.platform === "ios" && !this.androidOnly) {
+      this.error(w, `${JSON.stringify(a)}: ${IOS_BACK_KEY_REASON}`);
+    }
+    return undefined;
   },
   copyTextFrom(w, a) {
     return this.selector(w, a);
@@ -522,7 +540,9 @@ const COMMANDS = {
     const hasCommands = Object.hasOwn(a, "commands");
     if (hasFile === hasCommands) this.error(w, "needs exactly one of `file` and `commands`");
     const outer = this.iosOnly;
+    const outerAndroid = this.androidOnly;
     if (isPlainObject(a.when) && a.when.platform === "iOS") this.iosOnly = true;
+    if (isPlainObject(a.when) && a.when.platform === "Android") this.androidOnly = true;
     try {
       return this.mapping(w, a, {
         ...COMMON,
@@ -532,6 +552,7 @@ const COMMANDS = {
       });
     } finally {
       this.iosOnly = outer;
+      this.androidOnly = outerAndroid;
     }
   },
 };
