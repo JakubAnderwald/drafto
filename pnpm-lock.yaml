@@ -87,7 +87,7 @@ importers:
         specifier: ^3.1.1
         version: 3.1.1(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       '@react-native-community/netinfo':
-        specifier: ^11.4.1
+        specifier: ^11.5.2
         version: 11.5.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       '@react-navigation/native':
         specifier: ^7.5.2
@@ -126,7 +126,7 @@ importers:
         specifier: 15.16.1
         version: 15.16.1(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       react-native-webview:
-        specifier: ^13.16.2
+        specifier: 13.16.2
         version: 13.16.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
     devDependencies:
       '@babel/core':
@@ -196,7 +196,7 @@ importers:
         specifier: ^15.1.1
         version: 15.1.1(expo-font@55.0.8)(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       '@nozbe/watermelondb':
-        specifier: ^0.28.0
+        specifier: 0.28.0
         version: 0.28.0(patch_hash=3a3355c95b62d45048124f19f2e5b26404ba9b773aafd37277043b9b0bcbcd01)
       '@nozbe/with-observables':
         specifier: ^1.6.0
