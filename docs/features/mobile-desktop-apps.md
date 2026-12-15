@@ -189,6 +189,14 @@ Git worktrees do not copy these env files — see the worktree setup section of
 - **Shared DB layer:** changes in `apps/mobile/src/db/` must be mirrored in
   `apps/desktop/src/db/` (schema, models, migrations, sync). See
   [offline-sync.md](./offline-sync.md) for the invariants.
+- **Shared dependencies move together:** the DB layer's `@nozbe/watermelondb`
+  and `@react-native-community/netinfo`, the editor's `react-native-webview`,
+  and `typescript` are declared identically in `apps/mobile/package.json` and
+  `apps/desktop/package.json`, and watermelondb is pinned to the exact version
+  its patch in the root `pnpm.patchedDependencies` is keyed to.
+  `scripts/__tests__/mobile-desktop-dep-lockstep.test.mjs` fails when they
+  drift. `react-native-safe-area-context` is its one named exception: mobile
+  declares Expo SDK 55's `~5.6.2`, and desktop's pod is 5.8.0.
 - **Expo config plugins** under `apps/mobile/plugins/` run during `expo
 prebuild`. If you add native config, write a config plugin rather than
   editing generated `android/` or `ios/` folders — `prebuild` will wipe manual
