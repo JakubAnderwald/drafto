@@ -6,6 +6,7 @@ import { NoteList } from "@/components/notes/note-list";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { NoteEditorPanel } from "@/components/notes/note-editor-panel";
 import { TrashList } from "@/components/notes/trash-list";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Alert } from "@/components/ui/alert";
@@ -16,6 +17,7 @@ import { ExportEvernoteDialog } from "@/components/export/export-evernote-dialog
 import { SearchOverlay } from "@/components/search/search-overlay";
 import { useNoteRemovals, type NoteRemovalOutcome } from "@/hooks/use-note-removals";
 import { usePaneCollapse } from "@/hooks/use-pane-collapse";
+import { useRoutePanel } from "@/hooks/use-route-panel";
 import type { NoteListPatch } from "@/lib/note-patch";
 import { reportError } from "@/lib/report-error";
 
@@ -255,6 +257,10 @@ export function AppShell({
   const [showExportDialog, setShowExportDialog] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const { notebooksCollapsed, notesCollapsed, togglePane } = usePaneCollapse();
+  // A page of the (app) route group other than `/` (the admin pages) takes the editor's
+  // column. The editor stays mounted but hidden, so an open note keeps its state. Opening
+  // a note closes the panel: otherwise the note would open in the hidden editor.
+  const { routePanelOpen, closeRoutePanel } = useRoutePanel();
   const [lastNoteUpdate, setLastNoteUpdate] = useState<NoteListPatch | null>(null);
   // A failed create, delete or move, shown above the note list. The next one of those
   // clears it, and so does a notebook switch: the notebook it was shown with is kept so
@@ -304,13 +310,17 @@ export function AppShell({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const handleSelectNote = useCallback((noteId: string | null) => {
-    setSelectedNoteId(noteId);
-    // Clearing the selection loads nothing, so there is nothing to refresh.
-    if (noteId !== null) {
-      setRefreshTrigger((prev) => prev + 1);
-    }
-  }, []);
+  const handleSelectNote = useCallback(
+    (noteId: string | null) => {
+      setSelectedNoteId(noteId);
+      // Clearing the selection loads nothing, so there is nothing to refresh.
+      if (noteId !== null) {
+        setRefreshTrigger((prev) => prev + 1);
+        closeRoutePanel();
+      }
+    },
+    [closeRoutePanel],
+  );
 
   const handleNoteUpdated = useCallback((patch: NoteListPatch) => {
     setLastNoteUpdate(patch);
@@ -338,17 +348,22 @@ export function AppShell({
         setSelectedNotebookId(notebookId);
         setSelectedNoteId(noteId);
         setRefreshTrigger((prev) => prev + 1);
+        closeRoutePanel();
       }
     },
-    [],
+    [closeRoutePanel],
   );
 
-  // Mobile single-panel navigation: determine which panel is active
-  const mobileView: "notebooks" | "notes" | "editor" = selectedNoteId
-    ? "editor"
-    : selectedNotebookId || viewingTrash
-      ? "notes"
-      : "notebooks";
+  // Mobile single-panel navigation: determine which panel is active. An open route
+  // panel comes first: it is the one panel shown, as it would otherwise share the
+  // width with a full-width pane and collapse to nothing.
+  const mobileView: "route" | "notebooks" | "notes" | "editor" = routePanelOpen
+    ? "route"
+    : selectedNoteId
+      ? "editor"
+      : selectedNotebookId || viewingTrash
+        ? "notes"
+        : "notebooks";
 
   const handleCreateNote = useCallback(async () => {
     if (!selectedNotebookId) return;
@@ -371,11 +386,12 @@ export function AppShell({
       const note: { id: string } = await res.json();
       setSelectedNoteId(note.id);
       setRefreshTrigger((prev) => prev + 1);
+      closeRoutePanel();
     } catch (err) {
       reportError(err, "app-shell:create-note", { extra: { notebookId: selectedNotebookId } });
       showActionError(selectedNotebookId, CREATE_FAILURE_MESSAGE);
     }
-  }, [selectedNotebookId, showActionError]);
+  }, [selectedNotebookId, showActionError, closeRoutePanel]);
 
   const handleSelectNotebook = useCallback((id: string | null) => {
     setSelectedNotebookId(id);
@@ -712,19 +728,28 @@ export function AppShell({
 
       {/* Main panel — editor
           Mobile: full-width panel, shown only in editor view
-          Tablet/Desktop: fills remaining space */}
+          Tablet/Desktop: fills remaining space
+          Hidden at every width while a route panel is open, which takes its column */}
       <main
-        className={`${
-          mobileView === "editor" ? "flex" : "hidden"
-        } bg-surface-lowest min-w-0 flex-1 flex-col overflow-hidden sm:flex`}
+        className={`${mobileView === "editor" ? "flex" : "hidden"} ${
+          routePanelOpen ? "" : "sm:flex"
+        } bg-surface-lowest min-w-0 flex-1 flex-col overflow-hidden`}
       >
-        {/* Mobile: back to notes */}
+        {/* Mobile: back to notes. The arrow and the word "Back" are one button, so a
+            tap on either goes back. */}
         {selectedNoteId && (
           <div className="bg-bg-subtle flex items-center p-2 sm:hidden">
-            <IconButton size="sm" onClick={handleMobileBackToNotes} aria-label="Back to notes">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleMobileBackToNotes}
+              aria-label="Back to notes"
+              className="-ml-1.5 gap-1"
+            >
               <ChevronLeftIcon />
-            </IconButton>
-            <span className="text-fg ml-1 text-sm font-semibold">Back</span>
+              <span className="text-fg font-semibold">Back</span>
+            </Button>
           </div>
         )}
 
@@ -780,7 +805,18 @@ export function AppShell({
         />
       )}
 
-      {children}
+      {/* Route panel — the (app) route's page, such as /admin/stats, in the editor's
+          column. A block container, so the page's `mx-auto max-w-* h-full overflow-y-auto`
+          root takes the column's width up to its max, centred, and scrolls itself.
+          Always rendered, so the page keeps its place in the tree; `/` renders nothing. */}
+      <div
+        data-testid="route-panel"
+        className={`${
+          mobileView === "route" ? "block" : "hidden"
+        } bg-surface-lowest min-w-0 flex-1 overflow-hidden`}
+      >
+        {children}
+      </div>
     </div>
   );
 }
