@@ -143,10 +143,16 @@ duo_display_id() {
 for device in "${DEVICES[@]}"; do
   IFS='|' read -r name size prefix <<< "$device"
   udid=$(udid_of "$name")
-  [ -n "$udid" ] || {
-    echo "Error: simulator '$name' not found (Xcode → Settings → Components)." >&2
-    exit 1
-  }
+  # A missing simulator (deleted, or lost when the CoreSimulator devices folder
+  # moved) is created from the device type of the same name, on the newest
+  # runtime that supports it.
+  if [ -z "$udid" ]; then
+    echo "→ creating simulator '$name'"
+    udid=$(xcrun simctl create "$name" "$name") || {
+      echo "Error: simulator '$name' not found, and creating it failed (install its runtime: Xcode → Settings → Components)." >&2
+      exit 1
+    }
+  fi
 
   echo "→ $name ($udid)"
   # English system UI, so system sheets (e.g. "Save Password?") match the flow
@@ -162,8 +168,8 @@ for device in "${DEVICES[@]}"; do
   xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifiMode active \
     --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
   xcrun simctl install "$udid" "$APP_PATH"
-  # The Duo's outer display: folded, upright. DeviceHub shows the device again
-  # after the reboot above.
+  # The Duo's outer display: folded, upright. DeviceHub doesn't switch back to
+  # the Duo after the reboot above; duo-sim.sh selects it in the sidebar.
   if [ "$name" = "$DUO_NAME" ]; then
     bash "$DUO_SIM" orientation portrait
     bash "$DUO_SIM" posture closed
