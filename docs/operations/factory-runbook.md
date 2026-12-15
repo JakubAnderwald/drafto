@@ -1180,7 +1180,7 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
 
    ```bash
    export ANDROID_AVD_HOME=/Volumes/DraftoFactory/drafto-device/avd
-   SDK=~/Library/Android/sdk
+   SDK="${FACTORY_ANDROID_SDK:-$HOME/Library/Android/sdk}"
    "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n drafto-factory \
      -k "system-images;android-35;google_apis;arm64-v8a" -d pixel_6
    "$SDK/emulator/emulator" -avd drafto-factory -port 5580 -no-window -no-audio -no-snapshot-load &
@@ -1188,7 +1188,7 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
    "$ADB" -s emulator-5580 wait-for-device
    until [ "$("$ADB" -s emulator-5580 shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 5; done
    # then wait until the guest has settled: the 1-minute load below 1 (about 5 minutes after boot)
-   until "$ADB" -s emulator-5580 shell cat /proc/loadavg | awk '{ exit !($1 < 1) }'; do sleep 15; done
+   until "$ADB" -s emulator-5580 shell cat /proc/loadavg | awk '$1 ~ /^[0-9.]+$/ { ok = ($1 < 1) } END { exit !ok }'; do sleep 15; done
    "$ADB" -s emulator-5580 emu avd snapshot save clean
    "$ADB" -s emulator-5580 emu kill
    ```
@@ -1280,8 +1280,8 @@ node scripts/lib/verify-report.mjs render --kind device \
 **The Android adb drop.** Now and then the emulator drops off adb in the middle of a flow, and Maestro fails with `device offline` or `device '…' not found`. That's the harness, not the app, so the supervisor runs that flow once more. The log says `lost the device (adb); retrying once`, and a failure after the retry says `(after one retry for an adb drop)`. A flow that drops twice is reported as it failed, usually as `Unable to launch app eu.drafto.mobile (after one retry for an adb drop)`. If it keeps happening, reset the emulator and adb between runs:
 
 1. From the factory checkout, pause the factory (`node scripts/lib/state-cli.mjs factory:pause "<reason>"`) and repeat `pgrep -fl factory-agent.sh` until it prints nothing: `factory:pause` only stops new ticks, and a tick already past its pause check can still start a device run. Then check that `node scripts/lib/device-lane.mjs status` reports `idle`. A run still going reports `running` or `stopping`: wait for it. A run that has ended but hasn't been collected yet keeps its `inFlight` entry and reports its end state, such as `done`. Collect it with `node scripts/lib/device-lane.mjs housekeeping`, which also releases the lock and stops any device a dead supervisor left up, then check again.
-2. Restart the adb server with the lane's SDK adb: `"${FACTORY_ANDROID_SDK:-$HOME/Library/Android/sdk}/platform-tools/adb" kill-server`, with `FACTORY_ANDROID_SDK` as the factory's plist sets it, if it does. The server is shared with every Android session on the Mac mini and can run for days. Its log (`$TMPDIR/adb.$(id -u).log`) shows each drop as `emulator-5580: connection terminated: read failed`, and a server whose log has also repeated `timeout expired while flushing socket` for hours is worth replacing even if the snapshot turns out to be the cause.
-3. Cold-boot the AVD and save its `clean` snapshot again once the guest has settled (setup step 2).
+2. Restart the adb server with the lane's SDK adb: `"${FACTORY_ANDROID_SDK:-$HOME/Library/Android/sdk}/platform-tools/adb" kill-server`, with `FACTORY_ANDROID_SDK` as the factory's plist sets it, if it does. The server is shared with every Android session on the Mac mini and can run for days, so restarting it also disconnects any other emulator or phone in use there: list them with `devices` on that same adb and finish or warn those sessions first. The lane check in step 1 covers only the lane. Its log (`$TMPDIR/adb.$(id -u).log`) shows each drop as `emulator-5580: connection terminated: read failed`, and a server whose log has also repeated `timeout expired while flushing socket` for hours is worth replacing even if the snapshot turns out to be the cause.
+3. Cold-boot the AVD and save its `clean` snapshot again once the guest has settled, with setup step 2's commands from the `emulator` line on (its `SDK` is the lane's, `FACTORY_ANDROID_SDK` when the plist sets it).
 4. Resume the factory (`factory:resume`), and add the `factory-device-run` label to the cards whose runs dropped, to run them again. The label only runs cards in **Testing** or **In Test** (see "On demand" under the device lane above), so it can't rerun a card that has left them.
 
 The report's Android row gives the run's adb-drop count whenever it had any, such as `2 adb drops (1 in setup steps)`, and it's in `device-output.json` as `platforms.android.adbDrops` (`{total, setup}`). The count includes drops in the lane's own setup steps (the warm-up, a scenario run's `.reset.yaml` and the sign-ins), which no flow row names. `supervisor.log` has an `adb drop in <flow>` line for each. At 3 or more the row points here: do the reset above before the next run.
