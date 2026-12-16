@@ -1231,12 +1231,29 @@ export function recutComment(reason) {
   return `🔁 **Re-cutting.** ${reason} The candidates are rebuilt from the new \`main\`; drag this issue to **Approved** again once the new candidates are posted.`;
 }
 
+// The Apple platform (ios | macos) an App Review rejection blocked the
+// releasing train on, or null. Only that cause is watched: a build mismatch or
+// a failed lane keeps its manual recovery.
+export function reviewWatchPlatform(train) {
+  if (train?.state !== "blocked" || train.blockedFrom !== "releasing") return null;
+  if (train.blockedCause !== "app-review") return null;
+  const p = train.blockedPlatform;
+  if (p !== "ios" && p !== "macos") return null;
+  return train.stores?.[p]?.releasedAt ? null : p;
+}
+
 export function blockedComment(train) {
+  const watching = reviewWatchPlatform(train);
   return [
     `🛑 **Release train blocked** (in \`${train.blockedFrom}\`): ${train.blockedReason}`,
     "",
     "Recovery:",
     "",
+    ...(watching
+      ? [
+          `- The train keeps checking App Store Connect. Once ${watching} build ${train.candidates?.[watching]?.build ?? "?"} is back in review (fixed and resubmitted in App Store Connect), the train resumes by itself.`,
+        ]
+      : []),
     `- Fix the cause, then \`${CLI} retry\` on the Mac mini (factory checkout). It returns the train to \`${train.blockedFrom}\` with fresh attempts.`,
     train.approval
       ? "- The train is approved, so it can't be re-cut; a rejected build needs a fix card, a new train and a new approval."
@@ -1244,6 +1261,13 @@ export function blockedComment(train) {
     train.approval
       ? `- To abandon it: pause the factory (\`node scripts/lib/state-cli.mjs factory:pause\`), run \`${CLI} reset-train\`, then \`${CLI} bootstrap\` with what went live (runbook: Release train, setup step 4), close this issue and run \`node scripts/lib/state-cli.mjs factory:resume\`.`
       : `- To abandon it: \`${CLI} reset-train\`, then close this issue.`,
+  ].join("\n");
+}
+
+// Posted when the review watch sees the candidate back in App Review.
+export function reviewResumedComment({ platform, state, build, was }) {
+  return [
+    `▶️ **Release train resumed.** App Store Connect shows ${platform} build ${build} as \`${state}\`, so the block (${was}) is over. The train is releasing again.`,
   ].join("\n");
 }
 

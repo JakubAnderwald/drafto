@@ -155,6 +155,8 @@ import {
   releasingComment,
   recutComment,
   blockedComment,
+  reviewResumedComment,
+  reviewWatchPlatform,
   pendingDeveloperReleaseComment,
   driftComment,
   staleGateComment,
@@ -1191,15 +1193,18 @@ function resetToCollecting(train) {
   train.blockedFrom = null;
   train.blockedReason = null;
   train.blockedPlatform = null;
+  train.blockedCause = null;
+  train.reviewResume = null;
 }
 
 const blockMovedKey = (train) => `blocked-moved:${train.blockSeq}`;
 
-async function block(state, train, ctx, { reason, platform = null }) {
+async function block(state, train, ctx, { reason, platform = null, cause = null }) {
   if (train.state !== "blocked") train.blockedFrom = train.state;
   train.state = "blocked";
   train.blockedReason = reason;
   train.blockedPlatform = platform;
+  train.blockedCause = cause;
   train.blockedAt = ctx.iso();
   train.blockSeq = (train.blockSeq ?? 0) + 1;
   ctx.log(`BLOCKED (#${train.issue}): ${reason}`);
@@ -2366,6 +2371,7 @@ async function finishTrain(state, train, ctx) {
 }
 
 async function handleReleasing(state, train, ctx) {
+  await finishReviewResume(train, ctx);
   if (allReleased(train)) return finishTrain(state, train, ctx);
   if (train.platforms.web && !platformReleased(train, "web") && storesReleased(train)) {
     const r = await promoteWeb(state, train, ctx);
@@ -2400,7 +2406,71 @@ async function handleBlocked(state, train, ctx) {
     }
   }
   ctx.log(`release train #${train.issue} is blocked: ${train.blockedReason} (\`${CLI} retry\`)`);
-  return null;
+  return reviewWatchAction(train, ctx);
+}
+
+// A train blocked by an App Review rejection keeps reading App Store Connect
+// (the read-only status lane) every pollMin. A submission pulled from review
+// (DEVELOPER_REJECTED), or a rejection fixed in App Store Connect, comes back
+// once someone resubmits the same build; recordTrainStoreLane then resumes the
+// train as `retry` would.
+function reviewWatchAction(train, ctx) {
+  const platform = reviewWatchPlatform(train);
+  if (!platform) return null;
+  const s = train.stores[platform];
+  const last = Date.parse(s.lastPollAt ?? s.submittedAt ?? "") || 0;
+  if (ctx.nowMs() - last < ctx.knobs.pollMin * MIN) return null;
+  const version = train.versions[platform === "ios" ? "mobile" : "desktop"];
+  return emitStoreLane(ctx, storeLaneSpec("status", platform, { version }), {
+    id: `train:${train.issue}:${platform}:status`,
+    sha: train.cutSha,
+    train,
+  });
+}
+
+// The review-watch status result: the same build back in review, approved or
+// on sale resumes the train (true); anything else leaves it blocked (false).
+async function resumeFromReviewBlock(train, ctx, platform, s, result, candidate) {
+  const cls = appleStateClass(result.appStoreState);
+  const back = ["in-flight", "pending-developer", "released"].includes(cls);
+  if (!back || String(result.build ?? "") !== candidate) {
+    // s.state keeps the rejection the block was about.
+    ctx.log(
+      `${platform}: App Store Connect shows ${result.appStoreState ?? "no version"} (build ${result.build ?? "?"}); still blocked`,
+    );
+    return false;
+  }
+  train.reviewResume = {
+    platform,
+    state: result.appStoreState,
+    build: candidate,
+    was: train.blockedReason,
+    seq: train.blockSeq,
+  };
+  train.state =
+    train.blockedFrom && train.blockedFrom !== "blocked" ? train.blockedFrom : "releasing";
+  train.blockedFrom = null;
+  train.blockedReason = null;
+  train.blockedPlatform = null;
+  train.blockedCause = null;
+  s.attempts = 0;
+  ctx.log(
+    `${platform}: build ${candidate} is ${result.appStoreState} again; release train #${train.issue} → ${train.state}`,
+  );
+  // recordStoreLane saves the whole status result first, then finishes the
+  // resume; handleReleasing finishes one whose board move or comment failed.
+  return true;
+}
+
+// The Release issue back in its column and the resume comment, then the
+// pending resume is done.
+async function finishReviewResume(train, ctx) {
+  const r = train.reviewResume;
+  if (!r) return;
+  await moveIssue(train, ctx, COLUMN_FOR_STATE[train.state] ?? COLUMN.releasing);
+  await commentOnce(train, ctx, `review-resumed:${r.seq}`, reviewResumedComment(r));
+  train.reviewResume = null;
+  await ctx.save();
 }
 
 // prod-migrated and hosted-config-applied vouch for what the train showed when
@@ -2664,7 +2734,10 @@ async function storeFailure(state, train, ctx, platform, s, why) {
 
 async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logPath }) {
   const train = state.train;
-  if (!train || train.state !== "releasing" || !train.approval) {
+  // A blocked train takes only the status reads of its App Review watch.
+  const watched =
+    train?.state === "blocked" && op === "status" && reviewWatchPlatform(train) === platform;
+  if (!train || (train.state !== "releasing" && !watched) || !train.approval) {
     ctx.log(`no releasing train; ignoring the ${platform} ${op} result`);
     return { recorded: false };
   }
@@ -2767,10 +2840,21 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
   }
   if (op === "status") {
     s.lastPollAt = now;
+    const watching = train.state === "blocked" && reviewWatchPlatform(train) === platform;
     if (!ok) {
+      // A failed read while blocked is tried again at the next poll; it must
+      // not count as a store failure, which would block the train again.
+      if (watching) {
+        ctx.log(`${platform}: could not read App Store Connect while blocked: ${why}${where}`);
+        return { recorded: true };
+      }
       await storeFailure(state, train, ctx, platform, s, `status: ${why}${where}`);
       return { recorded: true };
     }
+    if (watching && !(await resumeFromReviewBlock(train, ctx, platform, s, result, candidate))) {
+      return { recorded: true };
+    }
+    if (train.state === "blocked") return { recorded: true };
     const cls = appleStateClass(result.appStoreState);
     if (result.build != null && String(result.build) !== candidate && cls !== "unsubmitted") {
       await block(state, train, ctx, {
@@ -2791,9 +2875,14 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
       s.verify = false;
       ctx.log(`${platform}: on sale (${result.appStoreState})`);
     } else if (cls === "rejected") {
+      // A rejection of the candidate is proof it was submitted, even when the
+      // promote's receipt never said so.
+      s.submittedAt ??= now;
+      s.verify = false;
       await block(state, train, ctx, {
         reason: `App Review: ${platform} is ${result.appStoreState}`,
         platform,
+        cause: "app-review",
       });
     } else if (cls === "pending-developer") {
       s.submittedAt ??= now;
@@ -3004,6 +3093,7 @@ export async function recordStoreLane(
     // The store result is on disk before any GitHub I/O: a failed or hung body
     // edit must not lose a submission, or the next tick submits it again.
     await ctx.save();
+    if (state.train?.reviewResume) await finishReviewResume(state.train, ctx);
     if (state.train) await syncBodyBestEffort(state, ctx);
     return r;
   }
@@ -3154,6 +3244,7 @@ export async function retryTrain(state, ctx) {
     train.blockedFrom = null;
     train.blockedReason = null;
     train.blockedPlatform = null;
+    train.blockedCause = null;
     did.push(`release train #${train.issue} → ${to}`);
     await moveIssue(train, ctx, COLUMN_FOR_STATE[to] ?? COLUMN.onBeta);
     await syncBody(state, ctx);

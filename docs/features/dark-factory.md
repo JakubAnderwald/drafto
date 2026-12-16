@@ -145,7 +145,7 @@ Release issue:                         On Beta: collecting → bumping → build
 
 - fix the cause, then run `node scripts/lib/release-train.mjs retry` in the factory checkout;
 - before approval, you can drag the issue back to **On Beta** instead: it starts collecting again and cuts fresh candidates;
-- an approved train can't be re-cut, and closing its issue doesn't end it. If App Review rejected something you can fix in App Store Connect (metadata, a reply to the reviewer), fix it there and run `retry`. If the fix needs a new build, abandon the train. In the factory checkout:
+- an approved train can't be re-cut, and closing its issue doesn't end it. If App Review rejected something you can fix in App Store Connect (metadata, a reply to the reviewer), fix it there and resubmit the same build: the blocked train keeps checking App Store Connect and resumes by itself once that build is back in review (`retry` does the same at once). If the fix needs a new build, abandon the train. In the factory checkout:
   1. Pause the factory (`node scripts/lib/state-cli.mjs factory:pause "release train reset"`). Otherwise a tick between the next two steps opens a new train from the old baseline.
   2. Run `node scripts/lib/release-train.mjs reset-train`. It moves the train's cards from Releasing back to On Beta, where the next train collects them. If a move fails, its output names the cards to drag back by hand.
   3. Run `node scripts/lib/release-train.mjs bootstrap …` with what actually went live on the App Store, Google Play production, the Mac App Store and drafto.eu ([factory-runbook.md](../operations/factory-runbook.md#release-train), setup step 4).
