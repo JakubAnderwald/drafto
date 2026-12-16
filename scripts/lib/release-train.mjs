@@ -2457,10 +2457,8 @@ async function resumeFromReviewBlock(train, ctx, platform, s, result, candidate)
   ctx.log(
     `${platform}: build ${candidate} is ${result.appStoreState} again; release train #${train.issue} → ${train.state}`,
   );
-  // On disk before any GitHub I/O: handleReleasing finishes a resume whose
-  // board move or comment failed.
-  await ctx.save();
-  await finishReviewResume(train, ctx);
+  // recordStoreLane saves the whole status result first, then finishes the
+  // resume; handleReleasing finishes one whose board move or comment failed.
   return true;
 }
 
@@ -3095,6 +3093,7 @@ export async function recordStoreLane(
     // The store result is on disk before any GitHub I/O: a failed or hung body
     // edit must not lose a submission, or the next tick submits it again.
     await ctx.save();
+    if (state.train?.reviewResume) await finishReviewResume(state.train, ctx);
     if (state.train) await syncBodyBestEffort(state, ctx);
     return r;
   }

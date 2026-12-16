@@ -1960,6 +1960,7 @@ describe("next: releasing", () => {
       /board unavailable/,
     );
     assert.equal(state.train.state, "releasing");
+    assert.equal(state.train.stores.ios.state, "WAITING_FOR_REVIEW", "the result is applied");
     assert.ok(state.train.reviewResume, "the resume is still pending");
     assert.equal(w.status(900), "Blocked");
     await step(w, state);
