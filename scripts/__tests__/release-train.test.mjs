@@ -1908,6 +1908,66 @@ describe("next: releasing", () => {
     assert.equal(w.status(900), "Blocked");
   });
 
+  it("watches a rejection it finds while verifying an unrecorded submission", async () => {
+    const { w, state } = await releasing();
+    await record(w, state, {
+      op: "promote",
+      platform: "ios",
+      id: "train:900:ios:promote",
+      res: { platform: "ios", version: "1.7.1", build: "92", submitted: "unverified" },
+    });
+    await step(w, state);
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "DEVELOPER_REJECTED", build: "92" },
+    });
+    assert.equal(state.train.state, "blocked");
+    assert.ok(state.train.stores.ios.submittedAt, "the rejection records the submission");
+    w.now += 31 * MIN;
+    const s = await step(w, state);
+    assert.equal(s.action.id, "train:900:ios:status");
+  });
+
+  it("doesn't watch a build mismatch after a retried App Review block", async () => {
+    const { w, state } = await blockedOnReview("REJECTED");
+    await retryTrain(state, ctxFor(w));
+    assert.equal(state.train.state, "releasing");
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "WAITING_FOR_REVIEW", build: "93" },
+    });
+    assert.equal(state.train.state, "blocked");
+    assert.match(state.train.blockedReason, /carries build 93/);
+    assert.equal(state.train.blockedCause, null);
+    w.now += 31 * MIN;
+    assert.equal((await step(w, state)).action, null);
+  });
+
+  it("finishes a resume whose board move failed on the next pass", async () => {
+    const { w, state } = await blockedOnReview("DEVELOPER_REJECTED");
+    w.moveFails.add("Releasing");
+    await assert.rejects(
+      record(w, state, {
+        op: "status",
+        platform: "ios",
+        id: "train:900:ios:status",
+        res: { appStoreState: "WAITING_FOR_REVIEW", build: "92" },
+      }),
+      /board unavailable/,
+    );
+    assert.equal(state.train.state, "releasing");
+    assert.ok(state.train.reviewResume, "the resume is still pending");
+    assert.equal(w.status(900), "Blocked");
+    await step(w, state);
+    assert.equal(w.status(900), "Releasing");
+    assert.equal(state.train.reviewResume, null);
+    assert.equal(w.posted.filter((p) => p.body.includes("Release train resumed")).length, 1);
+  });
+
   it("doesn't watch App Store Connect for a block App Review didn't cause", async () => {
     const { w, state } = await releasing();
     const r = await step(w, state);

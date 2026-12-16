@@ -1231,15 +1231,15 @@ export function recutComment(reason) {
   return `🔁 **Re-cutting.** ${reason} The candidates are rebuilt from the new \`main\`; drag this issue to **Approved** again once the new candidates are posted.`;
 }
 
-// The Apple platform (ios | macos) an App Review rejection blocked the train
-// on, while the train is approved and releasing, or null.
+// The Apple platform (ios | macos) an App Review rejection blocked the
+// releasing train on, or null. Only that cause is watched: a build mismatch or
+// a failed lane keeps its manual recovery.
 export function reviewWatchPlatform(train) {
   if (train?.state !== "blocked" || train.blockedFrom !== "releasing") return null;
+  if (train.blockedCause !== "app-review") return null;
   const p = train.blockedPlatform;
   if (p !== "ios" && p !== "macos") return null;
-  const s = train.stores?.[p];
-  if (!s?.submittedAt || s.releasedAt) return null;
-  return appleStateClass(s.state) === "rejected" ? p : null;
+  return train.stores?.[p]?.releasedAt ? null : p;
 }
 
 export function blockedComment(train) {

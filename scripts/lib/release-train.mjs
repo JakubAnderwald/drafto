@@ -1193,15 +1193,18 @@ function resetToCollecting(train) {
   train.blockedFrom = null;
   train.blockedReason = null;
   train.blockedPlatform = null;
+  train.blockedCause = null;
+  train.reviewResume = null;
 }
 
 const blockMovedKey = (train) => `blocked-moved:${train.blockSeq}`;
 
-async function block(state, train, ctx, { reason, platform = null }) {
+async function block(state, train, ctx, { reason, platform = null, cause = null }) {
   if (train.state !== "blocked") train.blockedFrom = train.state;
   train.state = "blocked";
   train.blockedReason = reason;
   train.blockedPlatform = platform;
+  train.blockedCause = cause;
   train.blockedAt = ctx.iso();
   train.blockSeq = (train.blockSeq ?? 0) + 1;
   ctx.log(`BLOCKED (#${train.issue}): ${reason}`);
@@ -2368,6 +2371,7 @@ async function finishTrain(state, train, ctx) {
 }
 
 async function handleReleasing(state, train, ctx) {
+  await finishReviewResume(train, ctx);
   if (allReleased(train)) return finishTrain(state, train, ctx);
   if (train.platforms.web && !platformReleased(train, "web") && storesReleased(train)) {
     const r = await promoteWeb(state, train, ctx);
@@ -2430,31 +2434,45 @@ async function resumeFromReviewBlock(train, ctx, platform, s, result, candidate)
   const cls = appleStateClass(result.appStoreState);
   const back = ["in-flight", "pending-developer", "released"].includes(cls);
   if (!back || String(result.build ?? "") !== candidate) {
-    // s.state keeps the rejection: it is what keeps the watch going.
+    // s.state keeps the rejection the block was about.
     ctx.log(
       `${platform}: App Store Connect shows ${result.appStoreState ?? "no version"} (build ${result.build ?? "?"}); still blocked`,
     );
     return false;
   }
-  const was = train.blockedReason;
+  train.reviewResume = {
+    platform,
+    state: result.appStoreState,
+    build: candidate,
+    was: train.blockedReason,
+    seq: train.blockSeq,
+  };
   train.state =
     train.blockedFrom && train.blockedFrom !== "blocked" ? train.blockedFrom : "releasing";
   train.blockedFrom = null;
   train.blockedReason = null;
   train.blockedPlatform = null;
+  train.blockedCause = null;
   s.attempts = 0;
   ctx.log(
     `${platform}: build ${candidate} is ${result.appStoreState} again; release train #${train.issue} → ${train.state}`,
   );
+  // On disk before any GitHub I/O: handleReleasing finishes a resume whose
+  // board move or comment failed.
   await ctx.save();
-  await moveIssue(train, ctx, COLUMN_FOR_STATE[train.state] ?? COLUMN.releasing);
-  await commentOnce(
-    train,
-    ctx,
-    `review-resumed:${train.blockSeq}`,
-    reviewResumedComment({ platform, state: result.appStoreState, build: candidate, was }),
-  );
+  await finishReviewResume(train, ctx);
   return true;
+}
+
+// The Release issue back in its column and the resume comment, then the
+// pending resume is done.
+async function finishReviewResume(train, ctx) {
+  const r = train.reviewResume;
+  if (!r) return;
+  await moveIssue(train, ctx, COLUMN_FOR_STATE[train.state] ?? COLUMN.releasing);
+  await commentOnce(train, ctx, `review-resumed:${r.seq}`, reviewResumedComment(r));
+  train.reviewResume = null;
+  await ctx.save();
 }
 
 // prod-migrated and hosted-config-applied vouch for what the train showed when
@@ -2859,9 +2877,14 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
       s.verify = false;
       ctx.log(`${platform}: on sale (${result.appStoreState})`);
     } else if (cls === "rejected") {
+      // A rejection of the candidate is proof it was submitted, even when the
+      // promote's receipt never said so.
+      s.submittedAt ??= now;
+      s.verify = false;
       await block(state, train, ctx, {
         reason: `App Review: ${platform} is ${result.appStoreState}`,
         platform,
+        cause: "app-review",
       });
     } else if (cls === "pending-developer") {
       s.submittedAt ??= now;
@@ -3222,6 +3245,7 @@ export async function retryTrain(state, ctx) {
     train.blockedFrom = null;
     train.blockedReason = null;
     train.blockedPlatform = null;
+    train.blockedCause = null;
     did.push(`release train #${train.issue} → ${to}`);
     await moveIssue(train, ctx, COLUMN_FOR_STATE[to] ?? COLUMN.onBeta);
     await syncBody(state, ctx);

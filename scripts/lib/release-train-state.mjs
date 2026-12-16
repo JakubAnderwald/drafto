@@ -112,6 +112,10 @@ export function emptyTrain({ id = null, issue, itemId = null, openedAt, dryRun =
     blockedFrom: null,
     blockedReason: null,
     blockedPlatform: null,
+    // "app-review" for an App Review rejection (the review watch), else null.
+    blockedCause: null,
+    // A review-watch resume whose board move or comment hasn't happened yet.
+    reviewResume: null,
     blockSeq: 0,
     cutSha: null,
     cutAt: null,
