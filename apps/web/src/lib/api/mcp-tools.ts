@@ -148,7 +148,7 @@ export async function searchNotes(
   // search_notes_for_user mirrors the web's search_notes RPC (title, notebook name and content)
   // for an explicit user id, because this client is the service role and has no auth.uid(). It
   // takes a LIKE-escaped fragment, so `%`, `_` and `\` in the query match only themselves.
-  // Not in the generated types — Database.Functions is Record<string, never>.
+  // search_notes_for_user is not in Database.Functions, so the call is cast.
   const { data, error } = (await supabase.rpc(
     "search_notes_for_user" as never,
     {
