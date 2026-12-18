@@ -15,7 +15,8 @@ import type { Database, Json } from "@/lib/supabase/database.types";
  *   - find a note by a word only in its body, with the word in the snippet;
  *   - find a notebook's notes by the notebook's name;
  *   - rank a title match above a content match;
- *   - treat `%`, `_` and a trailing `\` in the query as literal characters;
+ *   - treat `%`, `_` and `\` in the query as literal characters, a trailing
+ *     `\` and one that only a note's body holds included;
  *   - never return user B's notes.
  * The RPC takes a user id and is `security definer`, so it must refuse the
  * anon key and a signed-in user with permission denied (42501).
@@ -30,8 +31,10 @@ import type { Database, Json } from "@/lib/supabase/database.types";
  * Run it with `pnpm test:live:supabase -- --only mcp-search`, which reads the
  * keys from this machine's files and sets `DRAFTO_LIVE_REQUIRED=1`, so a
  * missing key fails the run instead of skipping it. Both users are deleted in
- * `afterAll`, which cascades their notebooks and notes. Creating them fires
- * the dev project's new-signup webhook, if dev has one configured.
+ * `afterAll`, which cascades their notebooks and notes. A deletion that fails
+ * fails the run and names the user ids left on dev, to delete by hand.
+ * Creating the users fires the dev project's new-signup webhook, if dev has
+ * one configured.
  */
 
 const DEV_PROJECT_REF = "huhzactreblzcogqkbsd";
@@ -128,6 +131,8 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     underscore: "",
     lookalike: "",
     backslash: "",
+    windowsPath: "",
+    quoted: "",
   };
   const bNoteIds: string[] = [];
 
@@ -232,6 +237,15 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     a.underscore = await createNote(userA.id, general, "Underscore", "The a_b variable");
     a.lookalike = await createNote(userA.id, general, "Lookalike", "The axb variable");
     a.backslash = await createNote(userA.id, general, "Backslash", "A path ending trail\\ here");
+    // extract_text_from_jsonb returns each text node's JSON form, which doubles
+    // a backslash and escapes a quote; the search must match the note's own text.
+    a.windowsPath = await createNote(
+      userA.id,
+      general,
+      "Windows path",
+      "Logs live in C:\\tmp\\logs today",
+    );
+    a.quoted = await createNote(userA.id, general, "Quoted", 'She said "hi" and left');
 
     // User B matches every token query A runs; none of it may reach A's results.
     const bNotebook = await createNotebook(userB.id, `Projects ${notebookWord}`);
@@ -243,9 +257,21 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
 
   afterAll(async () => {
     if (!admin) return;
+    // Try every user, then fail the run if any is left on dev.
+    const leftOver: string[] = [];
     for (const id of createdUserIds) {
-      const { error } = await admin.auth.admin.deleteUser(id);
-      if (error) console.warn(`[mcp-search.live] cleanup of ${id} failed:`, error);
+      try {
+        const { error } = await admin.auth.admin.deleteUser(id);
+        if (error) throw error;
+      } catch (error) {
+        console.warn(`[mcp-search.live] cleanup of ${id} failed:`, error);
+        leftOver.push(id);
+      }
+    }
+    if (leftOver.length > 0) {
+      throw new Error(
+        `[mcp-search.live] could not delete dev user(s) ${leftOver.join(", ")}; delete them by hand`,
+      );
     }
   }, 60_000);
 
@@ -284,8 +310,21 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     expect(ids).toContain(a.backslash);
   }, 30_000);
 
+  it("finds a backslash that only a note's body holds", async () => {
+    const rows = await searchAsA("C:\\tmp");
+    expect(idsOf(rows)).toEqual([a.windowsPath]);
+  }, 30_000);
+
+  it("doesn't match a backslash that only the body's JSON form holds", async () => {
+    const ids = idsOf(await searchAsA("\\"));
+    expect(ids).toContain(a.backslash);
+    expect(ids).toContain(a.windowsPath);
+    expect(ids).not.toContain(a.quoted);
+    expect(idsOf(await searchAsA('"hi"'))).toEqual([a.quoted]);
+  }, 30_000);
+
   it("never returns another user's notes", async () => {
-    for (const query of [bodyWord, notebookWord, rankWord, "100%", "a_b", "trail\\"]) {
+    for (const query of [bodyWord, notebookWord, rankWord, "100%", "a_b", "trail\\", "\\"]) {
       const ids = idsOf(await searchAsA(query));
       for (const id of bNoteIds) expect(ids, `user B's note in A's "${query}"`).not.toContain(id);
     }

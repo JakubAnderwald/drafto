@@ -24,6 +24,7 @@ const USER_A = "00000000-0000-4000-8000-00000000000a";
 const USER_B = "00000000-0000-4000-8000-00000000000b";
 const NB_A = "10000000-0000-4000-8000-000000000001";
 const NB_B = "10000000-0000-4000-8000-000000000002";
+const NB_A_PATHS = "10000000-0000-4000-8000-000000000003";
 
 let db;
 
@@ -94,6 +95,14 @@ describe("search_notes_for_user (PGlite)", () => {
     ids.snake = await note(USER_A, NB_A, "Naming", "use a_b naming", "2026-01-02");
     ids.trail = await note(USER_A, NB_A, "path trail\\", "nothing", "2026-01-01");
     ids.other = await note(USER_B, NB_B, "Butter for B", "butter 100% a_b", "2026-02-01");
+
+    // Bodies whose JSON form, which extract_text_from_jsonb returns, escapes them.
+    await db.query("insert into public.notebooks (id, user_id, name) values ($1, $2, 'Paths')", [
+      NB_A_PATHS,
+      USER_A,
+    ]);
+    ids.winPath = await note(USER_A, NB_A_PATHS, "Windows", "open C:\\tmp\\logs now", "2025-06-01");
+    ids.quoted = await note(USER_A, NB_A_PATHS, "Quote", 'she said "hi" there', "2025-06-02");
   });
 
   after(async () => {
@@ -154,6 +163,30 @@ describe("search_notes_for_user (PGlite)", () => {
       [ids.trail],
     );
     assert.deepEqual(await search(USER_A, "no such\\"), []);
+  });
+
+  it("matches a backslash that only the body holds, and centres the snippet on it", async () => {
+    const rows = await search(USER_A, "C:\\tmp");
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [ids.winPath],
+    );
+    // The snippet is the extractor's JSON form, where the backslash is doubled.
+    assert.ok(rows[0].content_snippet.includes("C:\\\\tmp\\\\logs"), rows[0].content_snippet);
+  });
+
+  it("doesn't match a backslash or quote that only the body's JSON form holds", async () => {
+    // "trail\\" matches by title; the quoted body's JSON form is `\"hi\"`.
+    assert.deepEqual(
+      (await search(USER_A, "\\")).map((r) => r.id),
+      [ids.trail, ids.winPath],
+    );
+    assert.deepEqual(
+      (await search(USER_A, '"hi"')).map((r) => r.id),
+      [ids.quoted],
+    );
+    // The JSON quotes that open and close each text node aren't the note's own.
+    assert.deepEqual(await search(USER_A, 'now"'), []);
   });
 
   it("never returns another user's notes", async () => {

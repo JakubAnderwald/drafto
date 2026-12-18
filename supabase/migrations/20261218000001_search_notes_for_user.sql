@@ -14,9 +14,18 @@
 -- search_query is a LIKE-escaped fragment: the caller (searchNotes in
 -- apps/web/src/lib/api/mcp-tools.ts, via escapeLikePattern) backslash-escapes
 -- `\`, `%` and `_`, so wildcard characters in a query match only themselves.
--- Every ILIKE names `escape '\'` to pin that contract. The snippet's position()
--- is a plain substring search, so it un-escapes the fragment first and centres
--- the snippet on the literal match.
+-- Every ILIKE names `escape '\'` to pin that contract.
+--
+-- Titles and notebook names are plain text and match the fragment as given.
+-- Content is matched against extract_text_from_jsonb, the extractor
+-- search_notes uses, which joins each text node's JSON form (value::text): a
+-- note's `C:\tmp` reads `"C:\\tmp"` there and its `"` reads `\"`. So the
+-- content match looks for the query in that same form: it un-escapes the
+-- fragment, JSON-encodes it without the enclosing quotes and LIKE-escapes the
+-- result again. A body-only `C:\tmp` then finds its note, and a `\` query
+-- doesn't match a note whose only backslashes are JSON's own. The snippet's
+-- position() is a plain substring search for that JSON-form query, so it
+-- centres the snippet on the match.
 --
 -- `security definer` with a caller-supplied user id would let any caller read
 -- any user's notes, so only service_role may execute it. Postgres grants
@@ -52,10 +61,18 @@ as $$
     join public.notebooks nb on nb.id = n.notebook_id
     where n.user_id = target_user_id
   ),
+  content_query as (
+    select
+      left(right(to_jsonb(regexp_replace(search_query, '\\(.)', '\1', 'g'))::text, -1), -1)
+        as json_literal
+  ),
   terms as (
     select
       '%' || search_query || '%' as pattern,
-      regexp_replace(search_query, '\\(.)', '\1', 'g') as literal
+      cq.json_literal,
+      '%' || replace(replace(replace(cq.json_literal, '\', '\\'), '%', '\%'), '_', '\_') || '%'
+        as content_pattern
+    from content_query cq
   )
   select
     nt.id,
@@ -66,7 +83,7 @@ as $$
     nt.updated_at,
     substring(
       nt.extracted_text,
-      greatest(1, position(lower(q.literal) in lower(nt.extracted_text)) - 40),
+      greatest(1, position(lower(q.json_literal) in lower(nt.extracted_text)) - 40),
       100
     ) as content_snippet
   from note_text nt
@@ -74,7 +91,7 @@ as $$
   where
     nt.title ilike q.pattern escape '\'
     or nt.notebook_name ilike q.pattern escape '\'
-    or nt.extracted_text ilike q.pattern escape '\'
+    or nt.extracted_text ilike q.content_pattern escape '\'
   order by
     case
       when nt.title ilike q.pattern escape '\' then 0
