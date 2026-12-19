@@ -707,18 +707,47 @@ preview_url_for_sha ${SHA}
 });
 
 describe("run_browser_task", () => {
+  // What the guard's verify prints for a session that ran and left nothing
+  // behind (browser-guard.mjs verifySession).
+  const cleanCounts = {
+    sessionStart: true,
+    pre: 6,
+    denied: 0,
+    post: 6,
+    openTabs: 0,
+    droppedTabs: 0,
+    frontFailed: 0,
+    frontFailedReason: null,
+  };
+
   // The model knob block (ADR-0080, ADR-0101), so a run with `model` set goes
   // through the same validation the factory does at startup.
   const modelKnobs = script.match(/^MODEL_KNOB_RE=[\s\S]*?^ {2}FACTORY_INTEST_MODEL=""\nfi\n/m);
 
   // `model` undefined: FACTORY_BROWSER_MODEL is unset altogether and the knob
   // block left out, so the function itself must cope under `set -u`.
-  // `factoryModel` sets FACTORY_MODEL (unset otherwise).
-  function run({ verifyRc = 0, runnerRc = 0, transcript = true, model, factoryModel } = {}) {
+  // `factoryModel` sets FACTORY_MODEL (unset otherwise). `counts` is what the
+  // guard's verify prints: an object (merged over a clean session's counts) or
+  // a raw string, printed as is.
+  function run({
+    verifyRc = 0,
+    runnerRc = 0,
+    transcript = true,
+    model,
+    factoryModel,
+    counts = {},
+  } = {}) {
     assert.ok(modelKnobs, "model knob block not found");
     const dir = mkdtempSync(join(tmpdir(), "browser-task-"));
     const calls = join(dir, "calls.txt");
     const stdinFile = join(dir, "stdin.txt");
+    const verifyFile = join(dir, "verify-out.txt");
+    writeFileSync(
+      verifyFile,
+      typeof counts === "string"
+        ? counts
+        : `${JSON.stringify({ ...cleanCounts, sessionStart: verifyRc === 0, ...counts })}\n`,
+    );
     const snippet = `set -euo pipefail
 ${model === undefined ? "" : modelKnobs[0]}
 LOG_FILE=${JSON.stringify(join(dir, "agent.log"))}
@@ -737,7 +766,7 @@ node() {
       case "$2" in
         config|settings) echo '{}' >"$(printf '%s\\n' "$@" | grep -A1 -- '--out' | tail -1)" ;;
         allowed-tools) echo "mcp__claude-in-chrome__navigate,mcp__claude-in-chrome__computer" ;;
-        verify) return ${verifyRc} ;;
+        verify) cat ${JSON.stringify(verifyFile)}; echo 'guard: verify stderr' >&2; return ${verifyRc} ;;
       esac ;;
     */run-claude.mjs)
       shift
@@ -753,6 +782,7 @@ node() {
   esac
 }
 ${extract("browser_capabilities_cleanup")}
+${extract("browser_guard_warnings")}
 ${extract("run_browser_task")}
 rc=0
 run_browser_task intest ${JSON.stringify(join(dir, "run"))} https://drafto-x-jakubanderwalds-projects.vercel.app '{"account":{"password":"s3cret-pw"}}' || rc=$?
@@ -898,6 +928,172 @@ echo "rc=$rc result=$BROWSER_RESULT out=$BROWSER_OUT"
     const { r, dir } = run({ runnerRc: 3 });
     assert.match(r.stdout, /result=error /);
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe("the guard's end-of-run warnings (ADR-0122)", () => {
+    const LEFT = /WARNING: the browser runner left/;
+    const FRONT = /WARNING: the browser guard couldn't bring/;
+    const RUNBOOK = 'docs/operations/factory-runbook.md, "Resizing and the front tab"';
+    const sessionOf = (callLog) => {
+      const args = argsOf(callLog);
+      return args[args.indexOf("--session-id") + 1];
+    };
+    const resultLine = (r) => r.stdout.match(/^rc=\d+ result=\S+/m)?.[0];
+
+    it("keeps verify's counts in the log, with its stderr", () => {
+      const { r, dir } = run({ counts: { openTabs: 1 } });
+      assert.equal(r.status, 0, r.stderr);
+      const agentLog = readFileSync(join(dir, "agent.log"), "utf8");
+      const line = agentLog.split("\n").find((l) => l.startsWith('{"sessionStart"'));
+      assert.deepEqual(JSON.parse(line), { ...cleanCounts, openTabs: 1 });
+      assert.match(agentLog, /guard: verify stderr/);
+      assert.doesNotMatch(r.stdout, /sessionStart|verify stderr/, "the counts go to the log only");
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("logs no warning for a run that closed its tabs and fronted every resize", () => {
+      const { r, dir } = run();
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /rc=0 result=ran /);
+      assert.doesNotMatch(r.stdout, LEFT);
+      assert.doesNotMatch(r.stdout, FRONT);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("counts open and dropped tabs together in the leftover-tab warning", () => {
+      for (const [counts, n] of [
+        [{ openTabs: 2 }, 2],
+        [{ droppedTabs: 1 }, 1],
+        [{ openTabs: 2, droppedTabs: 1 }, 3],
+      ]) {
+        const { r, dir, callLog } = run({ counts });
+        assert.equal(r.status, 0, r.stderr);
+        const uuid = sessionOf(callLog);
+        assert.ok(
+          r.stdout.includes(
+            `WARNING: the browser runner left ${n} tab(s) open in Chrome (session ${uuid}); close them by hand`,
+          ),
+          `${JSON.stringify(counts)}: ${r.stdout}`,
+        );
+        assert.equal(r.stdout.match(new RegExp(LEFT.source, "g")).length, 1, "logged once");
+        assert.doesNotMatch(r.stdout, FRONT);
+        assert.match(r.stdout, /rc=0 result=ran /);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("names the reason when the guard couldn't front the runner's tab", () => {
+      const { r, dir, callLog } = run({ counts: { frontFailed: 2, frontFailedReason: "timeout" } });
+      assert.equal(r.status, 0, r.stderr);
+      const uuid = sessionOf(callLog);
+      const line = r.stdout.split("\n").find((l) => FRONT.test(l));
+      assert.ok(
+        line.endsWith(
+          `WARNING: the browser guard couldn't bring the runner's tab to the front after resize_window (timeout, session ${uuid})`,
+        ),
+        line,
+      );
+      assert.ok(!line.includes(RUNBOOK), "only automation-denied points at the grant");
+      assert.doesNotMatch(r.stdout, LEFT);
+      assert.match(r.stdout, /rc=0 result=ran /);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("points automation-denied at the runbook's Automation grant", () => {
+      const { r, dir, callLog } = run({
+        counts: { frontFailed: 1, frontFailedReason: "automation-denied" },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const uuid = sessionOf(callLog);
+      const line = r.stdout.split("\n").find((l) => FRONT.test(l));
+      assert.ok(
+        line.includes(
+          `WARNING: the browser guard couldn't bring the runner's tab to the front after resize_window (automation-denied, session ${uuid}); `,
+        ),
+        line,
+      );
+      assert.ok(line.endsWith(RUNBOOK), line);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("points at a runbook section that exists", () => {
+      const runbook = readFileSync(resolve(repoRoot, "docs/operations/factory-runbook.md"), "utf8");
+      assert.ok(runbook.includes("Resizing and the front tab"));
+      assert.match(runbook, /Privacy & Security/);
+      assert.match(runbook, /Automation/);
+      assert.ok(extract("browser_guard_warnings").includes(RUNBOOK.replace(/"/g, '\\"')));
+    });
+
+    it("says unknown for a missing or unexpected reason", () => {
+      for (const frontFailedReason of [null, "x; rm -rf ~", 7]) {
+        const { r, dir, callLog } = run({ counts: { frontFailed: 1, frontFailedReason } });
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(
+          r.stdout.includes(`resize_window (unknown, session ${sessionOf(callLog)})`),
+          `${JSON.stringify(frontFailedReason)}: ${r.stdout}`,
+        );
+        assert.doesNotMatch(r.stdout, /rm -rf/);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("leaves the run's result as it would be without them", () => {
+      const both = {
+        openTabs: 1,
+        droppedTabs: 1,
+        frontFailed: 1,
+        frontFailedReason: "automation-denied",
+      };
+      for (const runnerRc of [0, 124, 3]) {
+        const quiet = run({ runnerRc });
+        const noisy = run({ runnerRc, counts: both });
+        assert.equal(quiet.r.status, 0, quiet.r.stderr);
+        assert.equal(noisy.r.status, 0, noisy.r.stderr);
+        assert.doesNotMatch(quiet.r.stdout, LEFT);
+        assert.match(noisy.r.stdout, LEFT);
+        assert.match(noisy.r.stdout, FRONT);
+        assert.ok(resultLine(quiet.r), quiet.r.stdout);
+        assert.equal(resultLine(noisy.r), resultLine(quiet.r), `runner exit ${runnerRc}`);
+        rmSync(quiet.dir, { recursive: true, force: true });
+        rmSync(noisy.dir, { recursive: true, force: true });
+      }
+    });
+
+    it("logs nothing for a session the guard never saw start", () => {
+      for (const [opts, result] of [
+        [{ verifyRc: 1 }, "guard-not-loaded"],
+        [{ verifyRc: 1, runnerRc: 1, transcript: false }, "error"],
+      ]) {
+        const { r, dir } = run({
+          ...opts,
+          counts: { openTabs: 2, frontFailed: 1, frontFailedReason: "timeout" },
+        });
+        assert.equal(r.status, 0, r.stderr);
+        assert.match(r.stdout, new RegExp(`rc=0 result=${result} `));
+        assert.doesNotMatch(r.stdout, LEFT);
+        assert.doesNotMatch(r.stdout, FRONT);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("logs nothing, and doesn't fail, on counts it can't read", () => {
+      for (const counts of [
+        "",
+        "not json\n",
+        '{"openTabs":\n',
+        "[1,2]\n",
+        "3\n",
+        '{"sessionStart":true,"pre":2,"denied":0,"post":2}\n',
+        '{"sessionStart":true,"openTabs":"2","droppedTabs":-1,"frontFailed":"1"}\n',
+      ]) {
+        const { r, dir } = run({ counts });
+        assert.equal(r.status, 0, `${JSON.stringify(counts)}: ${r.stderr}`);
+        assert.match(r.stdout, /rc=0 result=ran /, JSON.stringify(counts));
+        assert.doesNotMatch(r.stdout, LEFT, JSON.stringify(counts));
+        assert.doesNotMatch(r.stdout, FRONT, JSON.stringify(counts));
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });
 

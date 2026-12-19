@@ -41,6 +41,7 @@ import {
   computerVerdict,
   decidePre,
   emptyState,
+  inflightPosts,
   inflightToken,
   isAllowedNavigation,
   isNeutralUrl,
@@ -54,9 +55,13 @@ import {
   parseAvailableTabsJson,
   parseTabContextBlock,
   redactUrl,
+  runPostHook,
+  runPreHook,
   screenshotSourceProblem,
   sessionPaths,
   validateConfig,
+  validateState,
+  verifySession,
 } from "../lib/browser-guard.mjs";
 
 // Guards the browser runner's hook guard (ADR-0051). The runner drives the
@@ -1140,6 +1145,325 @@ describe("browser-guard: quarantine, end to end through decidePre/applyPost", ()
   });
 });
 
+// ── resize_window, the front tab and the group's anchor (ADR-0122) ─────────
+
+/** resize_window's whole response: one text block, no Tab Context. */
+const resized = (tabId, w, h) =>
+  text(`Successfully resized window containing tab ${tabId} to ${w}x${h} pixels`);
+
+const RO_USAGE = "https://vercel.com/jakubanderwalds-projects/~/usage";
+const RO_CONFIG_MIN = {
+  deviceId: DEVICE,
+  allowUrls: [RO_USAGE],
+  logDir: "/x/log",
+  stateDir: "/x/state",
+  evidenceDir: "/x/evidence",
+};
+
+describe("browser-guard: resize_window keeps the tab's page (ADR-0122)", () => {
+  const onNotes = () => selectedState({ [OWN_TAB]: `${PREVIEW}/notes` });
+
+  test("a resize with no Tab Context keeps an on-origin page, and the next call is allowed", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 390, height: 844 },
+      [resized(OWN_TAB, 390, 844)],
+      onNotes(),
+    );
+    assert.equal(state.tabs[OWN_TAB], `${PREVIEW}/notes`);
+    assert.deepEqual(events, [{ resized: OWN_TAB }, { front: OWN_TAB }]);
+    assert.equal(pre("computer", { tabId: OWN_TAB, action: "screenshot" }, state).allow, true);
+    assert.equal(pre("get_page_text", { tabId: OWN_TAB }, state).allow, true);
+    // The runner's resize check reads the window's sizes with javascript_tool.
+    const js = decidePre({
+      tool: T("javascript_tool"),
+      input: {
+        tabId: OWN_TAB,
+        action: "javascript_exec",
+        text: "[innerWidth, innerHeight, outerWidth, outerHeight]",
+      },
+      config: { ...CONFIG, capabilities: ["js"] },
+      state,
+    });
+    assert.equal(js.allow, true, js.reason);
+  });
+
+  test("a resize keeps a neutral page too, but never fronts it", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: NEW_TAB, width: 1280, height: 800 },
+      [resized(NEW_TAB, 1280, 800)],
+      selectedState({ [NEW_TAB]: "chrome://newtab/" }),
+    );
+    assert.equal(state.tabs[NEW_TAB], "chrome://newtab/");
+    assert.deepEqual(events, [{ resized: NEW_TAB }]);
+  });
+
+  test("a resize response whose listing shows an off-origin page quarantines the tab", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 390, height: 844 },
+      [
+        resized(OWN_TAB, 390, 844),
+        text(tabContext(OWN_TAB, [[OWN_TAB, "Vercel", "https://vercel.com/login"]])),
+      ],
+      onNotes(),
+    );
+    assert.equal(state.tabs[OWN_TAB], "https://vercel.com/login");
+    assert.deepEqual(events, [{ quarantined: OWN_TAB }]);
+    assert.equal(pre("computer", { tabId: OWN_TAB, action: "screenshot" }, state).allow, false);
+  });
+
+  test("every other tab tool with no Tab Context still leaves its tab unknown", () => {
+    for (const tool of [
+      "computer",
+      "read_page",
+      "find",
+      "form_input",
+      "get_page_text",
+      "read_console_messages",
+      "read_network_requests",
+      "navigate",
+      "tabs_close_mcp",
+      "javascript_tool",
+      "file_upload",
+    ]) {
+      const { state, events } = post(
+        tool,
+        { tabId: OWN_TAB, action: "screenshot" },
+        [text("Done")],
+        onNotes(),
+      );
+      assert.equal(state.tabs[OWN_TAB], UNKNOWN_URL, tool);
+      assert.deepEqual(events, [{ unknown: OWN_TAB }, { quarantined: OWN_TAB }], tool);
+    }
+  });
+
+  test("pre still denies a resize on a quarantined tab, and a resize clears no quarantine", () => {
+    for (const url of ["https://vercel.com/login", UNKNOWN_URL, AMBIGUOUS_URL]) {
+      const st = selectedState({ [OWN_TAB]: url });
+      const d = pre("resize_window", { tabId: OWN_TAB, width: 390, height: 844 }, st);
+      assert.equal(d.allow, false, url);
+      assert.match(d.reason, /has left the allowed origin/);
+      const { state, events } = post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 390, height: 844 },
+        [resized(OWN_TAB, 390, 844)],
+        st,
+      );
+      assert.equal(state.tabs[OWN_TAB], url, url);
+      assert.deepEqual(events, [{ resized: OWN_TAB }], url);
+    }
+  });
+
+  test("a resize of a tab the session doesn't own changes nothing", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: 4242, width: 390, height: 844 },
+      [resized(4242, 390, 844)],
+      onNotes(),
+    );
+    assert.deepEqual(state.tabs, onNotes().tabs);
+    assert.deepEqual(events, []);
+  });
+});
+
+describe("browser-guard: front events (ADR-0122)", () => {
+  test("an owned, on-origin tab gets one after resize_window, with or without a listing", () => {
+    const withListing = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 1280, height: 800 },
+      [resized(OWN_TAB, 1280, 800), text(SPIKE_TAB_CONTEXT)],
+      selectedState(),
+    );
+    assert.deepEqual(withListing.events, [{ front: OWN_TAB }]);
+    const without = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 1280, height: 800 },
+      [resized(OWN_TAB, 1280, 800)],
+      selectedState(),
+    );
+    assert.deepEqual(without.events, [{ resized: OWN_TAB }, { front: OWN_TAB }]);
+  });
+
+  test("none for a quarantined, neutral or unowned tab, another tool, or a read-only run", () => {
+    const fronts = (events) => events.filter((e) => Object.hasOwn(e, "front"));
+    const resize = (state, extra) =>
+      post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 390, height: 844 },
+        [resized(OWN_TAB, 390, 844)],
+        state,
+        extra,
+      ).events;
+    assert.deepEqual(fronts(resize(selectedState({ [OWN_TAB]: "https://github.com/" }))), []);
+    assert.deepEqual(fronts(resize(selectedState({ [OWN_TAB]: UNKNOWN_URL }))), []);
+    assert.deepEqual(fronts(resize(selectedState({ [OWN_TAB]: "about:blank" }))), []);
+    assert.deepEqual(fronts(resize(selectedState({ [NEW_TAB]: `${PREVIEW}/` }))), []);
+    assert.deepEqual(
+      fronts(resize(selectedState({ [OWN_TAB]: RO_USAGE }), { config: RO_CONFIG_MIN })),
+      [],
+    );
+    for (const tool of ["computer", "navigate", "get_page_text", "find"]) {
+      const { events } = post(
+        tool,
+        { tabId: OWN_TAB, action: "screenshot", url: `${PREVIEW}/login` },
+        [text("Done"), text(SPIKE_TAB_CONTEXT)],
+        selectedState(),
+      );
+      assert.deepEqual(fronts(events), [], tool);
+    }
+  });
+});
+
+describe("browser-guard: the group's anchor (ADR-0122)", () => {
+  const A = 1264169910;
+  const B = 1264169911;
+  const C = 1264169912;
+  const contextJson = (...ids) =>
+    text(
+      JSON.stringify({
+        availableTabs: ids.map((tabId) => ({ tabId, title: "New Tab", url: "chrome://newtab/" })),
+        tabGroupId: 1943373469,
+      }),
+    );
+  const listing = (...ids) =>
+    text(
+      tabContext(
+        null,
+        ids.map((id) => [id, "Notes", `${PREVIEW}/notes`]),
+      ),
+    );
+  const twoTabs = (anchorUrl = `${PREVIEW}/notes`) => ({
+    selected: true,
+    tabs: { [A]: anchorUrl, [B]: `${PREVIEW}/notes` },
+    anchor: String(A),
+  });
+
+  test("the first tabs_context_mcp adoption sets it to the lowest adopted id", () => {
+    const first = post(
+      "tabs_context_mcp",
+      { createIfEmpty: true },
+      [contextJson(B, A)],
+      selectedState({}),
+    );
+    assert.equal(first.state.anchor, String(A));
+    assert.deepEqual(first.events, [{ adopted: B }, { adopted: A }]);
+    // A later adoption keeps the anchor it has.
+    const later = post("tabs_context_mcp", {}, [contextJson(A, B, C)], {
+      ...first.state,
+      tabs: { [B]: "chrome://newtab/" },
+      anchor: String(B),
+    });
+    assert.equal(later.state.anchor, String(B));
+    // tabs_create_mcp only adds to a group: it never sets one.
+    const created = post(
+      "tabs_create_mcp",
+      {},
+      [text(`Created new tab. Tab ID: ${C}`), listing(C)],
+      selectedState({}),
+    );
+    assert.deepEqual(Object.keys(created.state.tabs), [String(C)]);
+    assert.equal(created.state.anchor, undefined);
+  });
+
+  test("closing it is denied while another tab is owned, and allowed once it is alone", () => {
+    const d = pre("tabs_close_mcp", { tabId: A }, twoTabs());
+    assert.equal(d.allow, false);
+    assert.match(d.reason, /anchors this session's tab group/);
+    assert.match(d.reason, /newest first, and this one last/);
+    assert.ok(d.reason.includes(`navigate it back to ${PREVIEW}`), d.reason);
+    assert.equal(pre("tabs_close_mcp", { tabId: B }, twoTabs()).allow, true);
+    const alone = { selected: true, tabs: { [A]: `${PREVIEW}/notes` }, anchor: String(A) };
+    assert.equal(pre("tabs_close_mcp", { tabId: A }, alone).allow, true);
+  });
+
+  test("a quarantined anchor is navigated back to the origin, not closed, while others are open", () => {
+    const st = twoTabs("https://vercel.com/login");
+    assert.equal(pre("navigate", { tabId: A, url: `${PREVIEW}/notes` }, st).allow, true);
+    assert.equal(pre("tabs_close_mcp", { tabId: A }, st).allow, false);
+    assert.equal(pre("get_page_text", { tabId: A }, st).allow, false);
+  });
+
+  test("it is cleared when its tab is gone or closed; the next adoption sets a new one", () => {
+    // Gone from the group: a listing without it.
+    const gone = post("get_page_text", { tabId: B }, [text("Title: Notes"), listing(B)], twoTabs());
+    assert.deepEqual(gone.events, [{ gone: A }]);
+    assert.equal(gone.state.anchor, undefined);
+    assert.equal(validateState(gone.state).anchor, undefined);
+    const next = post("tabs_context_mcp", {}, [contextJson(B, C)], gone.state);
+    assert.equal(next.state.anchor, String(C));
+
+    // Closed, with and without a listing in the close's response.
+    const alone = { selected: true, tabs: { [A]: `${PREVIEW}/notes` }, anchor: String(A) };
+    for (const blocks of [
+      [
+        text(`Closed tab ${A}. Group is now empty (auto-removed).`),
+        text("\n\nTab Context:\n- Available tabs:\n"),
+      ],
+      [text(`Closed tab ${A}. Group is now empty (auto-removed).`)],
+    ]) {
+      const closed = post("tabs_close_mcp", { tabId: A }, blocks, alone);
+      assert.deepEqual(closed.state.tabs, {});
+      assert.equal(closed.state.anchor, undefined);
+    }
+  });
+
+  // Run 1 (issue #1002): the runner closed the group's first tab while a
+  // newer one was open; the next tabs_context_mcp started a new group and
+  // the newer tab was left open outside it.
+  test("replaying run 1: closing the anchor while a newer tab is open is denied", () => {
+    let st = emptyState();
+    const step = (tool, input, blocks) => {
+      const d = pre(tool, input, st);
+      assert.equal(d.allow, true, `${tool}: ${d.reason}`);
+      const out = post(tool, input, blocks, st);
+      st = out.state;
+      return out.events;
+    };
+    step("list_connected_browsers", {}, [text("[]")]);
+    step("select_browser", { deviceId: DEVICE }, [text('Selected browser "Browser 1".')]);
+    step("tabs_context_mcp", { createIfEmpty: true }, [contextJson(A)]);
+    assert.equal(st.anchor, String(A));
+    step("navigate", { tabId: A, url: `${PREVIEW}/notes` }, [listing(A)]);
+    step("tabs_create_mcp", {}, [text(`Created new tab. Tab ID: ${B}`), listing(A, B)]);
+    step("navigate", { tabId: B, url: `${PREVIEW}/notes` }, [listing(A, B)]);
+    assert.deepEqual(
+      step("resize_window", { tabId: B, width: 390, height: 844 }, [resized(B, 390, 844)]),
+      [{ resized: B }, { front: B }],
+    );
+
+    const closeAnchor = pre("tabs_close_mcp", { tabId: A }, st);
+    assert.equal(closeAnchor.allow, false, "run 1's close of the first tab");
+    assert.match(closeAnchor.reason, /anchors this session's tab group/);
+
+    step("tabs_close_mcp", { tabId: B }, [text(`Closed tab ${B}. 1 tab(s) remain.`), listing(A)]);
+    step("tabs_close_mcp", { tabId: A }, [
+      text(`Closed tab ${A}. Group is now empty (auto-removed).`),
+      text("\n\nTab Context:\n- Available tabs:\n"),
+    ]);
+    assert.deepEqual(st.tabs, {});
+    assert.equal(st.anchor, undefined);
+  });
+
+  test("validateState accepts a valid anchor and rejects a malformed one", () => {
+    const tabs = { [A]: `${PREVIEW}/`, [B]: `${PREVIEW}/` };
+    assert.equal(validateState({ selected: true, tabs, anchor: String(A) }).anchor, String(A));
+    assert.ok(!Object.hasOwn(validateState({ selected: true, tabs }), "anchor"));
+    for (const anchor of [A, "abc", "", String(C), null, `0${A}`, [String(A)]]) {
+      assert.throws(
+        () => validateState({ selected: true, tabs, anchor }),
+        /state\.anchor/,
+        JSON.stringify(anchor),
+      );
+      // A state the guard can't trust denies, as any malformed state does.
+      const d = pre("tabs_close_mcp", { tabId: A }, { selected: true, tabs, anchor });
+      assert.equal(d.allow, false, JSON.stringify(anchor));
+      assert.match(d.reason, /failed to evaluate/);
+    }
+  });
+});
+
 describe("browser-guard: screenshots", () => {
   const ROOT = "/var/folders/ng/abc/T";
   const good = `${ROOT}/claude-chrome-screenshots-Xy12Ab/screenshot-1792223827264-0.jpg`;
@@ -1583,7 +1907,16 @@ describe("browser-guard CLI: config → settings → hooks → verify", () => {
   test("verify reports the canary and the counts", () => {
     const r = runGuard(["verify", "--config", cfgPath, "--session", SID]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(JSON.parse(r.stdout), { sessionStart: true, ...counts });
+    // The run ends with its tab still open (quarantined on GitHub): the
+    // pre for its close was allowed, but no post followed.
+    assert.deepEqual(JSON.parse(r.stdout), {
+      sessionStart: true,
+      ...counts,
+      openTabs: 1,
+      droppedTabs: 0,
+      frontFailed: 0,
+      frontFailedReason: null,
+    });
     assert.ok(counts.denied >= 6);
   });
 
@@ -1596,7 +1929,16 @@ describe("browser-guard CLI: config → settings → hooks → verify", () => {
       "00000000-0000-4000-8000-000000000000",
     ]);
     assert.equal(r.status, 1);
-    assert.deepEqual(JSON.parse(r.stdout), { sessionStart: false, pre: 0, denied: 0, post: 0 });
+    assert.deepEqual(JSON.parse(r.stdout), {
+      sessionStart: false,
+      pre: 0,
+      denied: 0,
+      post: 0,
+      openTabs: 0,
+      droppedTabs: 0,
+      frontFailed: 0,
+      frontFailedReason: null,
+    });
   });
 
   test("allowed-tools prints the --allowedTools value", () => {
@@ -2040,6 +2382,336 @@ describe("browser-guard CLI: fails closed", () => {
     const r = runGuard(["frobnicate"]);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /Usage:/);
+  });
+});
+
+// ── The post hook fronts a resized tab; verify reports what a run left ─────
+// (ADR-0122). In process, with the helper injected: no test runs osascript.
+
+describe("browser-guard: the post hook brings a resized tab to the front (ADR-0122)", () => {
+  const NOW = "2026-12-19T10:00:00.000Z";
+  let tmp;
+  let cfg;
+  let cfgPath;
+  let n = 0;
+
+  before(() => {
+    tmp = mkdtempSync(join(tmpdir(), "browser-guard-front-"));
+    cfg = {
+      deviceId: DEVICE,
+      allowOrigins: [PREVIEW],
+      logDir: join(tmp, "log"),
+      stateDir: join(tmp, "state"),
+      evidenceDir: join(tmp, "evidence"),
+    };
+    cfgPath = join(tmp, "config.json");
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    mkdirSync(cfg.stateDir, { recursive: true, mode: 0o700 });
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  /** A fresh session whose state file holds `state`. */
+  const session = (state) => {
+    n += 1;
+    const sid = `f0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    if (state !== undefined) {
+      writeFileSync(
+        join(cfg.stateDir, `${sid}.json`),
+        typeof state === "string" ? state : JSON.stringify(state),
+      );
+    }
+    return sid;
+  };
+  const statePath = (sid) => join(cfg.stateDir, `${sid}.json`);
+  const readStateFile = (sid) => JSON.parse(readFileSync(statePath(sid), "utf8"));
+  const lastRecord = (sid) =>
+    JSON.parse(
+      readFileSync(join(cfg.logDir, `${sid}.jsonl`), "utf8")
+        .trim()
+        .split("\n")
+        .at(-1),
+    );
+  const runPost = (sid, tool, input, response, bringTabToFront) =>
+    runPostHook({
+      configPath: cfgPath,
+      stdin: JSON.stringify({
+        session_id: sid,
+        tool_use_id: `toolu_front_${n}`,
+        tool_name: T(tool),
+        tool_input: input,
+        tool_response: response,
+      }),
+      now: NOW,
+      bringTabToFront,
+    });
+  const resize = (sid, helper) =>
+    runPost(
+      sid,
+      "resize_window",
+      { tabId: OWN_TAB, width: 390, height: 844 },
+      [resized(OWN_TAB, 390, 844)],
+      helper,
+    );
+  const preAllows = (sid) =>
+    runPreHook({
+      configPath: cfgPath,
+      stdin: JSON.stringify({
+        session_id: sid,
+        tool_name: T("computer"),
+        tool_input: { tabId: OWN_TAB, action: "screenshot" },
+      }),
+    }).code === 0;
+  const onNotes = () => selectedState({ [OWN_TAB]: `${PREVIEW}/notes` });
+
+  test("logs fronted, calling the helper only once the state is written and the marker gone", () => {
+    const sid = session(onNotes());
+    const calls = [];
+    const r = resize(sid, (tabId) => {
+      calls.push({
+        tabId,
+        inflight: inflightPosts(cfg, sid),
+        state: readStateFile(sid),
+      });
+      return { ok: true, result: "fronted" };
+    });
+    assert.deepEqual(r, { code: 0, stderr: "" });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].tabId, OWN_TAB);
+    assert.deepEqual(calls[0].inflight, [], "the in-flight marker was still there");
+    assert.equal(calls[0].state.updatedAt, NOW, "the state wasn't written yet");
+    assert.equal(calls[0].state.tabs[OWN_TAB], `${PREVIEW}/notes`);
+    const rec = lastRecord(sid);
+    assert.equal(rec.reason, "ok");
+    assert.equal(rec.tabId, OWN_TAB);
+    assert.deepEqual(rec.events, [{ resized: OWN_TAB }, { fronted: OWN_TAB }]);
+    assert.ok(preAllows(sid));
+  });
+
+  test("logs frontSkipped when the tab isn't found or Chrome isn't running", () => {
+    for (const result of ["not-found", "chrome-not-running"]) {
+      const sid = session(onNotes());
+      resize(sid, () => ({ ok: true, result }));
+      assert.deepEqual(lastRecord(sid).events, [
+        { resized: OWN_TAB },
+        { frontSkipped: result, tabId: OWN_TAB },
+      ]);
+      assert.ok(preAllows(sid), result);
+    }
+  });
+
+  test("a failing helper is logged, leaves the state as written and doesn't poison the session", () => {
+    const cases = [
+      [() => ({ ok: false, reason: "automation-denied" }), "automation-denied"],
+      [() => ({ ok: false, reason: "timeout" }), "timeout"],
+      [() => ({ ok: false, reason: "osascript-failed" }), "osascript-failed"],
+      [() => ({ ok: false, reason: "something else" }), "osascript-failed"],
+      [() => ({ ok: true, result: "maybe" }), "osascript-failed"],
+      [() => undefined, "osascript-failed"],
+      [
+        () => {
+          throw new Error("boom");
+        },
+        "osascript-failed",
+      ],
+    ];
+    for (const [helper, reason] of cases) {
+      const sid = session(onNotes());
+      const r = resize(sid, helper);
+      assert.deepEqual(r, { code: 0, stderr: "" }, reason);
+      const rec = lastRecord(sid);
+      assert.equal(rec.reason, "ok", reason);
+      assert.deepEqual(rec.events, [{ resized: OWN_TAB }, { frontFailed: reason, tabId: OWN_TAB }]);
+      assert.deepEqual(readStateFile(sid), { ...onNotes(), updatedAt: NOW }, reason);
+      assert.ok(!existsSync(join(cfg.stateDir, `${sid}.poisoned`)), reason);
+      assert.deepEqual(inflightPosts(cfg, sid), [], reason);
+      assert.ok(preAllows(sid), reason);
+    }
+  });
+
+  test("the helper isn't called for another tool, a tab off the origin, or a failed update", () => {
+    let called = 0;
+    const helper = () => {
+      called += 1;
+      return { ok: true, result: "fronted" };
+    };
+    const shot = session(onNotes());
+    runPost(
+      shot,
+      "computer",
+      { tabId: OWN_TAB, action: "screenshot" },
+      [text(tabContext(OWN_TAB, [[OWN_TAB, "Notes", `${PREVIEW}/notes`]]))],
+      helper,
+    );
+    const offOrigin = session(selectedState({ [OWN_TAB]: "https://github.com/" }));
+    resize(offOrigin, helper);
+    assert.deepEqual(lastRecord(offOrigin).events, [{ resized: OWN_TAB }]);
+    const corrupt = session("garbage");
+    resize(corrupt, helper);
+    assert.ok(existsSync(join(cfg.stateDir, `${corrupt}.poisoned`)));
+    assert.equal(lastRecord(corrupt).events, undefined);
+    assert.equal(called, 0);
+  });
+});
+
+describe("browser-guard: verify reports tabs left open and front failures (ADR-0122)", () => {
+  const A = 1264169910;
+  const B = 1264169911;
+  const C = 1264169912;
+  const D = 1264169913;
+  const E = 1264169914;
+  const F = 1264169915;
+  let tmp;
+  let cfg;
+  let cfgPath;
+
+  before(() => {
+    tmp = mkdtempSync(join(tmpdir(), "browser-guard-verify-"));
+    cfg = {
+      deviceId: DEVICE,
+      allowOrigins: [PREVIEW],
+      logDir: join(tmp, "log"),
+      stateDir: join(tmp, "state"),
+      evidenceDir: join(tmp, "evidence"),
+    };
+    cfgPath = join(tmp, "config.json");
+    writeFileSync(cfgPath, JSON.stringify(cfg));
+    mkdirSync(cfg.logDir, { recursive: true });
+    mkdirSync(cfg.stateDir, { recursive: true });
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  const at = "2026-12-19T10:00:00.000Z";
+  const postRec = (tool, tabId, events) => ({
+    at,
+    event: "post",
+    tool: T(tool),
+    ...(tabId === null ? {} : { tabId }),
+    allow: null,
+    reason: "ok",
+    ...(events ? { events } : {}),
+  });
+  const FIXTURE = [
+    { at, event: "session-start", tool: null, allow: null, reason: "source=startup" },
+    { at, event: "pre", tool: T("tabs_context_mcp"), allow: true, reason: "tab context" },
+    postRec("tabs_context_mcp", null, [{ adopted: A }]),
+    postRec("tabs_create_mcp", null, [{ adopted: B }]),
+    postRec("tabs_create_mcp", null, [{ adopted: C }]),
+    postRec("resize_window", C, [{ resized: C }, { frontFailed: "automation-denied", tabId: C }]),
+    postRec("resize_window", C, [{ resized: C }, { frontFailed: "timeout", tabId: C }]),
+    postRec("resize_window", C, [{ resized: C }, { fronted: C }]),
+    // C closed by its own close: not dropped.
+    postRec("tabs_close_mcp", C, [{ gone: C }]),
+    // A closed by its own close, its listing showing nothing of B: B dropped.
+    postRec("tabs_close_mcp", A, [{ gone: A }, { gone: B }]),
+    postRec("tabs_context_mcp", null, [{ adopted: D }]),
+    // F left the group, came back and is still open: counted once, as open.
+    postRec("computer", D, [{ gone: F }]),
+    postRec("tabs_context_mcp", null, [{ adopted: F }]),
+    // E left the group, then the session closed it: not left open.
+    postRec("get_page_text", D, [{ gone: E }]),
+    postRec("tabs_close_mcp", E, [{ unknown: E }, { closed: E }]),
+    postRec("computer", D),
+    { at, event: "pre", tool: T("switch_browser"), allow: false, reason: "never" },
+    "not json",
+  ];
+  const writeSession = (sid, lines, state) => {
+    writeFileSync(
+      join(cfg.logDir, `${sid}.jsonl`),
+      lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n",
+    );
+    if (state !== undefined) writeFileSync(join(cfg.stateDir, `${sid}.json`), state);
+  };
+  const EXPECTED = {
+    sessionStart: true,
+    pre: 2,
+    denied: 1,
+    post: 14,
+    openTabs: 2,
+    droppedTabs: 1,
+    frontFailed: 2,
+    frontFailedReason: "automation-denied",
+  };
+
+  test("counts openTabs, droppedTabs, frontFailed and the first failure's reason", () => {
+    const sid = "e0000000-0000-4000-8000-000000000001";
+    writeSession(
+      sid,
+      FIXTURE,
+      JSON.stringify({ selected: true, tabs: { [D]: `${PREVIEW}/`, [F]: `${PREVIEW}/` } }),
+    );
+    assert.deepEqual(verifySession({ configPath: cfgPath, session: sid }), EXPECTED);
+  });
+
+  test("the CLI prints the counts as one line of JSON, in a fixed key order", () => {
+    const sid = "e0000000-0000-4000-8000-000000000002";
+    writeSession(
+      sid,
+      FIXTURE,
+      JSON.stringify({ selected: true, tabs: { [D]: `${PREVIEW}/`, [F]: `${PREVIEW}/` } }),
+    );
+    const r = runGuard(["verify", "--config", cfgPath, "--session", sid]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, `${JSON.stringify(EXPECTED)}\n`);
+    assert.deepEqual(Object.keys(JSON.parse(r.stdout)), [
+      "sessionStart",
+      "pre",
+      "denied",
+      "post",
+      "openTabs",
+      "droppedTabs",
+      "frontFailed",
+      "frontFailedReason",
+    ]);
+  });
+
+  test("a clean run reports nothing left open and no failures", () => {
+    const sid = "e0000000-0000-4000-8000-000000000003";
+    writeSession(
+      sid,
+      [
+        FIXTURE[0],
+        postRec("tabs_context_mcp", null, [{ adopted: A }]),
+        postRec("resize_window", A, [{ resized: A }, { fronted: A }]),
+        postRec("tabs_close_mcp", A, [{ gone: A }]),
+      ],
+      JSON.stringify({ selected: true, tabs: {}, updatedAt: at }),
+    );
+    assert.deepEqual(verifySession({ configPath: cfgPath, session: sid }), {
+      sessionStart: true,
+      pre: 0,
+      denied: 0,
+      post: 3,
+      openTabs: 0,
+      droppedTabs: 0,
+      frontFailed: 0,
+      frontFailedReason: null,
+    });
+  });
+
+  test("a missing or unreadable state file counts no open tabs, and verify still exits 0", () => {
+    for (const [sid, state] of [
+      ["e0000000-0000-4000-8000-000000000004", undefined],
+      ["e0000000-0000-4000-8000-000000000005", "garbage"],
+      ["e0000000-0000-4000-8000-000000000006", JSON.stringify({ selected: true, tabs: [] })],
+    ]) {
+      writeSession(sid, [FIXTURE[0], postRec("tabs_close_mcp", A, [{ gone: B }])], state);
+      const r = runGuard(["verify", "--config", cfgPath, "--session", sid]);
+      assert.equal(r.status, 0, r.stderr);
+      const counts = JSON.parse(r.stdout);
+      assert.equal(counts.openTabs, 0, String(state));
+      assert.equal(counts.droppedTabs, 1, String(state));
+    }
+  });
+
+  test("a frontFailed reason that isn't a plain word is reported as unknown", () => {
+    const sid = "e0000000-0000-4000-8000-000000000007";
+    writeSession(sid, [
+      FIXTURE[0],
+      postRec("resize_window", A, [{ frontFailed: "x; rm -rf /", tabId: A }]),
+    ]);
+    const counts = verifySession({ configPath: cfgPath, session: sid });
+    assert.equal(counts.frontFailed, 1);
+    assert.equal(counts.frontFailedReason, "unknown");
   });
 });
 
