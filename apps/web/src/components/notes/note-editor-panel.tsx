@@ -10,6 +10,7 @@ import { useNoteSync, type NoteSnapshot, type NoteSyncEvent } from "@/hooks/use-
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { DEFAULT_NOTE_TITLE, toStoredTitle, toTitleInputValue } from "@/lib/note-title";
 import { maxTimestamp } from "@/lib/timestamps";
+import { toEditorBlocks } from "@/lib/editor-blocks";
 import type { Block } from "@blocknote/core";
 import type { BadgeVariant } from "@/components/ui/badge";
 import type { NoteListPatch } from "@/lib/note-patch";
@@ -305,7 +306,7 @@ export function NoteEditorPanel({
           noteId={noteId}
           initialContent={
             note.content
-              ? (normalizeBlocks(note.content as BlockNoteBlock[]) as unknown as Block[])
+              ? toEditorBlocks(normalizeBlocks(note.content as BlockNoteBlock[]))
               : undefined
           }
           onChange={handleContentChange}

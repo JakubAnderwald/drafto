@@ -254,6 +254,21 @@ export interface Database {
         Args: Record<PropertyKey, never>;
         Returns: string;
       };
+      // Case-insensitive substring (ILIKE) search over the caller's note titles, note text and
+      // notebook names, at most 50 rows (20260320000001_search_notebook_titles.sql). The search
+      // route's response type comes from `Returns`, so keep it in step with the SQL.
+      search_notes: {
+        Args: { search_query: string };
+        Returns: {
+          id: string;
+          title: string;
+          notebook_id: string;
+          is_trashed: boolean;
+          trashed_at: string | null;
+          updated_at: string;
+          content_snippet: string;
+        }[];
+      };
       // Service role only (pg_cron and the cron route).
       cleanup_trashed_notes: {
         Args: Record<PropertyKey, never>;

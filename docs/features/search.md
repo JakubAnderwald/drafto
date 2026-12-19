@@ -73,7 +73,7 @@ Shipped on all four platforms (web, iOS, Android, macOS).
   - `apps/{mobile,desktop}/__tests__/db/content-text.test.ts`, `backfill-content-text.test.ts`.
 - Files that must change together:
   - Changing the JSONB content shape (see Editor brief) → update `extract_text_from_jsonb` in a new migration and the shared `extractTextFromContent` (native `content_text` follows it on the next write; existing rows keep the old extraction until rewritten).
-  - Adding a new searchable field (e.g., tags) → new migration for `search_notes`, new column in WatermelonDB schema, updated `use-search.ts` on mobile + desktop, updated API route response typing.
+  - Adding a new searchable field (e.g., tags) → new migration for `search_notes`, new column in WatermelonDB schema, updated `use-search.ts` on mobile + desktop, and the `search_notes` `Returns` type in `packages/shared/src/types/database.ts` (the web search route's response type comes from it).
   - Switching to `tsvector`/GIN (per ADR 0012's revisit conditions) → new migration, updated RPC, update ADR with a superseding entry.
 
 ## Verify
