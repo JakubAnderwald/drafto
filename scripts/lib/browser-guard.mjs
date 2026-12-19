@@ -1422,8 +1422,14 @@ export function applyPost({
       }
     }
     // The group's anchor (header comment): the first tab of the group
-    // tabs_context_mcp builds. tabs_create_mcp only adds to a group.
-    if (name === "tabs_context_mcp" && next.anchor === undefined && adopted.length > 0) {
+    // tabs_context_mcp builds. tabs_create_mcp only adds to a group. One
+    // listing can both drop the old anchor and adopt a new group's tabs, so
+    // an anchor this listing just took out of the session counts as none.
+    if (
+      name === "tabs_context_mcp" &&
+      (next.anchor === undefined || !owns(next, next.anchor)) &&
+      adopted.length > 0
+    ) {
       next.anchor = String(Math.min(...adopted));
     }
   } else if (TAB_TOOLS.has(name) && isTabId(args.tabId) && owns(next, args.tabId)) {

@@ -1394,6 +1394,23 @@ describe("browser-guard: the group's anchor (ADR-0122)", () => {
     const next = post("tabs_context_mcp", {}, [contextJson(B, C)], gone.state);
     assert.equal(next.state.anchor, String(C));
 
+    // One tabs_context_mcp that both drops the anchor and adopts a new
+    // group's tab: the new tab anchors the new group.
+    const D = 1264169913;
+    const replaced = post("tabs_context_mcp", {}, [contextJson(C)], twoTabs());
+    assert.deepEqual(replaced.events, [{ gone: A }, { gone: B }, { adopted: C }]);
+    assert.deepEqual(Object.keys(replaced.state.tabs), [String(C)]);
+    assert.equal(replaced.state.anchor, String(C));
+    assert.equal(validateState(replaced.state).anchor, String(C));
+    // So closing it while a later tab is open is denied again.
+    const grown = { ...replaced.state, tabs: { ...replaced.state.tabs, [D]: `${PREVIEW}/notes` } };
+    assert.equal(pre("tabs_close_mcp", { tabId: C }, grown).allow, false);
+    // A listing that drops the anchor but keeps another tab and adopts a new
+    // one anchors the adopted tab, as the two-step path above does.
+    const kept = post("tabs_context_mcp", {}, [contextJson(B, C)], twoTabs());
+    assert.deepEqual(kept.events, [{ gone: A }, { adopted: C }]);
+    assert.equal(kept.state.anchor, String(C));
+
     // Closed, with and without a listing in the close's response.
     const alone = { selected: true, tabs: { [A]: `${PREVIEW}/notes` }, anchor: String(A) };
     for (const blocks of [
