@@ -19,6 +19,11 @@
 //   - content-quota: scripts/__tests__/content-quota.live.test.mjs (note content
 //     quota, ADR 0090: the notes trigger, the history cap and who may read usage;
 //     needs the dev URL, anon key and service-role key)
+//   - mcp-search: apps/web/__tests__/integration/mcp-search.live.test.ts (the
+//     MCP search_notes tool and the search_notes_for_user RPC: body, notebook-name
+//     and title matches, literal % _ \ in queries, no other user's notes, and
+//     the RPC refused to anon and signed-in callers; needs the dev URL, anon key
+//     and service-role key, and the search_notes_for_user migration applied to dev)
 //
 // Each creates real users on dev and deletes them again; storage-quota also
 // uploads a few tiny objects and deletes them before the users.
@@ -47,9 +52,9 @@
 // also denies any command naming it or a `test:live` script.
 //
 // Usage:
-//   pnpm test:live:supabase [-- --only profile-guard|account-deletion|metrics|storage-quota|usage-daily|content-quota] [--dry-run]
+//   pnpm test:live:supabase [-- --only profile-guard|account-deletion|metrics|storage-quota|usage-daily|content-quota|mcp-search] [--dry-run]
 //   node scripts/run-dev-live-tests.mjs [--key-file <f>] [--keys-txt <f>] [--env-local <f>]
-//        [--only profile-guard|account-deletion|metrics|storage-quota|usage-daily|content-quota] [--dry-run] [--help]
+//        [--only profile-guard|account-deletion|metrics|storage-quota|usage-daily|content-quota|mcp-search] [--dry-run] [--help]
 //
 // --dry-run prints the commands and the names of the env vars it would set,
 // then exits 0. Output names files and variables, never a key's value. Exit 0
@@ -121,6 +126,18 @@ export const LIVE_TESTS = {
   "content-quota": {
     command: "node",
     args: ["--test", "scripts/__tests__/content-quota.live.test.mjs"],
+    needs: [URL_VAR, ANON_VAR, SERVICE_VAR],
+  },
+  "mcp-search": {
+    command: "pnpm",
+    args: [
+      "--filter",
+      "@drafto/web",
+      "exec",
+      "vitest",
+      "run",
+      "__tests__/integration/mcp-search.live.test.ts",
+    ],
     needs: [URL_VAR, ANON_VAR, SERVICE_VAR],
   },
 };
