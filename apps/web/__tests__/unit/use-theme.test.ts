@@ -217,4 +217,112 @@ describe("useTheme", () => {
 
     expect(meta.content).toBe("#fff8f5");
   });
+
+  // #482: under "system", an OS change re-renders consumers with the new resolved theme, not
+  // only the `.dark` class.
+  describe("OS theme changes", () => {
+    function setOsDark(dark: boolean): void {
+      darkMatches = dark;
+      act(() => {
+        matchMediaListeners.forEach((listener) => listener({ matches: dark }));
+      });
+    }
+
+    it("re-renders with the new resolvedTheme under system", () => {
+      const { result } = renderHook(() => useTheme());
+      expect(result.current.resolvedTheme).toBe("light");
+
+      setOsDark(true);
+      expect(result.current.theme).toBe("system");
+      expect(result.current.resolvedTheme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+      setOsDark(false);
+      expect(result.current.theme).toBe("system");
+      expect(result.current.resolvedTheme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+    });
+
+    it("leaves an explicit light theme light", async () => {
+      localStorage.setItem("theme", "light");
+      vi.resetModules();
+      const mod = await import("@/hooks/use-theme");
+      const { result } = renderHook(() => mod.useTheme());
+
+      setOsDark(true);
+      expect(result.current.theme).toBe("light");
+      expect(result.current.resolvedTheme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+    });
+
+    it("re-renders every mounted consumer", () => {
+      const first = renderHook(() => useTheme());
+      const second = renderHook(() => useTheme());
+
+      setOsDark(true);
+      expect(first.result.current.resolvedTheme).toBe("dark");
+      expect(second.result.current.resolvedTheme).toBe("dark");
+    });
+
+    it("re-renders a consumer once per OS change, however many consumers are mounted", () => {
+      let renders = 0;
+      renderHook(() => {
+        renders += 1;
+        return useTheme();
+      });
+      renderHook(() => useTheme());
+      renderHook(() => useTheme());
+      const before = renders;
+
+      // A browser fires each MediaQueryList's listener as its own task, with a microtask
+      // checkpoint in between, so each one gets its own act() here.
+      darkMatches = true;
+      matchMediaListeners.slice().forEach((listener) => {
+        act(() => {
+          listener({ matches: true });
+        });
+      });
+      expect(renders - before).toBe(1);
+    });
+
+    it("mounts with the OS theme when it changed after the module loaded", () => {
+      darkMatches = true;
+      const { result } = renderHook(() => useTheme());
+
+      expect(result.current.theme).toBe("system");
+      expect(result.current.resolvedTheme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+    });
+
+    it("resolves the current OS theme when switching back to system", async () => {
+      localStorage.setItem("theme", "light");
+      vi.resetModules();
+      const mod = await import("@/hooks/use-theme");
+      const { result } = renderHook(() => mod.useTheme());
+
+      setOsDark(true);
+      expect(result.current.resolvedTheme).toBe("light");
+
+      act(() => {
+        result.current.setTheme("system");
+      });
+      expect(result.current.theme).toBe("system");
+      expect(result.current.resolvedTheme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+    });
+
+    it("keeps the snapshot cached, so React never warns about getSnapshot", () => {
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const { rerender } = renderHook(() => useTheme());
+        rerender();
+        setOsDark(true);
+        rerender();
+
+        expect(consoleError).not.toHaveBeenCalled();
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+  });
 });

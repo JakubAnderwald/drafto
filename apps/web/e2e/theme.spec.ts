@@ -127,10 +127,13 @@ test.describe("toggling the theme", () => {
     expect(await chrome(page)).toEqual(DARK);
     expect(await wordmarkColor(page)).toBe(WORDMARK.dark);
 
-    // Under "system", an OS change moves the chrome with it.
+    // Under "system", an OS change moves the chrome with it, and the toggle's label and icon
+    // (#482), which read the resolved theme from the hook.
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-label", "System theme (dark)");
     await page.emulateMedia({ colorScheme: "light" });
+    await expect(toggle).toHaveAttribute("aria-label", "System theme (light)");
+    await expect(toggle.locator("svg circle")).toHaveCount(1);
     await expect.poll(() => chrome(page)).toEqual(LIGHT);
     await expect.poll(() => wordmarkColor(page)).toBe(WORDMARK.light);
     await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1);
