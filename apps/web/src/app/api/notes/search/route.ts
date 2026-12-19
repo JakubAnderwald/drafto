@@ -4,16 +4,6 @@ import { getAuthenticatedUserFast, errorResponse, successResponse } from "@/lib/
 import { reportError } from "@/lib/report-error";
 import { MAX_SEARCH_QUERY_LENGTH } from "@/lib/search-query";
 
-interface SearchNoteResult {
-  id: string;
-  title: string;
-  notebook_id: string;
-  is_trashed: boolean;
-  trashed_at: string | null;
-  updated_at: string;
-  content_snippet: string;
-}
-
 export async function GET(request: NextRequest) {
   const { data: auth, error: authError } = await getAuthenticatedUserFast(request);
   if (authError) return authError;
@@ -32,13 +22,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // search_notes RPC not in generated types — Database.Functions is Record<string, never>
-  const { data, error } = (await supabase.rpc(
-    "search_notes" as never,
-    {
-      search_query: q,
-    } as never,
-  )) as { data: SearchNoteResult[] | null; error: { message: string } | null };
+  const { data, error } = await supabase.rpc("search_notes", { search_query: q });
 
   if (error) {
     // No `extra`: the query is the user's search text, so the report doesn't add it. The server

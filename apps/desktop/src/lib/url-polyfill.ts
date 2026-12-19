@@ -16,12 +16,11 @@ function stripTrailingSlash(href: string): string {
 }
 
 class PatchedURL {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  _inner: any;
+  _inner: URL;
   _protocolOverride?: string;
 
   constructor(url: string | URL, base?: string | URL) {
-    this._inner = new OrigURL(url as string, base as string);
+    this._inner = new OrigURL(url, base);
   }
 
   get protocol(): string {
@@ -94,5 +93,4 @@ class PatchedURL {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(globalThis as any).URL = PatchedURL;
+(globalThis as unknown as { URL: typeof PatchedURL }).URL = PatchedURL;

@@ -3,7 +3,9 @@ import { getAuthenticatedUserFast, errorResponse, successResponse } from "@/lib/
 import { contentQuotaResponseFor } from "@/lib/api/content-quota";
 import { reportError } from "@/lib/report-error";
 import {
+  blocksToJson,
   contentToBlocknote,
+  jsonToBlocks,
   resolveBlockNoteImageUrls,
   migrateSignedUrlsToAttachmentUrls,
   BUCKET_NAME,
@@ -42,6 +44,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   // convert it to BlockNote format so the web editor can render it correctly.
   const noteRecord = note as Record<string, unknown>;
   const content = noteRecord.content;
+  let repaired: BlockNoteBlock[] | null = null;
   if (
     typeof content === "object" &&
     content !== null &&
@@ -51,11 +54,12 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   ) {
     const converted = contentToBlocknote(content);
     noteRecord.content = converted;
+    repaired = converted;
 
     // Persist the repaired content so future reads don't need conversion
     supabase
       .from("notes")
-      .update({ content: converted as unknown as string })
+      .update({ content: blocksToJson(converted) })
       .eq("id", id)
       .eq("user_id", user.id)
       .then(({ error: updateError }) => {
@@ -65,9 +69,10 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       });
   }
 
-  // Resolve attachment:// URLs to fresh signed URLs
-  if (Array.isArray(noteRecord.content)) {
-    const blocks = noteRecord.content as BlockNoteBlock[];
+  // Resolve attachment:// URLs to fresh signed URLs. `note.content` is typed `Json | null`, so the
+  // array check narrows it to the `Json[]` that `jsonToBlocks` takes.
+  const blocks = repaired ?? (Array.isArray(note.content) ? jsonToBlocks(note.content) : null);
+  if (blocks) {
     // Signing failures are counted and reported once per request, without the file path (it
     // carries the attachment's file name): a storage outage must not send one event per image.
     let failedCount = 0;
