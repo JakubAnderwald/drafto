@@ -16,7 +16,7 @@ export function getPostHogClient() {
       capture_pageview: false, // We capture manually in the provider
     });
     posthog.register({
-      environment: process.env.NODE_ENV === "production" ? "production" : "development",
+      environment: env.NODE_ENV === "production" ? "production" : "development",
     });
   }
 

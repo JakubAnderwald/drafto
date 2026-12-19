@@ -3,12 +3,13 @@ import { NextRequest } from "next/server";
 
 // The middleware entrypoint (`src/middleware.ts`) run through the real `updateSession`, with only
 // Supabase mocked: the policy and nonce must survive every branch `updateSession` can take.
-vi.mock("@/env", () => ({
-  env: {
-    NEXT_PUBLIC_SUPABASE_URL: "https://test.supabase.co",
-    NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-anon-key",
-  },
+// The policy's development switch reads NODE_ENV through `@/env`; a case may change it here.
+const mockEnv = vi.hoisted(() => ({
+  NEXT_PUBLIC_SUPABASE_URL: "https://test.supabase.co",
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-anon-key",
+  NODE_ENV: "test" as "development" | "test" | "production",
 }));
+vi.mock("@/env", () => ({ env: mockEnv }));
 
 const mockGetClaims = vi.fn();
 const mockFrom = vi.fn();
@@ -68,6 +69,24 @@ function nonceIn(policy: string | null): string | undefined {
 describe("middleware CSP", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockEnv.NODE_ENV = "test";
+  });
+
+  it.each([
+    ["development", true],
+    ["test", false],
+    ["production", false],
+  ] as const)("with NODE_ENV=%s, allows 'unsafe-eval': %s", async (nodeEnv, allowsEval) => {
+    mockEnv.NODE_ENV = nodeEnv;
+    signOut();
+
+    const response = await middleware(request("/login"));
+
+    const scriptSrc = response.headers
+      .get("content-security-policy")
+      ?.split(";")
+      .find((directive) => directive.trim().startsWith("script-src"));
+    expect(scriptSrc?.includes("'unsafe-eval'")).toBe(allowsEval);
   });
 
   // [label, request, set-up, expected status]
