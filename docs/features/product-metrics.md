@@ -373,7 +373,19 @@ A store with no reading at all reads "No reading yet". A stale reading carries a
    chmod 600 ~/drafto-secrets/store-ratings.env
    ```
 
-   Add the same value to the Vercel project as `STORE_RATINGS_SECRET` (at least 32 characters), in the **Production** environment, and redeploy. The route answers 500 until it has it.
+   Add the same value as `STORE_RATINGS_SECRET` (at least 32 characters) to the **`drafto`** Vercel project, the one that serves drafto.eu, in the **Production** environment. Run it from the repo root, whose `.vercel` links to `drafto`, and pipe the value in so it is never printed:
+
+   ```bash
+   (set -a; . ~/drafto-secrets/store-ratings.env; set +a
+    printf '%s' "$STORE_RATINGS_SECRET" | vercel env add STORE_RATINGS_SECRET production --sensitive)
+   vercel env ls | grep STORE_RATINGS_SECRET   # must list it under jakubanderwalds-projects/drafto
+   ```
+
+   A deployment keeps the variables it was built with, so drafto.eu has the secret only once it serves a build made after this step. With the release train on (`FACTORY_TRAIN=1`), that is the first train whose web candidate was staged after it. A candidate staged before it doesn't have the secret. The route answers 500 `Store ratings are not configured` until drafto.eu has it, and 401 to a request without the secret once it does:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://drafto.eu/api/cron/store-ratings -d '{}'   # 401 = configured
+   ```
 
 2. Add the other keys to `~/drafto-secrets/store-ratings.env`, one `KEY=VALUE` per line. The job refuses the file if it is readable by anyone but you.
 
