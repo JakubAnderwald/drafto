@@ -52,7 +52,7 @@ For each new thread / each new GitHub comment / each issue state change:
         │   Decides: auto-reply | escalate | classify-and-file | sync-comment | sync-state | spam
         ▼
 Tools available to Claude (allow-listed only):
-  - node scripts/lib/zoho-cli.mjs reply|send|add-label|add-message-label|move-to-folder|get-thread|get-headers|list-pending
+  - node scripts/lib/zoho-cli.mjs reply|send|add-label|add-message-label|move-to-folder|get-thread|get-content|get-headers|list-pending
   - gh issue create|comment|view|edit
   - Read-only access to docs/** (used to ground question replies)
   - Read/write under logs/support/, logs/support-state.json
@@ -355,6 +355,12 @@ bash scripts/support-agent.sh --state-sync --phase G
 ---
 
 ## Operating procedures
+
+### Opening an escalated thread
+
+The `NeedsHuman` admin email quotes the customer's message under `Message:`, so you can usually triage it from the email alone. Its `Open in Zoho` link (`https://mail.zoho.eu/zm/#mail/folder/inbox/p/<messageId>`) opens the message only in a browser signed in to Zoho as `support@drafto.eu`. In the admin's own mailbox it lands on the admin's Inbox. Mailbox delegation, which would put the support mailbox inside the admin's, is a paid Zoho feature, so use a separate browser profile or a private window signed in as `support@drafto.eu`.
+
+The agent reads the full body of the newest five messages in a thread, which `zoho-cli.mjs get-thread --with-content 1` (or `get-content` for a single message) fetches from Zoho's `/content` endpoint and converts to plain text (`scripts/lib/email-text.mjs`). Older messages keep only the ~100-character `summary` from the `/messages/view` listing. That limit keeps the Zoho calls per run and the bundle, which reaches `claude` as a command-line argument, small.
 
 ### Taking over a thread manually
 

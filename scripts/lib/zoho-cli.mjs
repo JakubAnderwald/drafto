@@ -10,6 +10,15 @@
 //                                             oldest-first. Each entry carries
 //                                             messageId + folderId + subject
 //                                             + addresses (no headers).
+//        [--with-content 1]                   With --with-content 1 (the
+//                                             runner's bundle builder): sorted
+//                                             oldest-first, and the newest 5
+//                                             messages carry `content`, the
+//                                             full body as plain text in an
+//                                             <email> envelope (`summary` is
+//                                             only Zoho's short preview).
+//   get-content <folderId> <messageId>      → {content} for one message, the
+//                                             same `content` get-thread adds.
 //   get-headers <folderId> <messageId>      → parsed header object for one
 //                                             message. Zoho's header endpoint
 //                                             requires the folder id of the
@@ -75,6 +84,7 @@ import path from "node:path";
 import { loadConfig, getAccessToken, invalidateAccessToken, _resetForTests } from "./zoho-auth.mjs";
 import { parseFlags } from "./parse-flags.mjs";
 import { isMainModule } from "./is-main.mjs";
+import { emailContentFromHtml } from "./email-text.mjs";
 
 const SUPPORT_NAMESPACE = "Drafto/Support/";
 
@@ -132,6 +142,11 @@ const ZOHO_API_PATHS = {
   //   }}
   // Inline parts (cid:) are returned in a separate array; we surface both
   // through `getAttachmentInfo` and tag inline ones with `isInline: true`.
+  // Full message body. Folder-scoped like /header. Response shape:
+  //   {data: {messageId, content: "<html>"}}
+  // /messages/view only carries `summary`, a ~100-character preview.
+  messageContent: (accountId, folderId, messageId) =>
+    `/api/accounts/${accountId}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`,
   attachmentInfo: (accountId, folderId, messageId) =>
     `/api/accounts/${accountId}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo`,
   // Binary attachment content. Returns the raw bytes with Content-Type set to
@@ -405,6 +420,56 @@ export async function getThread(threadId) {
     query: { threadId, includeto: "true", limit: 200 },
   });
   return res.data ?? res.messages ?? [];
+}
+
+// Full body of one message as plain text in an <email> envelope.
+export async function getContent(folderId, messageId) {
+  if (!folderId) throw new Error("folderId required");
+  if (!messageId) throw new Error("messageId required");
+  const cfg = await loadConfig();
+  const res = await zohoApi(
+    "GET",
+    ZOHO_API_PATHS.messageContent(cfg.accountId, folderId, messageId),
+  );
+  const html = res.data?.content ?? res.content ?? "";
+  return emailContentFromHtml(typeof html === "string" ? html : "");
+}
+
+// Full bodies are fetched for only the newest messages of a thread: one API
+// call each, and the bundle reaches `claude` as a command-line argument, so
+// a long thread with every body would cost dozens of calls and could pass
+// macOS's 1 MiB argument limit. Older messages keep their `summary`.
+export const CONTENT_MESSAGE_LIMIT = 5;
+
+function receivedMs(msg) {
+  const raw = msg?.receivedTime ?? msg?.sentDateInGMT;
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return n;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// getThread oldest-first, with the full body under `content` for the newest
+// CONTENT_MESSAGE_LIMIT messages. A message whose body can't be fetched keeps
+// its `summary` and gets `contentError`, so one failed fetch never hides the
+// rest of the thread.
+export async function getThreadWithContent(threadId) {
+  const messages = [...(await getThread(threadId))].sort((x, y) => receivedMs(x) - receivedMs(y));
+  const firstWithContent = Math.max(0, messages.length - CONTENT_MESSAGE_LIMIT);
+  const out = [];
+  for (const [i, msg] of messages.entries()) {
+    if (i < firstWithContent) {
+      out.push(msg);
+      continue;
+    }
+    try {
+      out.push({ ...msg, content: await getContent(msg.folderId, msg.messageId ?? msg.id) });
+    } catch (err) {
+      out.push({ ...msg, contentError: err.message });
+    }
+  }
+  return out;
 }
 
 export async function getHeaders(folderId, messageId) {
@@ -693,7 +758,11 @@ async function main(argv) {
     case "list-pending":
       return listPending();
     case "get-thread":
-      return getThread(positional[0]);
+      return flags["with-content"] === "true" || flags["with-content"] === "1"
+        ? getThreadWithContent(positional[0])
+        : getThread(positional[0]);
+    case "get-content":
+      return getContent(positional[0], positional[1]).then((content) => ({ content }));
     case "find-linked-issue":
       return findLinkedIssue(positional[0]);
     case "get-headers":
@@ -719,7 +788,7 @@ async function main(argv) {
     case "-h":
     case undefined:
       process.stdout.write(
-        "Usage: zoho-cli.mjs <list-pending|get-thread <threadId>|find-linked-issue <threadId>|get-headers <folderId> <messageId>|get-attachment-info <folderId> <messageId>|download-attachment <folderId> <messageId> <attachmentId> --out <path>|reply <messageId> --to <addr> --subject <s> --body-file <path>|send --to <addr> --subject <s> --body-file <path>|add-label <threadId> <label>|add-message-label <messageId> <label>|move-to-folder <threadId> <folder>>\n",
+        "Usage: zoho-cli.mjs <list-pending|get-thread <threadId> [--with-content 1]|get-content <folderId> <messageId>|find-linked-issue <threadId>|get-headers <folderId> <messageId>|get-attachment-info <folderId> <messageId>|download-attachment <folderId> <messageId> <attachmentId> --out <path>|reply <messageId> --to <addr> --subject <s> --body-file <path>|send --to <addr> --subject <s> --body-file <path>|add-label <threadId> <label>|add-message-label <messageId> <label>|move-to-folder <threadId> <folder>>\n",
       );
       return null;
     default:

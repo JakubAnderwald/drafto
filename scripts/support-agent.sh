@@ -706,6 +706,23 @@ if [[ "$PENDING_COUNT" -eq 0 ]]; then
   exit 0
 fi
 
+# The list-pending entry carries only Zoho's short `summary`. When the entry
+# stands in for the whole thread (a singleton, or get-thread failed), add its
+# full body as `content`, which `get-thread --with-content 1` adds itself.
+# Reads the loop's ENTRY, MSG_ID, FOLDER_ID and TRACK_ID. stdout is the JSON
+# entry, so the warning goes to stderr (log also appends it to the log file).
+entry_with_content() {
+  local content_json
+  if [[ -n "$MSG_ID" && -n "$FOLDER_ID" ]] \
+      && content_json=$(node "$SCRIPT_DIR/lib/zoho-cli.mjs" get-content "$FOLDER_ID" "$MSG_ID" \
+        2>>"$LOG_FILE"); then
+    echo "$ENTRY" | jq --argjson c "$content_json" '. + {content: $c.content}'
+  else
+    log "WARNING: get-content failed for $TRACK_ID; the agent sees only the summary" >&2
+    echo "$ENTRY" | jq '. + {contentError: "full body unavailable; summary only"}'
+  fi
+}
+
 # ── Per-thread loop ─────────────────────────────────────────────────────────
 # list-pending dedupes in zoho-cli.mjs, so each iteration here corresponds to
 # a unique conversation. The list entry IS the latest message in that thread
@@ -797,21 +814,23 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
     HEADERS_JSON=$(echo "$ENTRY" | jq '.headers // {}')
   else
     if [[ -n "$THREAD_ID" ]]; then
-      # get-thread returns a raw [<msg>, ...] array. Wrap it as
-      # {threadId, messages} so bundle.thread has the same shape as fixtures.
-      if MSGS_JSON=$(node "$SCRIPT_DIR/lib/zoho-cli.mjs" get-thread "$THREAD_ID" 2>>"$LOG_FILE"); then
+      # get-thread returns a raw [<msg>, ...] array, oldest-first, with full
+      # bodies on the newest messages. Wrap it as {threadId, messages} so
+      # bundle.thread has the same shape as fixtures.
+      if MSGS_JSON=$(node "$SCRIPT_DIR/lib/zoho-cli.mjs" get-thread "$THREAD_ID" \
+          --with-content 1 2>>"$LOG_FILE"); then
         THREAD_JSON=$(jq -n \
           --argjson messages "$MSGS_JSON" \
           --arg threadId "$THREAD_ID" \
           '{ threadId: $threadId, messages: $messages }')
       else
         log "WARNING: get-thread failed for $THREAD_ID; falling back to list-pending entry"
-        THREAD_JSON=$(jq -n --argjson entry "$ENTRY" --arg threadId "$THREAD_ID" \
+        THREAD_JSON=$(jq -n --argjson entry "$(entry_with_content)" --arg threadId "$THREAD_ID" \
           '{ threadId: $threadId, messages: [$entry] }')
       fi
     else
       # No threadId yet — treat the list-pending entry as a 1-message thread.
-      THREAD_JSON=$(jq -n --argjson entry "$ENTRY" \
+      THREAD_JSON=$(jq -n --argjson entry "$(entry_with_content)" \
         '{ threadId: null, messages: [$entry] }')
     fi
     # Headers come from the list-pending entry's message id+folder id, since
