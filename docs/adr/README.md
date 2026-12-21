@@ -152,3 +152,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0120](./0120-released-is-the-last-board-column.md)                            | Released Is the Last Board Column (Done Retired)                                | Accepted           | 2026-12-13 |
 | [0121](./0121-approved-train-cards-move-to-releasing.md)                       | An Approved Release Train's Cards Move to Releasing                             | Accepted           | 2026-12-13 |
 | [0122](./0122-browser-runner-front-tab-resize-and-close-order.md)              | The Browser Runner Fronts Its Tab After a Resize and Closes Its First Tab Last  | Accepted           | 2026-12-19 |
+| [0123](./0123-signed-out-unknown-paths-get-a-404-from-middleware.md)           | Signed-Out Requests for Unknown Paths Get a 404 from the Middleware             | Accepted           | 2026-12-21 |

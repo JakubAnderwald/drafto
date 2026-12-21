@@ -124,8 +124,8 @@ describe("Auth middleware", () => {
 
     const response = await updateSession(createRequest("/privacy-settings"));
 
-    expect(response.status).toBe(307);
-    expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+    // Not the 200 a public route gets: the path is no page at all.
+    expect(response.status).toBe(404);
   });
 
   it("passes a cookie-less DELETE /api/account through to the route instead of redirecting", async () => {
@@ -185,6 +185,159 @@ describe("Auth middleware", () => {
     expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
   });
 
+  it.each([
+    "/admin",
+    "/admin/stats",
+    "/settings",
+    "/design-system",
+    "/sentry-example-page",
+    "/waiting-for-approval",
+  ])("sends a signed-out visitor to %s to /login", async (route) => {
+    const response = await updateSession(createRequest(route));
+
+    expect(response.status).toBe(307);
+    expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+  });
+
+  it.each(["/notebooks/7d0c6f0e", "/notes/7d0c6f0e"])(
+    "sends a signed-out visitor who opens the app link %s in a browser to /login",
+    async (route) => {
+      // The mobile app claims these paths. Without the app installed the link opens here.
+      const response = await updateSession(createRequest(route));
+
+      expect(response.status).toBe(307);
+      expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+    },
+  );
+
+  // Scanners and crawlers ask for these around the clock. A redirect to /login would add a second
+  // middleware run and a render of the login page for each (ADR-0123).
+  describe("paths that are neither public nor behind the session gate", () => {
+    function approvedProfile(isApproved: boolean) {
+      mockFrom.mockReturnValue({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({ data: { is_approved: isApproved }, error: null }),
+          }),
+        }),
+      });
+    }
+
+    it.each([
+      "/wp-admin/install.php",
+      "/llms.txt",
+      "/.well-known/agent-card.json",
+      "/.well-known/security.txt",
+      "/terms",
+      "/api",
+    ])("answers a signed-out request for %s with a 404 instead of redirecting", async (route) => {
+      const response = await updateSession(createRequest(route));
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("x-middleware-rewrite")).toBeNull();
+      expect(mockGetClaims).not.toHaveBeenCalled();
+      expect(mockFrom).not.toHaveBeenCalled();
+    });
+
+    it("answers with a page that has a link home and needs nothing from the CSP", async () => {
+      const response = await updateSession(createRequest("/wp-login.php"));
+
+      expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      const html = await response.text();
+      expect(html).toContain("Page not found");
+      expect(html).toContain('<a href="/">');
+      expect(html).toContain('<meta name="robots" content="noindex">');
+      expect(html).not.toMatch(/<script|<style|style=|<link/i);
+    });
+
+    it("answers a signed-out POST the same way", async () => {
+      const response = await updateSession(
+        new NextRequest(new URL("/xmlrpc.php", "http://localhost:3000"), { method: "POST" }),
+      );
+
+      expect(response.status).toBe(404);
+      expect(response.headers.get("location")).toBeNull();
+    });
+
+    it.each(["/settings-old", "/notesy", "/administrator"])(
+      "does not treat the lookalike path %s as a page behind the session gate",
+      async (route) => {
+        const response = await updateSession(createRequest(route));
+
+        expect(response.status).toBe(404);
+      },
+    );
+
+    it("answers a request whose session cookie is stale with a 404 too", async () => {
+      mockGetClaims.mockResolvedValue(SIGNED_OUT);
+
+      const response = await updateSession(createRequest("/wp-login.php", { session: true }));
+
+      expect(response.status).toBe(404);
+      expect(mockFrom).not.toHaveBeenCalled();
+    });
+
+    it("clears a stale session cookie with the 404, and keeps the answer out of caches", async () => {
+      // No later request brings the browser back through a public route, so the cookie that
+      // getClaims() cleared has to go out with this answer.
+      mockGetClaims.mockImplementationOnce(async () => {
+        setAllCookies([{ name: "sb-test-auth-token", value: "", options: { maxAge: 0 } }], {
+          "Cache-Control": "private, no-cache, no-store, must-revalidate, max-age=0",
+          Expires: "0",
+        });
+        return SIGNED_OUT;
+      });
+
+      const response = await updateSession(createRequest("/wp-login.php", { session: true }));
+
+      expect(response.status).toBe(404);
+      expect(response.cookies.get("sb-test-auth-token")?.value).toBe("");
+      expect(response.headers.get("cache-control")).toBe(
+        "private, no-cache, no-store, must-revalidate, max-age=0",
+      );
+      expect(response.headers.get("expires")).toBe("0");
+      expect(await response.text()).toContain("Page not found");
+    });
+
+    it("sets no cookie on the 404 for a request without a session cookie", async () => {
+      const response = await updateSession(createRequest("/wp-login.php"));
+
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(response.headers.get("cache-control")).toBeNull();
+    });
+
+    it("lets a signed-in user's request through, so the app renders its own not-found page", async () => {
+      mockGetClaims.mockResolvedValue(signedIn());
+      approvedProfile(true);
+
+      const response = await updateSession(createRequest("/no-such-page", { session: true }));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-middleware-request-x-verified-user-id")).toBe("user-1");
+    });
+
+    it("still sends an unapproved user to /waiting-for-approval", async () => {
+      mockGetClaims.mockResolvedValue(signedIn());
+      approvedProfile(false);
+
+      const response = await updateSession(createRequest("/no-such-page", { session: true }));
+
+      expect(response.status).toBe(307);
+      expect(new URL(response.headers.get("location")!).pathname).toBe("/waiting-for-approval");
+    });
+
+    it("keeps the 401 for a signed-out fetch to an API path that is no route", async () => {
+      // `handleAuthError` acts on the 401; an API client has no use for the HTML page.
+      const response = await updateSession(
+        new NextRequest(new URL("/api/graphql", "http://localhost:3000"), { method: "POST" }),
+      );
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "Unauthorized" });
+    });
+  });
+
   it("serves signed-out / the landing page through a rewrite instead of redirecting", async () => {
     // A redirect to /login made Google index the login form under `/`.
     mockGetClaims.mockResolvedValue(SIGNED_OUT);
@@ -240,7 +393,7 @@ describe("Auth middleware", () => {
     ["/login", 200, null],
     ["/api/mcp", 200, null],
     ["/settings", 307, "/login"],
-    ["/wp-admin/install.php", 307, "/login"],
+    ["/wp-admin/install.php", 404, null],
   ])(
     "answers %s without a session lookup when the request has no Supabase cookie",
     async (route, status, location) => {
@@ -561,11 +714,11 @@ describe("Auth middleware", () => {
     });
 
     it("treats only paths under /api/ as API calls", async () => {
-      // A lookalike page path keeps the page behaviour.
+      // A lookalike path gets what any path that is no page gets, not the API's 401 JSON.
       const response = await updateSession(createRequest("/apiary"));
 
-      expect(response.status).toBe(307);
-      expect(new URL(response.headers.get("location")!).pathname).toBe("/login");
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
     });
 
     it("lets an approved user's API fetch through to the route", async () => {

@@ -107,6 +107,25 @@ const eslintConfig = defineConfig([
       "no-restricted-syntax": ["error", ...designSystemRestrictedSyntax],
     },
   },
+  {
+    // App code reads env vars through the validated `env` object (CLAUDE.md → Environment
+    // Variables). `src/env.ts` is the one place that maps `process.env` into it. The config files
+    // at the app root (next.config.ts, the Sentry configs, instrumentation*.ts,
+    // playwright.config.ts) sit outside `src/`, so this block doesn't cover them.
+    files: ["src/**/*.{ts,tsx,js,jsx}"],
+    ignores: ["src/env.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "process",
+          property: "env",
+          message:
+            'Read env vars through `import { env } from "@/env"`, not `process.env`. Declare a new var in src/env.ts (its zod schema and its runtimeEnv entry).',
+        },
+      ],
+    },
+  },
 ]);
 
 export default eslintConfig;

@@ -100,7 +100,7 @@ Run these in order, on a workstation with `gh` authenticated as the project owne
    - `Label = eu.drafto.factory`
    - `ProgramArguments = [/bin/bash, -c, <gate>; exec /bin/bash /Volumes/DraftoFactory/drafto-factory/scripts/factory-agent-loop.sh]` (the **dedicated** checkout from step 5, not the dev tree). The gate skips the tick with a log line unless `/Volumes/DraftoFactory/drafto-factory` exists. That one volume also holds the toolchain the builds use (Gradle home, Xcode DerivedData, the CocoaPods cache, the Android SDK and AVDs), so nothing else needs checking.
    - `StartInterval = 300` (5 min)
-   - `EnvironmentVariables.FACTORY_PHASE = A`
+   - `EnvironmentVariables.FACTORY_PHASE = A`. `factory-agent.sh` never reads this variable: `factory-agent-loop.sh` turns it into `--phase "$FACTORY_PHASE"` for every mode it runs, and passes `--phase A` when it is unset or empty.
    - Stdout/stderr paths under the primary checkout's `logs/launchd-factory-*.log`, on the internal disk, so launchd can still write the gate's "not mounted" line while the volume is missing
 
    Then load and smoke-test:
@@ -2076,7 +2076,7 @@ The factory's blast radius is bounded by:
 1. **Pre-merge.** Worst case, a PR is opened with bad code. Closing the PR (and removing its `factory/issue-<n>` branch) reverts to zero side effects. For a salvageable PR sitting in In Test, prefer the **In Test iteration loop** — comment the change you want and the factory revises the same PR in place — over closing and re-filing.
 2. **Post-merge but pre-release.** Vercel auto-deploys main → prod on merge. If the factory merged something bad, follow the standard web rollback: `vercel rollback <previous-deployment-id>` from the Vercel dashboard. The web app is back in <60 s. With the release train staging web (`node scripts/lib/vercel-release.mjs status` shows `"autoAssignCustomDomains": false`), a merge reaches no user: drafto.eu and the stores change only when a Release issue you approved ships. Before approval, revert the bad commit on `main` and the train re-cuts; after it, see "Release train" → "Halt, pause and rollback". If auto-assignment is on (the train is off, in a dry run, or before setup step 6), the merge is already live: roll drafto.eu back first as above, then revert.
 3. **Post-merge and post-beta-dispatch (Phase D only).** TestFlight / Play internal builds are pre-authorised and reversible — the next build supersedes the bad one. No store-public users are affected (production app-store submissions stay manual; see CLAUDE.md "Release Authorization").
-4. **Schema migration.** The migration gate refuses to merge a PR with `supabase/migrations/**` files unless `migration-approved` is on the PR, and the label comes off if the SQL changes after it was added. If a bad migration _did_ land, follow [`docs/operations/migrations.md`](./migrations.md) → "Rolling back a migration".
+4. **Schema migration.** The migration gate refuses to merge a PR with `supabase/migrations/**` files unless `migration-approved` is on the PR, and the label comes off if the SQL changes after it was added. If a bad migration _did_ land, follow [`docs/operations/migrations.md`](./migrations.md#recovery-runbook) → "Backups and recovery" → "Recovery runbook".
 
 Practice drill (do once per month while the factory is active):
 
