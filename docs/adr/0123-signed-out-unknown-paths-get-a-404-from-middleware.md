@@ -41,6 +41,7 @@ A request without a verified session, for a path that is neither public nor `/`,
    - the pages behind the session gate: `/admin`, `/settings`, `/design-system`, `/sentry-example-page`, `/waiting-for-approval`;
    - `/notebooks` and `/notes`. The web has no page there, but the mobile app claims both as Universal Links and App Links, and such a link opens in the browser when the app isn't installed.
 3. **Any other path: a 404 from the middleware itself.** The body is a small fixed HTML page: "Page not found", a link to `/`, `noindex`, and no script or style, so it needs nothing from the CSP.
+   - When the session lookup cleared a stale cookie, the 404 carries the cleared cookie and Supabase's no-cache headers, as the landing-page rewrite does. No redirect follows a 404, so no later request to `/login` would clear it.
 
 A signed-in request is unchanged. An approved user's request for an unknown path still reaches the app, which renders its own not-found page, and an unapproved user still goes to `/waiting-for-approval`.
 
@@ -54,7 +55,6 @@ A signed-in request is unchanged. An approved user's request for an unknown path
 - **Negative**:
   - A new page behind the session gate must be added to `SIGN_IN_ROUTES`. The test above catches a missing entry.
   - A signed-out person who mistypes a URL sees the bare "Page not found" page, not the login page. It is unstyled: the middleware has no stylesheet to give it.
-  - A stale session cookie isn't cleared on the 404. The redirect didn't clear it either: the next request to a public route does.
 - **Neutral**:
   - The middleware still runs for every probe. That cost stays.
   - A signed-out client can now tell a page behind the session gate (307) from a path that doesn't exist (404). The repository is public, so the list was never secret.

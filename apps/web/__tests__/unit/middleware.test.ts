@@ -278,6 +278,35 @@ describe("Auth middleware", () => {
       expect(mockFrom).not.toHaveBeenCalled();
     });
 
+    it("clears a stale session cookie with the 404, and keeps the answer out of caches", async () => {
+      // No later request brings the browser back through a public route, so the cookie that
+      // getClaims() cleared has to go out with this answer.
+      mockGetClaims.mockImplementationOnce(async () => {
+        setAllCookies([{ name: "sb-test-auth-token", value: "", options: { maxAge: 0 } }], {
+          "Cache-Control": "private, no-cache, no-store, must-revalidate, max-age=0",
+          Expires: "0",
+        });
+        return SIGNED_OUT;
+      });
+
+      const response = await updateSession(createRequest("/wp-login.php", { session: true }));
+
+      expect(response.status).toBe(404);
+      expect(response.cookies.get("sb-test-auth-token")?.value).toBe("");
+      expect(response.headers.get("cache-control")).toBe(
+        "private, no-cache, no-store, must-revalidate, max-age=0",
+      );
+      expect(response.headers.get("expires")).toBe("0");
+      expect(await response.text()).toContain("Page not found");
+    });
+
+    it("sets no cookie on the 404 for a request without a session cookie", async () => {
+      const response = await updateSession(createRequest("/wp-login.php"));
+
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(response.headers.get("cache-control")).toBeNull();
+    });
+
     it("lets a signed-in user's request through, so the app renders its own not-found page", async () => {
       mockGetClaims.mockResolvedValue(signedIn());
       approvedProfile(true);

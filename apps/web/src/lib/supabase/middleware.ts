@@ -98,6 +98,24 @@ function notFound(): NextResponse {
   });
 }
 
+type PendingCookie = { name: string; value: string; options?: Record<string, unknown> };
+
+// Puts the cookie changes a session lookup queued, and the no-cache headers Supabase sends with
+// them, on a response built in place of the pass-through one that would have carried them.
+function applySessionChanges(
+  response: NextResponse,
+  cookies: PendingCookie[],
+  headers: Record<string, string>,
+): NextResponse {
+  for (const { name, value, options } of cookies) {
+    response.cookies.set(name, value, options);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    response.headers.set(name, value);
+  }
+  return response;
+}
+
 // @supabase/ssr names its cookies `sb-<project ref>-auth-token` (chunked as `.0`, `.1`…, plus
 // `-code-verifier` during PKCE) unless a client sets `cookieOptions.name`. None of ours do
 // (`client.ts`, `server.ts`, this file). If one ever does, change this check with it, or every
@@ -148,8 +166,7 @@ export async function updateSession(request: NextRequest) {
 
   // Track cookies set by Supabase SSR so we can re-apply them
   // if we replace supabaseResponse later (e.g., to inject auth headers).
-  let pendingCookies: Array<{ name: string; value: string; options?: Record<string, unknown> }> =
-    [];
+  let pendingCookies: PendingCookie[] = [];
   // The no-cache headers Supabase sends with any auth-cookie write, so a cache never stores a
   // response that sets someone's session.
   let pendingHeaders: Record<string, string> = {};
@@ -214,20 +231,17 @@ export async function updateSession(request: NextRequest) {
     const landingResponse = NextResponse.rewrite(landingUrl, {
       request: { headers: request.headers },
     });
-    for (const { name, value, options } of pendingCookies) {
-      landingResponse.cookies.set(name, value, options);
-    }
-    for (const [name, value] of Object.entries(pendingHeaders)) {
-      landingResponse.headers.set(name, value);
-    }
-    return landingResponse;
+    return applySessionChanges(landingResponse, pendingCookies, pendingHeaders);
   }
 
   // No user: an API call gets 401, a page behind the session gate goes to login, and any other
   // path isn't ours. (A user implies a client; the check just narrows the type.)
   if (!user || !supabase) {
     if (!leadsToSignIn(pathname)) {
-      return notFound();
+      // The 404 is the last answer the browser gets for this path. A stale cookie the session
+      // lookup cleared is cleared with it, or each later request for such a path retries the
+      // refresh.
+      return applySessionChanges(notFound(), pendingCookies, pendingHeaders);
     }
     return denyRequest(request, UNAUTHORIZED, "/login");
   }
