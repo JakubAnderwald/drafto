@@ -797,6 +797,93 @@ describe("getThread", () => {
   });
 });
 
+describe("getContent", () => {
+  it("fetches the folder-scoped /content path and returns wrapped plain text", async () => {
+    cli._setFetchForTests(
+      makeFetch([
+        tokenHandler,
+        {
+          match: (url) => url.includes("/folders/INBOX-1/messages/M1/content"),
+          response: jsonResponse(200, {
+            data: {
+              messageId: "M1",
+              content: "<div><p>Full body</p><p>Second line &amp; more</p></div>",
+            },
+          }),
+        },
+      ]),
+    );
+    const out = await cli.getContent("INBOX-1", "M1");
+    assert.equal(out, "<email>Full body\n\nSecond line & more</email>");
+  });
+
+  it("requires both folderId and messageId", async () => {
+    cli._setFetchForTests(makeFetch([]));
+    await assert.rejects(() => cli.getContent("", "M1"), /folderId required/);
+    await assert.rejects(() => cli.getContent("F1", ""), /messageId required/);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("getThreadWithContent", () => {
+  function threadFetch(messages, contentFor) {
+    return makeFetch([
+      tokenHandler,
+      {
+        match: (url) => url.includes("/messages/view") && url.includes("threadId=THREAD-7"),
+        response: jsonResponse(200, { data: messages }),
+      },
+      {
+        match: (url) => url.includes("/content"),
+        response: (url) => {
+          const id = url.match(/messages\/([^/]+)\/content/u)[1];
+          const body = contentFor(id);
+          return body === null
+            ? jsonResponse(500, { data: { errorCode: "INTERNAL" } })
+            : jsonResponse(200, { data: { content: body } });
+        },
+      },
+    ]);
+  }
+
+  it("sorts oldest-first, adds full bodies, and contentError for a body it can't fetch", async () => {
+    cli._setFetchForTests(
+      threadFetch(
+        [
+          { messageId: "M2", folderId: "INBOX-1", receivedTime: "2000", summary: "reply" },
+          { messageId: "M1", folderId: "INBOX-1", receivedTime: "1000", summary: "Hi, one sm" },
+        ],
+        (id) => (id === "M1" ? "Hi, one small idea for Drafto." : null),
+      ),
+    );
+    const out = await cli.getThreadWithContent("THREAD-7");
+    assert.deepEqual(
+      out.map((m) => m.messageId),
+      ["M1", "M2"],
+    );
+    assert.equal(out[0].content, "<email>Hi, one small idea for Drafto.</email>");
+    assert.equal(out[0].summary, "Hi, one sm");
+    assert.equal(out[1].content, undefined);
+    assert.match(out[1].contentError, /500/);
+  });
+
+  it("fetches bodies for only the newest CONTENT_MESSAGE_LIMIT messages", async () => {
+    const messages = Array.from({ length: 8 }, (_, i) => ({
+      messageId: `M${i}`,
+      folderId: "INBOX-1",
+      receivedTime: String(1000 + i),
+      summary: `s${i}`,
+    })).reverse();
+    cli._setFetchForTests(threadFetch(messages, (id) => `body ${id}`));
+    const out = await cli.getThreadWithContent("THREAD-7");
+    const limit = cli.CONTENT_MESSAGE_LIMIT;
+    assert.equal(out.filter((m) => m.content).length, limit);
+    assert.equal(out[0].content, undefined);
+    assert.equal(out.at(-1).content, "<email>body M7</email>");
+    assert.equal(calls.filter((c) => c.url.includes("/content")).length, limit);
+  });
+});
+
 describe("getHeaders", () => {
   it("uses the folder-scoped path and parses headerContent CRLF blob", async () => {
     cli._setFetchForTests(
