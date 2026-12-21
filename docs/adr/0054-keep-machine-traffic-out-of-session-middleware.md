@@ -8,6 +8,8 @@
 
 > **Update 2026-11-09**: The 404 the skipped MCP OAuth probe paths get is no longer static. Since [ADR-0069](./0069-web-nonce-csp-and-security-headers.md) the root layout reads the CSP nonce with `headers()`, so every page renders per request, the not-found page included. Each probe still skips the middleware, but it now costs a server render. If Vercel usage climbs, serve those paths a bare 404 that skips the layout.
 
+> **Update 2026-12-21**: In point 2, "anything else → `/login`" now holds only for the pages behind the session gate and the mobile app's link paths. Any other signed-out path gets a 404 from the middleware itself ([ADR-0123](./0123-signed-out-unknown-paths-get-a-404-from-middleware.md)).
+
 ## Context
 
 The Vercel team behind drafto.eu is on the Hobby plan. It includes 4 hours of Fluid Active CPU per 30 days, and when that runs out every project on the team is paused. On 2026-10-21 Vercel warned that 75% was used, the third such warning since September.
