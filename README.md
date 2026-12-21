@@ -2,14 +2,16 @@
 
 A note-taking app with notebooks, rich text editing, and auto-save. Available as a web app, iOS + Android apps, and a macOS desktop app — all with offline support.
 
-**Live:** [drafto.eu](https://drafto.eu)
+![A Recipes notebook open in the Drafto web app, with the notebook list, the notes list and a note in the rich text editor](./docs/assets/drafto-web.png)
+
+**Live:** [drafto.eu](https://drafto.eu) — sign up free; your account is ready as soon as you confirm your email.
 
 ## Features
 
 - **Notebooks** — flat list of notebooks to organize notes
 - **Notes** — rich text with auto-save (BlockNote on web, TenTap on mobile/desktop)
 - **Offline support** — mobile and desktop use WatermelonDB locally and sync to Supabase when online
-- **Authentication** — email/password with email confirmation, plus Google and Apple OAuth; admin approval gates new accounts
+- **Authentication** — email/password with email confirmation, plus Google and Apple OAuth; open signup, with admin suspension for abuse
 - **Dark mode** — system-aware theme toggle, persisted in localStorage
 - **Evernote import** — import notes from `.enex` files with full content and attachment support
 - **MCP server** — expose your notes to Claude Desktop, Claude Cowork, and other MCP clients via `eu.drafto/mcp` on the [MCP Registry](https://registry.modelcontextprotocol.io)
@@ -22,8 +24,8 @@ See [`docs/features/`](./docs/features/) for one brief per functional area (code
 | Area       | Stack                                                                                |
 | ---------- | ------------------------------------------------------------------------------------ |
 | Web        | Next.js 16 (App Router, Turbopack), React 19, TypeScript, Tailwind CSS v4, BlockNote |
-| Mobile     | Expo 55, React Native 0.84, expo-router, TenTap editor, WatermelonDB                 |
-| Desktop    | React Native macOS 0.81.5, TenTap editor, WatermelonDB (shared with mobile)          |
+| Mobile     | Expo 55, React Native 0.83, expo-router, TenTap editor, WatermelonDB                 |
+| Desktop    | React Native macOS 0.83, TenTap editor, WatermelonDB (shared with mobile)            |
 | Backend    | Supabase (Postgres + Auth + Storage + RLS)                                           |
 | Hosting    | Vercel (web), Fastlane → App Store / Play Store / Mac App Store                      |
 | Monitoring | Sentry (errors), PostHog (analytics)                                                 |
