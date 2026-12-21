@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { env } from "@/env";
 import { createClient } from "@/lib/supabase/client";
 import { flushPendingSaves } from "@/lib/pending-saves";
 import { IconButton } from "@/components/ui/icon-button";
@@ -135,8 +136,8 @@ export function AppMenu({
         <DropdownMenuSeparator />
         <span className="text-fg-muted block px-3 py-1.5 text-xs" data-testid="app-version">
           v.
-          {process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA
-            ? process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA.slice(0, 7)
+          {env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA
+            ? env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA.slice(0, 7)
             : "dev"}
         </span>
       </DropdownMenu>

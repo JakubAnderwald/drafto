@@ -30,7 +30,7 @@ export async function middleware(request: NextRequest) {
     nonce,
     supabaseUrl: env.NEXT_PUBLIC_SUPABASE_URL,
     posthogHost: env.NEXT_PUBLIC_POSTHOG_HOST,
-    isDevelopment: process.env.NODE_ENV === "development",
+    isDevelopment: env.NODE_ENV === "development",
   });
   request.headers.set(NONCE_HEADER, nonce);
   request.headers.set(CSP_HEADER, policy);
