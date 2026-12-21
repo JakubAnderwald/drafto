@@ -47,11 +47,73 @@ const PUBLIC_ROUTES = [
   "/.well-known/mcptry-verify.txt",
 ];
 
+// Where a signed-out page request is sent to `/login` (ADR-0123). Any other path that isn't
+// public gets a 404, so a new page behind the session gate must be listed here:
+// `__tests__/unit/middleware-app-routes.test.ts` fails until it is.
+const SIGN_IN_ROUTES = [
+  "/admin",
+  "/settings",
+  "/design-system",
+  "/sentry-example-page",
+  "/waiting-for-approval",
+  // No page on the web: the mobile app claims these paths as Universal Links and App Links
+  // (`public/.well-known/apple-app-site-association`, `intentFilters` in
+  // `apps/mobile/app.config.ts`). Without the app installed, such a link opens in the browser.
+  "/notebooks",
+  "/notes",
+];
+
 // Where signed-out `/` is rewritten to (`src/app/welcome/page.tsx`).
 const LANDING_PAGE_PATH = "/welcome";
 
+function matchesRoute(routes: string[], pathname: string): boolean {
+  return routes.some((route) => pathname === route || pathname.startsWith(route + "/"));
+}
+
 function isPublicRoute(pathname: string): boolean {
-  return PUBLIC_ROUTES.some((route) => pathname === route || pathname.startsWith(route + "/"));
+  return matchesRoute(PUBLIC_ROUTES, pathname);
+}
+
+// A signed-out request for this path has somewhere to sign in for: a page behind the session
+// gate, or any `/api/*` URL (a `fetch()` gets its 401, a navigation its redirect).
+function leadsToSignIn(pathname: string): boolean {
+  return pathname.startsWith("/api/") || matchesRoute(SIGN_IN_ROUTES, pathname);
+}
+
+// No script and no style, so the page needs nothing from the CSP `middleware.ts` puts on it.
+const NOT_FOUND_HTML =
+  '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<meta name="robots" content="noindex"><title>Page not found | Drafto</title></head>' +
+  '<body><h1>Page not found</h1><p><a href="/">Go to Drafto</a></p></body></html>';
+
+// The answer to a signed-out request for a path that is neither public nor behind the session
+// gate. Scanners and crawlers ask for `/wp-admin/…`, `/llms.txt` and the like around the clock.
+// Answering here costs one middleware run. A redirect to `/login` would add a second run and a
+// render of the login page, and each bills Vercel Active CPU (ADR-0123).
+function notFound(): NextResponse {
+  return new NextResponse(NOT_FOUND_HTML, {
+    status: 404,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+type PendingCookie = { name: string; value: string; options?: Record<string, unknown> };
+
+// Puts the cookie changes a session lookup queued, and the no-cache headers Supabase sends with
+// them, on a response built in place of the pass-through one that would have carried them.
+function applySessionChanges(
+  response: NextResponse,
+  cookies: PendingCookie[],
+  headers: Record<string, string>,
+): NextResponse {
+  for (const { name, value, options } of cookies) {
+    response.cookies.set(name, value, options);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    response.headers.set(name, value);
+  }
+  return response;
 }
 
 // @supabase/ssr names its cookies `sb-<project ref>-auth-token` (chunked as `.0`, `.1`…, plus
@@ -104,8 +166,7 @@ export async function updateSession(request: NextRequest) {
 
   // Track cookies set by Supabase SSR so we can re-apply them
   // if we replace supabaseResponse later (e.g., to inject auth headers).
-  let pendingCookies: Array<{ name: string; value: string; options?: Record<string, unknown> }> =
-    [];
+  let pendingCookies: PendingCookie[] = [];
   // The no-cache headers Supabase sends with any auth-cookie write, so a cache never stores a
   // response that sets someone's session.
   let pendingHeaders: Record<string, string> = {};
@@ -170,18 +231,18 @@ export async function updateSession(request: NextRequest) {
     const landingResponse = NextResponse.rewrite(landingUrl, {
       request: { headers: request.headers },
     });
-    for (const { name, value, options } of pendingCookies) {
-      landingResponse.cookies.set(name, value, options);
-    }
-    for (const [name, value] of Object.entries(pendingHeaders)) {
-      landingResponse.headers.set(name, value);
-    }
-    return landingResponse;
+    return applySessionChanges(landingResponse, pendingCookies, pendingHeaders);
   }
 
-  // No user: an API call gets 401, a page goes to login. (A user implies a client; the check just
-  // narrows the type.)
+  // No user: an API call gets 401, a page behind the session gate goes to login, and any other
+  // path isn't ours. (A user implies a client; the check just narrows the type.)
   if (!user || !supabase) {
+    if (!leadsToSignIn(pathname)) {
+      // The 404 is the last answer the browser gets for this path. A stale cookie the session
+      // lookup cleared is cleared with it, or each later request for such a path retries the
+      // refresh.
+      return applySessionChanges(notFound(), pendingCookies, pendingHeaders);
+    }
     return denyRequest(request, UNAUTHORIZED, "/login");
   }
 

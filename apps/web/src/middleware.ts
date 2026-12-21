@@ -48,7 +48,7 @@ export const config = {
   //   and never send a session cookie. A client with a bad key retries every minute or so, which
   //   made it most of the team's middleware runs.
   // - MCP OAuth probing, which such a client runs after every 401. None of these paths is a
-  //   route, so they get a 404 instead of a 307 to /login and a second middleware run:
+  //   route, so each gets the app's 404 without a middleware run:
   //   `/.well-known/oauth-*` and `/.well-known/openid-configuration` (discovery), then `/register`,
   //   `/authorize` and `/token` (the MCP SDK's fallbacks when discovery finds nothing). The 404
   //   still renders per request, because the root layout reads the CSP nonce (ADR-0069).
@@ -63,7 +63,8 @@ export const config = {
   // `oauth-*` and `openid-configuration` exclusions: a route added there would get no session and
   // must authenticate itself, never through `x-verified-*` headers. `/api/health`, `/api/mcp`,
   // the two crawler files, the two association files and the mcptry file are also in PUBLIC_ROUTES, in case a
-  // matcher edit ever drops one of them; the OAuth paths are not, and would go back to /login.
+  // matcher edit ever drops one of them; the OAuth paths are not, and would get the middleware's
+  // own 404 (ADR-0123).
   // The skipped paths get `next.config.ts`'s static security headers but no CSP. Of them, only
   // the OAuth probes' 404 is a page with scripts, and with no CSP those scripts run unblocked.
   matcher: [
