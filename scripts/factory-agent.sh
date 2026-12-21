@@ -6976,9 +6976,12 @@ browser_admin_link() {
 # Logs the WARNINGs that the guard's verify counts for a session call for
 # (ADR-0122). Neither changes the run's result, and counts that aren't a JSON
 # object log nothing.
-#   - Tabs the runner left in Chrome: the tabs the guard still owned when the
-#     session ended (openTabs) plus the tabs that left the runner's tab group
-#     without being closed (droppedTabs). Nothing closes them but a person.
+#   - Tabs the runner may have left in Chrome: the tabs the guard still owned
+#     when the session ended (openTabs) plus the tabs that left the runner's
+#     tab group without the runner closing them (droppedTabs). The guard
+#     can't see Chrome after the run, and a dropped tab may have been closed
+#     outside the run (by a person, say), so the warning says "may have left".
+#     Nothing else closes them but a person.
 #   - The guard couldn't bring the runner's tab to the front after a
 #     resize_window (frontFailed, with the first failure's reason). The runner
 #     then does that step in a new tab. automation-denied means macOS hasn't
@@ -6996,7 +6999,7 @@ browser_guard_warnings() {
   [[ "$failed" =~ ^[0-9]{1,6}$ ]] || failed=0
   [[ "$reason" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || reason="unknown"
   if [[ "$left" -gt 0 ]]; then
-    log "WARNING: the browser runner left $left tab(s) open in Chrome (session $uuid); close them by hand"
+    log "WARNING: the browser runner may have left $left tab(s) open in Chrome (session $uuid); close any still open by hand"
   fi
   if [[ "$failed" -gt 0 ]]; then
     if [[ "$reason" == automation-denied ]]; then

@@ -931,7 +931,7 @@ echo "rc=$rc result=$BROWSER_RESULT out=$BROWSER_OUT"
   });
 
   describe("the guard's end-of-run warnings (ADR-0122)", () => {
-    const LEFT = /WARNING: the browser runner left/;
+    const LEFT = /WARNING: the browser runner may have left/;
     const FRONT = /WARNING: the browser guard couldn't bring/;
     const RUNBOOK = 'docs/operations/factory-runbook.md, "Resizing and the front tab"';
     const sessionOf = (callLog) => {
@@ -971,7 +971,7 @@ echo "rc=$rc result=$BROWSER_RESULT out=$BROWSER_OUT"
         const uuid = sessionOf(callLog);
         assert.ok(
           r.stdout.includes(
-            `WARNING: the browser runner left ${n} tab(s) open in Chrome (session ${uuid}); close them by hand`,
+            `WARNING: the browser runner may have left ${n} tab(s) open in Chrome (session ${uuid}); close any still open by hand`,
           ),
           `${JSON.stringify(counts)}: ${r.stdout}`,
         );

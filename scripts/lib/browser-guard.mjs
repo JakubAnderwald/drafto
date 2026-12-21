@@ -1930,9 +1930,14 @@ const FRONT_REASON_RE = /^[a-z][a-z-]{0,39}$/;
  * hooks never loaded. openTabs: tabs the session still owns at the end.
  * droppedTabs: tabs that left the group other than by their own
  * tabs_close_mcp (a `gone` in any other call's record), not counting one the
- * session got back or closed later. Both counts are tabs the run left open
- * in Chrome. frontFailed: the times bringTabToFront failed, and
- * frontFailedReason the first failure's reason (null when none failed).
+ * session got back or closed later. Both counts are tabs the run didn't
+ * close, and neither is checked against Chrome: a `gone` means closed or
+ * moved out (applyPost), and the runner has no way to close a tab but
+ * tabs_close_mcp, so a dropped tab is still open unless something outside the
+ * run (a person, a page's own window.close(), a crash) closed it. The
+ * warning they feed says "may have left" for that reason. frontFailed: the
+ * times bringTabToFront failed, and frontFailedReason the first failure's
+ * reason (null when none failed).
  */
 export function verifySession({ configPath, session }) {
   const config = loadConfig(configPath);
