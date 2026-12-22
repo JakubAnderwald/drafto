@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import WelcomePage from "@/app/welcome/page";
 import { FeatureList, LANDING_FEATURES } from "@/components/landing/feature-list";
-import { APP_STORE_URL, GOOGLE_PLAY_PUBLIC } from "@/lib/store-links";
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/store-links";
 
 describe("Landing page", () => {
   it("says what Drafto is", () => {
@@ -34,8 +34,9 @@ describe("Landing page", () => {
     expect(
       within(badges).getByRole("link", { name: "Download Drafto on the Mac App Store" }),
     ).toHaveAttribute("href", APP_STORE_URL);
-    expect(within(badges).queryAllByRole("link", { name: /Google Play/ })).toHaveLength(
-      GOOGLE_PLAY_PUBLIC ? 1 : 0,
+    expect(within(badges).getByRole("link", { name: "Get Drafto on Google Play" })).toHaveAttribute(
+      "href",
+      GOOGLE_PLAY_URL,
     );
   });
 

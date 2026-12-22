@@ -320,13 +320,13 @@ How each store rates Drafto, read once a week on the Mac mini and shown in the [
 
 One row per store, always in the order iOS, Android, macOS:
 
-| Column            | Shows                                                                                                                                                         |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Store             | iOS, Android or macOS, with a link to its source (the App Store listing, the Mac App Store listing, or Google Play: the Play Console until the app is public) |
-| Rating            | The newest average, to one decimal ("4.6"). "No ratings yet" when the store has none.                                                                         |
-| Ratings           | How many ratings that average covers. "—" when the store doesn't say.                                                                                         |
-| Δ vs last week    | The change from the previous week's reading: "▲ 0.1", "▼ 0.2", "0.0", or "—" with no previous reading                                                         |
-| New reviews (7 d) | Written reviews in the 7 × 24 hours before the reading: "0", or "3 (lowest 2★)"                                                                               |
+| Column            | Shows                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Store             | iOS, Android or macOS, with a link to its source (the App Store listing, the Mac App Store listing, or the Google Play listing) |
+| Rating            | The newest average, to one decimal ("4.6"). "No ratings yet" when the store has none.                                           |
+| Ratings           | How many ratings that average covers. "—" when the store doesn't say.                                                           |
+| Δ vs last week    | The change from the previous week's reading: "▲ 0.1", "▼ 0.2", "0.0", or "—" with no previous reading                           |
+| New reviews (7 d) | Written reviews in the 7 × 24 hours before the reading: "0", or "3 (lowest 2★)"                                                 |
 
 A store with no reading at all reads "No reading yet". A stale reading carries a "stale" badge on the page and "stale" in the email.
 
@@ -359,7 +359,7 @@ A store with no reading at all reads "No reading yet". A stale reading carries a
 - **Apple's figures are per storefront.** The lookup answers one storefront at a time, so the job makes about 175 lookups at up to 20 a minute, about 20 minutes a run, and reports their count-weighted mean. The lookup lags the store by about a day.
 - **iOS and Mac share an app record** (6760675784). The Mac lookup can answer with that record's `kind: "software"` result rather than a `mac-software` one. The job takes it for macOS when its `supportedDevices` names a Mac, and prefers a `mac-software` result when there is one. If Apple pools their ratings under the record, the two rows match.
 - **The Android count is only as complete as the reviews exports.** It counts the rated rows of every monthly reviews export it finds, each review link once. If a month's export is missing, or the exports leave out star-only ratings (ratings without a review), the count is low but not null. It is null only when the bucket has no reviews export.
-- **Android isn't public on Play yet** (`GOOGLE_PLAY_PUBLIC = false` in `apps/web/src/lib/store-links.ts`), so its row reads "No ratings yet" and links to the Play Console. When the app goes public and `GOOGLE_PLAY_PUBLIC` becomes `true`, the link becomes the Google Play listing.
+- **The Android link follows `GOOGLE_PLAY_PUBLIC`** in `apps/web/src/lib/store-links.ts`: the Google Play listing while it is `true`, as now, and the Play Console if the app is ever taken off Play. The row reads "No ratings yet" until Play reports an average.
 - **Play reports an edited review as new**, so an old review edited in the week counts again, with its new star.
 - **The 7-day window is the run's.** A run that is late, or a missed week, can leave a review near the window's edge out, or count it in two weeks.
 - **An all-stale readout isn't in Needs attention**, unlike the hosting usage. A failed run emails the operator instead, and the rows go stale on the page after 8 days.
