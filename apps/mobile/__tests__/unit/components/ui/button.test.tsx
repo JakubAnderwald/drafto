@@ -1,8 +1,25 @@
 import React from "react";
-import { Text } from "react-native";
+import * as ReactNative from "react-native";
+import { StyleSheet, Text, type StyleProp, type ViewStyle } from "react-native";
 
 import { render, fireEvent } from "../../../helpers/test-utils";
-import { Button } from "../../../../src/components/ui/button";
+import { Button, type ButtonVariant } from "../../../../src/components/ui/button";
+import { colors, semanticDark, semanticLight } from "@/theme/tokens";
+
+type PressableStyle = (state: { pressed: boolean }) => StyleProp<ViewStyle>;
+
+/** The resting and pressed background of a rendered Button, read from Pressable's style callback. */
+function backgrounds(variant: ButtonVariant, extraProps: { disabled?: boolean } = {}) {
+  const { UNSAFE_root } = render(<Button title="Colors" variant={variant} {...extraProps} />);
+  const [pressable] = UNSAFE_root.findAll(
+    (node: { props: { style?: unknown } }) => typeof node.props.style === "function",
+  );
+  const styleFor = pressable.props.style as PressableStyle;
+  return {
+    resting: StyleSheet.flatten(styleFor({ pressed: false })).backgroundColor,
+    pressed: StyleSheet.flatten(styleFor({ pressed: true })).backgroundColor,
+  };
+}
 
 describe("Button", () => {
   it("renders with title", () => {
@@ -71,5 +88,30 @@ describe("Button", () => {
       <Button title="Submit" accessibilityLabel="Submit the form" />,
     );
     expect(getByLabelText("Submit the form")).toBeTruthy();
+  });
+
+  describe("danger variant colors", () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ["light", semanticLight],
+      ["dark", semanticDark],
+    ] as const)("presses to the %s theme's errorHover token", (scheme, semantic) => {
+      jest.spyOn(ReactNative, "useColorScheme").mockReturnValue(scheme);
+
+      const { resting, pressed } = backgrounds("danger");
+
+      expect(resting).toBe(colors.error);
+      expect(pressed).toBe(semantic.errorHover);
+    });
+
+    it("keeps the resting background while disabled", () => {
+      const { resting, pressed } = backgrounds("danger", { disabled: true });
+
+      expect(pressed).toBe(colors.error);
+      expect(resting).toBe(colors.error);
+    });
   });
 });
