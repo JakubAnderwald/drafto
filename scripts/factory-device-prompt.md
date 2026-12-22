@@ -84,7 +84,7 @@ your runs (`runs left` stays the same); after that they count. A step detail
 that ends in `the app showed its login error` means the app refused the
 sign-in, which points at the app or the account, not the harness. In the
 final pass the supervisor resets the app and signs in once more before it
-marks a row `ERROR` for its sign-in.
+marks a row `ERROR` for its sign-in, until one row's retry fails too.
 
 You get back `PASS`, `FAIL` or `ERROR`, the failure's first line, the
 Maestro result lines and the names of screenshots under `iter-shots/`. Read a

@@ -769,20 +769,24 @@ export function signInFailureLine(detail) {
 
 /** What a failed setup puts on its result besides the failure. */
 function setupExtra(s) {
-  if (s.resetFailed) return { resetFailed: true };
-  if (s.signInFailed) return { signInFailed: true };
-  return {};
+  const retried = s.retryFailed ? { signInRetryFailed: true } : {};
+  if (s.resetFailed) return { resetFailed: true, ...retried };
+  if (s.signInFailed) return { signInFailed: true, ...retried };
+  return retried;
 }
 
 /**
  * The run's setup, and with <retrySignIn> (the final pass) one more reset and
- * sign-in, in their own output dirs, when the first sign-in failed.
+ * sign-in, in their own output dirs, when the first sign-in failed. A retry
+ * that fails too is marked retryFailed, which the final pass reads to stop
+ * retrying (finalPass).
  */
 async function setupWithRetry(ctx, kit, { platform, label, retrySignIn }) {
   const first = await kit.setup(1);
   if (!first?.signInFailed || !retrySignIn || kit.late()) return first;
   ctx.log(`maestro: ${platform} sign-in before ${label} failed; resetting and signing in again`);
-  return kit.setup("retry");
+  const again = await kit.setup("retry");
+  return again ? { ...again, retryFailed: true } : null;
 }
 
 /**
@@ -793,8 +797,8 @@ async function setupWithRetry(ctx, kit, { platform, label, retrySignIn }) {
  * <snapshot>/out/ (reset-<attempt>, sign-in-<attempt>, flow-<attempt>): a
  * flow's screenshots are then only that attempt's. With <deadlineMs> (a
  * session's cap) no step starts after it and none runs past it. Returns
- * {status, failure, lines, durationS, resetFailed, shotsDir}. Throws
- * Interrupt.
+ * {status, failure, lines, durationS, resetFailed, signInFailed,
+ * signInRetryFailed, shotsDir}. Throws Interrupt.
  */
 async function runSnapshot(
   ctx,
@@ -948,8 +952,8 @@ function probeContext(ctx, { platform, deviceId, account, root, startMs, deadlin
  * earlier one made. A flow step gets runFlowOnce's adb-drop retry of that
  * flow alone: the app's state is the one the step before left. The first step
  * that doesn't pass ends the sequence; the rest are NOT RUN. Returns
- * {status, failure, durationS, steps, lines, shotsDirs, resetFailed}. Throws
- * Interrupt.
+ * {status, failure, durationS, steps, lines, shotsDirs, resetFailed,
+ * signInFailed, signInRetryFailed}. Throws Interrupt.
  */
 export async function runSequence(
   ctx,
@@ -1710,6 +1714,11 @@ export async function finalPass(
   // Reinstalls this pass tries after a backup-restore left no app (the
   // session's, or one of this pass's own sequences'): at most two in all.
   let reinstalls = 0;
+  // A row whose first sign-in fails signs in once more, until one row's retry
+  // fails too. Two failures in a row point at the PR or the account, not a
+  // flaky harness, and on a PR that breaks login a retry for every row would
+  // double the pass (~4 minutes a sign-in on iOS) past FINAL_RESERVE_MS.
+  const signIn = { retry: true };
   for (const name of listScenarioNames(fs, dirs.flows)) {
     // A flow the session retired: `# device-lane: skip` on its first line.
     if (isRetired(fs, path.join(dirs.flows, name))) {
@@ -1746,6 +1755,7 @@ export async function finalPass(
         name,
         index,
         label,
+        signIn,
       });
       rows.push(row);
       onRow?.(row);
@@ -1769,8 +1779,9 @@ export async function finalPass(
         snap,
         label,
         tag: `scenario-final-${String(index).padStart(2, "0")}`,
-        retrySignIn: true,
+        retrySignIn: signIn.retry,
       });
+      noteSignInRetry(ctx, platform, signIn, out);
       // dispatched: the supervisor ran it (the report's provenance line
       // claims a re-run only for such rows; a rejected flow never ran).
       // scenario (on every final-pass row): what tells verify-report.mjs a
@@ -1791,6 +1802,15 @@ export async function finalPass(
   return rows;
 }
 
+/** Stops the final pass's sign-in retries once a row's retry has failed too. */
+function noteSignInRetry(ctx, platform, signIn, out) {
+  if (!out.signInRetryFailed || !signIn.retry) return;
+  signIn.retry = false;
+  ctx.log(
+    `scenario: ${platform}: a sign-in retry failed too; the rest of the final pass signs in once a row`,
+  );
+}
+
 /**
  * One sequence in the final pass: one row, with a line per step. Its probe
  * outputs (filtered, as the session saw them) are on the row: captured by
@@ -1801,7 +1821,7 @@ export async function finalPass(
 async function finalSequenceRow(
   ctx,
   platform,
-  { dirs, deviceId, account, root, name, index, label },
+  { dirs, deviceId, account, root, name, index, label, signIn },
 ) {
   const seq = snapshotSequence(ctx, { platform, dirs, root, name, tag: `final-${name}` });
   if (!seq.ok) {
@@ -1821,8 +1841,9 @@ async function finalSequenceRow(
     seq,
     label,
     tag: `scenario-final-${String(index).padStart(2, "0")}`,
-    retrySignIn: true,
+    retrySignIn: signIn.retry,
   });
+  noteSignInRetry(ctx, platform, signIn, out);
   await captureShot(ctx, { platform, deviceId, index, flow: `scenario-${name}` });
   return {
     name: label,
