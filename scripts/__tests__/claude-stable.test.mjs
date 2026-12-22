@@ -307,6 +307,40 @@ describe("claude-stable-sync.sh with an app-bundle build", () => {
     assert.equal(readFileSync(copied, "utf8"), "build-2.1.355", "not written through the link");
   });
 
+  it("applies the same retention when a bare build supersedes a bundle", () => {
+    install("2.1.353");
+    syncOk();
+    const oldest = currentCopy();
+    install("2.1.354");
+    syncOk();
+    const superseded = currentCopy();
+    age(oldest, 8);
+    age(superseded, 10); // current for ten days, superseded only now
+    const bare = join(home, "bare-claude");
+    writeFileSync(bare, "bare-build");
+    chmodSync(bare, 0o755);
+    const link = join(home, ".local", "bin", "claude");
+    rmSync(link);
+    symlinkSync(bare, link);
+    writeFileSync(codesign, "#!/bin/bash\nexit 0\n");
+    syncOk();
+    assert.equal(readFileSync(dest, "utf8"), "bare-build");
+    assert.equal(existsSync(oldest), false, "expired copies are removed");
+    assert.equal(existsSync(superseded), true, "the one just superseded stays");
+  });
+
+  it("never deletes the live copy when it is stopped right after the switch", () => {
+    install("2.1.355");
+    // An mv that does the rename and then stops the script, as launchd would.
+    const stub = join(dir, "stub");
+    mkdirSync(stub);
+    writeFileSync(join(stub, "mv"), '#!/bin/bash\n/bin/mv "$@"\nkill -TERM "$PPID"\n');
+    chmodSync(join(stub, "mv"), 0o755);
+    const r = run({ PATH: `${stub}:${process.env.PATH}` });
+    assert.notEqual(r.status, 0, "the run was stopped");
+    assert.equal(readFileSync(dest, "utf8"), "build-2.1.355");
+  });
+
   it("is a silent no-op when the copy is already current", () => {
     install("2.1.355");
     syncOk();
@@ -340,17 +374,17 @@ describe("claude-stable-sync.sh with an app-bundle build", () => {
     assert.equal(readFileSync(join(old, inBundle), "utf8"), "build-2.1.354");
   });
 
-  it("removes copies superseded more than two days ago", () => {
+  it("removes copies superseded more than seven days ago", () => {
     install("2.1.353");
     syncOk();
     const oldest = currentCopy();
     install("2.1.354");
     syncOk();
-    age(oldest, 1.5);
+    age(oldest, 6.5);
     install("2.1.355");
     syncOk();
-    assert.equal(existsSync(oldest), true, "a day and a half is within the two days");
-    age(oldest, 2.1);
+    assert.equal(existsSync(oldest), true, "six and a half days is within the seven");
+    age(oldest, 7.1);
     install("2.1.356");
     syncOk();
     assert.equal(existsSync(oldest), false);

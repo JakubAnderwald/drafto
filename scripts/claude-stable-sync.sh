@@ -28,7 +28,8 @@
 #
 # $CLAUDE_STABLE_DIR/claude is replaced atomically (prepare, verify, rename). A
 # claude already running keeps its build: a bare file by its inode, a bundle
-# because a superseded copy stays on disk for two days.
+# because a superseded copy stays on disk for seven days, well past the longest
+# known freeze (59 h).
 #
 # Knobs (tests): CLAUDE_STABLE_SRC (default ~/.local/bin/claude),
 # CLAUDE_STABLE_DIR, CLAUDE_STABLE_CODESIGN (default /usr/bin/codesign).
@@ -75,9 +76,26 @@ trap 'rm -f "$tmp"; if [[ -n "$new_copy" ]]; then rm -rf "$new_copy"; fi' EXIT
 umask 022
 
 IN_BUNDLE="Contents/MacOS/claude"
+current=$(readlink "$dest" 2>/dev/null || true) # empty for a bare file
+
+# Points $dest at the verified $tmp, then removes copies superseded over seven
+# days ago. $1: the bundle copy now in use, or empty for a bare file.
+activate() {
+  # The seven days start when a copy is superseded, not when it was made.
+  if [[ "$current" == "$BUNDLES_DIR"/* && -e "$current" ]]; then
+    touch "${current%/*.app/"$IN_BUNDLE"}"
+  fi
+  # Cleared before the rename: a run stopped right after it must not delete
+  # the copy it just made live. One stopped before it leaves a copy to expire.
+  new_copy=""
+  mv -f "$tmp" "$dest"
+  [[ -d "$BUNDLES_DIR" ]] || return 0
+  # -mmin, not -mtime: BSD and GNU find round days differently.
+  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$1" -mmin +10080 -exec rm -rf {} +
+}
+
 if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
   src_app="${src%/"$IN_BUNDLE"}"
-  current=$(readlink "$dest" 2>/dev/null || true)
   # The whole bundle, not just the executable: a damaged copy is replaced too.
   if [[ -n "$current" ]] && diff -rq "$src_app" "${current%/"$IN_BUNDLE"}" >/dev/null 2>&1; then
     exit 0 # already current: the common case, kept silent
@@ -92,15 +110,7 @@ if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
     exit 1
   fi
   ln -s "$app/$IN_BUNDLE" "$tmp"
-  # The two days start when a copy is superseded, not when it was made.
-  if [[ "$current" == "$BUNDLES_DIR"/* && -e "$current" ]]; then
-    touch "${current%/*.app/"$IN_BUNDLE"}"
-  fi
-  mv -f "$tmp" "$dest"
-  kept="$new_copy"
-  new_copy=""
-  # -mmin, not -mtime: BSD and GNU find round days differently.
-  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$kept" -mmin +2880 -exec rm -rf {} +
+  activate "$new_copy"
 else
   if [[ -f "$dest" && ! -L "$dest" ]] && cmp -s "$src" "$dest"; then
     exit 0 # already current: the common case, kept silent
@@ -112,6 +122,6 @@ else
     log "REFUSED the copy of $src: its signature did not verify; keeping the current copy"
     exit 1
   fi
-  mv -f "$tmp" "$dest"
+  activate ""
 fi
 log "synced $src -> $dest"
