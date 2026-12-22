@@ -1183,6 +1183,27 @@ function normaliseBlocks(response) {
   return [];
 }
 
+// "Tab" and "Context" in any case with anything but a letter or digit between
+// them, so a header spelled in a way parseTabContextBlock rejects
+// ("Tab\tContext:", "TAB  CONTEXT:", "Tab-Context:", "TabContext:") still
+// counts as a mention. Over-matching only makes a tab unknown.
+const TAB_CONTEXT_MENTION_RE = /tab[^a-z0-9]*context/i;
+
+/**
+ * Whether any string in a response, key or value, at any depth, mentions a
+ * Tab Context. Strings are tested one by one, not as serialised JSON, where
+ * a tab or newline between the two words is an escape sequence.
+ */
+function mentionsTabContext(response) {
+  let found = false;
+  JSON.stringify(response, (key, value) => {
+    if (TAB_CONTEXT_MENTION_RE.test(key)) found = true;
+    if (typeof value === "string" && TAB_CONTEXT_MENTION_RE.test(value)) found = true;
+    return value;
+  });
+  return found;
+}
+
 /**
  * Whether a response is in a shape normaliseBlocks reads and mentions no Tab
  * Context anywhere, in any block. Only then may a window-only tool keep the
@@ -1193,7 +1214,7 @@ function reportsNoTabContext(response) {
     typeof response === "string" ||
     Array.isArray(response) ||
     (isPlainObject(response) && Array.isArray(response.content));
-  return readable && !JSON.stringify(response).includes("Tab Context");
+  return readable && !mentionsTabContext(response);
 }
 
 function recordUrl(map, id, url) {
