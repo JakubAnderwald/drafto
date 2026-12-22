@@ -83,6 +83,11 @@ export function describeAuthError(
     return { message: i18n.t("auth.invalidCredentials") };
   }
 
+  // Before the weak-password check, whose pattern also matches this error's text.
+  if (code === "same_password") {
+    return { message: shown || i18n.t("auth.samePassword"), field: "password" };
+  }
+
   if (code === "weak_password" || /password should (?:be|contain)/.test(message)) {
     const minLength = /at least (\d+) characters/.exec(message)?.[1];
     if (minLength) {
@@ -97,10 +102,6 @@ export function describeAuthError(
     message.includes("user already registered")
   ) {
     return { message: i18n.t("auth.userExists") };
-  }
-
-  if (code === "same_password") {
-    return { message: shown || i18n.t("auth.samePassword") };
   }
 
   if (code === "email_not_confirmed" || message.includes("email not confirmed")) {

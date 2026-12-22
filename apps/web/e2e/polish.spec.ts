@@ -56,15 +56,43 @@ test.describe("signed out", () => {
   });
 });
 
-test("the signed-in app and settings render in Polish", async ({ page, context }) => {
+test("a note is created and saved in Polish, and stays Untitled in the database", async ({
+  page,
+  context,
+}) => {
   await choosePolish(context);
   const errors = collectHydrationErrors(page);
 
   await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("lang", "pl");
-  await expect(page.getByText("Notatniki", { exact: true }).first()).toBeVisible({
+  await expect(page.getByRole("heading", { name: "Notatniki" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("heading", { name: "Notatki" })).toBeVisible({ timeout: 15_000 });
+
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/notebooks\/[^/]+\/notes$/.test(new URL(response.url()).pathname),
+  );
+  await page.getByRole("button", { name: "Nowa notatka", exact: true }).click();
+  const note: { title: string } = await (await created).json();
+  expect(note.title).toBe("Untitled");
+
+  await expect(page.getByTestId("note-item-active")).toContainText("Bez tytułu", {
     timeout: 15_000,
   });
+  await expect(page.getByRole("textbox", { name: "Tytuł notatki" })).toHaveAttribute(
+    "placeholder",
+    "Bez tytułu",
+  );
+  await page.locator("[contenteditable='true']").first().click();
+  await page.keyboard.type("Zażółć gęślą jaźń");
+  await expect(page.getByText("Zapisano", { exact: true })).toBeVisible({ timeout: 15_000 });
+  expect(errors).toEqual([]);
+});
+
+test("settings render in Polish", async ({ page, context }) => {
+  await choosePolish(context);
+  const errors = collectHydrationErrors(page);
 
   await page.goto("/settings");
   await expect(page.getByRole("heading", { level: 1, name: "Ustawienia" })).toBeVisible();

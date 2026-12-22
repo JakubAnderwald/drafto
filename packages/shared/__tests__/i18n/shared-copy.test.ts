@@ -59,7 +59,10 @@ describe("shared copy in Polish", () => {
     [{ code: "invalid_credentials" }, "Nieprawidłowy e-mail lub hasło."],
     [{ status: 429 }, "Zbyt wiele prób. Odczekaj minutę i spróbuj ponownie."],
     [{ code: "user_already_exists" }, "Konto z tym adresem e-mail już istnieje. Zaloguj się."],
-    [{ code: "same_password", message: "x" }, "Nowe hasło musi różnić się od poprzedniego."],
+    [
+      { code: "same_password", message: "New password should be different from the old password." },
+      "Nowe hasło musi różnić się od poprzedniego.",
+    ],
     [
       { message: "Password should be at least 8 characters." },
       "Hasło musi mieć co najmniej 8 znaków.",
