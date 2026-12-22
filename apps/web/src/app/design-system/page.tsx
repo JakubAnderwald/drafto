@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { ProgressBar } from "@/components/ui/progress-bar";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 
@@ -46,6 +47,28 @@ interface ColorScaleProps {
   label: string;
   prefix: string;
   shades: readonly ColorScaleShade[];
+}
+
+/* ── Demos ────────────────────────────────────────────────── */
+
+const SEGMENTED_OPTIONS = [
+  { value: "first", label: "First" },
+  { value: "second", label: "Second" },
+  { value: "third", label: "Third" },
+] as const;
+
+function SegmentedControlDemo() {
+  const [value, setValue] = useState<(typeof SEGMENTED_OPTIONS)[number]["value"]>("first");
+  return (
+    <SegmentedControl
+      className="max-w-sm"
+      label="Example choice"
+      name="segmented-demo"
+      options={SEGMENTED_OPTIONS}
+      value={value}
+      onChange={setValue}
+    />
+  );
 }
 
 /* ── Token data ───────────────────────────────────────────── */
@@ -610,6 +633,10 @@ export default function DesignSystemPage() {
             </CardBody>
           </Card>
         </div>
+      </Section>
+
+      <Section title="SegmentedControl">
+        <SegmentedControlDemo />
       </Section>
 
       <Section title="Skeleton">

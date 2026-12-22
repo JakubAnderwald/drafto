@@ -5,11 +5,11 @@ import { UsageSection, type UsageSectionConfig } from "@/components/settings/usa
 import { fetchStorageUsage } from "@/lib/storage/fetch-storage-usage";
 
 const STORAGE_USAGE_CONFIG: UsageSectionConfig = {
-  title: "Storage",
-  description: "Attachments you add to notes count toward it.",
-  loadingText: "Storage: loading…",
-  unavailableText: "Storage usage unavailable",
-  progressLabel: "Storage used",
+  titleKey: "usage.storageTitle",
+  descriptionKey: "usage.storageDescription",
+  loadingKey: "usage.storageLoading",
+  unavailableKey: "usage.storageUnavailable",
+  progressLabelKey: "usage.storageProgress",
   testIdPrefix: "storage-usage",
   fetchUsage: fetchStorageUsage,
   formatUsage: formatStorageUsage,

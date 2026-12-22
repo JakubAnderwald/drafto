@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { formatRelativeTime } from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 
 // Whether this render happens after hydration. Nothing changes once the page is
 // hydrated, so the store never notifies its subscribers.
@@ -34,11 +35,12 @@ interface RelativeTimeProps {
  * the browser's text straight away and never remount.
  */
 export function RelativeTime({ value }: RelativeTimeProps) {
+  const i18n = useTranslation();
   const hydrated = useSyncExternalStore(subscribe, getClientSnapshot, getServerSnapshot);
 
   return (
     <time key={hydrated ? "client" : "server"} dateTime={value} suppressHydrationWarning>
-      {formatRelativeTime(value)}
+      {formatRelativeTime(value, { i18n })}
     </time>
   );
 }

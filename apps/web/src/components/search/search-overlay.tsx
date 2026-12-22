@@ -6,8 +6,10 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
+import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 import { handleAuthError } from "@/lib/handle-auth-error";
+import { displayNoteTitle } from "@/lib/note-title";
 import { reportError } from "@/lib/report-error";
 import { MAX_SEARCH_QUERY_LENGTH } from "@/lib/search-query";
 
@@ -43,6 +45,8 @@ function CloseIcon() {
 }
 
 export function SearchOverlay({ open, onClose, onSelectNote, notebooks }: SearchOverlayProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -199,26 +203,28 @@ export function SearchOverlay({ open, onClose, onSelectNote, notebooks }: Search
             onChange={handleQueryChange}
             // The route rejects a longer query, which would only ever show as a failed search.
             maxLength={MAX_SEARCH_QUERY_LENGTH}
-            placeholder="Search notes and notebooks..."
+            placeholder={t("search.placeholder")}
             className="flex-1"
           />
-          <IconButton size="sm" onClick={onClose} aria-label="Close search">
+          <IconButton size="sm" onClick={onClose} aria-label={t("search.close")}>
             <CloseIcon />
           </IconButton>
         </div>
 
         {/* Results */}
         <div className="max-h-80 overflow-y-auto p-2" data-testid="search-results">
-          {loading && <p className="text-fg-muted px-3 py-4 text-center text-sm">Searching...</p>}
+          {loading && (
+            <p className="text-fg-muted px-3 py-4 text-center text-sm">{t("search.searching")}</p>
+          )}
 
           {!loading && trimmed && searchError && (
-            <Alert className="m-1" action={{ label: "Retry", onClick: retrySearch }}>
-              Search failed — try again
+            <Alert className="m-1" action={{ label: t("notes.retry"), onClick: retrySearch }}>
+              {t("search.failed")}
             </Alert>
           )}
 
           {!loading && trimmed && !searchError && results.length === 0 && (
-            <p className="text-fg-muted px-3 py-4 text-center text-sm">No notes found</p>
+            <p className="text-fg-muted px-3 py-4 text-center text-sm">{t("search.noResults")}</p>
           )}
 
           {!loading &&
@@ -234,9 +240,11 @@ export function SearchOverlay({ open, onClose, onSelectNote, notebooks }: Search
                 onMouseEnter={() => setHighlightedIndex(index)}
               >
                 <div className="flex items-center gap-2">
-                  <span className="text-fg truncate font-medium">{result.title || "Untitled"}</span>
-                  <Badge>{notebookMap.get(result.notebook_id) ?? "Unknown"}</Badge>
-                  {result.is_trashed && <Badge variant="warning">Trash</Badge>}
+                  <span className="text-fg truncate font-medium">
+                    {displayNoteTitle(result.title, i18n)}
+                  </span>
+                  <Badge>{notebookMap.get(result.notebook_id) ?? t("notebooks.unknown")}</Badge>
+                  {result.is_trashed && <Badge variant="warning">{t("trash.title")}</Badge>}
                 </div>
                 {result.content_snippet && (
                   <p className="text-fg-muted truncate text-sm">{result.content_snippet}</p>

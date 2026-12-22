@@ -6,9 +6,10 @@ import { NoteSyncBanner } from "@/components/notes/note-sync-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAutoSave } from "@/hooks/use-auto-save";
+import { useTranslation } from "@/hooks/use-translation";
 import { useNoteSync, type NoteSnapshot, type NoteSyncEvent } from "@/hooks/use-note-sync";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import { DEFAULT_NOTE_TITLE, toStoredTitle, toTitleInputValue } from "@/lib/note-title";
+import { toStoredTitle, toTitleInputValue } from "@/lib/note-title";
 import { maxTimestamp } from "@/lib/timestamps";
 import type { Block } from "@blocknote/core";
 import type { BadgeVariant } from "@/components/ui/badge";
@@ -18,6 +19,7 @@ import {
   formatRelativeTime,
   normalizeBlocks,
   type BlockNoteBlock,
+  type PlainMessageKey,
 } from "@drafto/shared";
 
 interface NoteEditorPanelProps {
@@ -53,10 +55,10 @@ function fetchNote(noteId: string, cacheKey: string): Promise<NoteSnapshot | nul
   return promise;
 }
 
-const saveStatusConfig: Record<string, { label: string; variant: BadgeVariant }> = {
-  saving: { label: "Saving", variant: "warning" },
-  saved: { label: "Saved", variant: "success" },
-  error: { label: "Error", variant: "error" },
+const saveStatusConfig: Record<string, { label: PlainMessageKey; variant: BadgeVariant }> = {
+  saving: { label: "editor.statusSaving", variant: "warning" },
+  saved: { label: "editor.statusSaved", variant: "success" },
+  error: { label: "editor.statusError", variant: "error" },
 };
 
 function CalendarIcon() {
@@ -101,6 +103,8 @@ export function NoteEditorPanel({
   onNoteUpdated,
   onNoteClosed,
 }: NoteEditorPanelProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const cacheKey = `${noteId}-${refreshTrigger}`;
   // Initial load only. External refreshes deliberately do NOT go through this cache
   // key: re-suspending would commit the Suspense fallback, unmounting BlockNote and
@@ -211,7 +215,9 @@ export function NoteEditorPanel({
 
   if (!note) {
     return (
-      <div className="text-fg-subtle flex flex-1 items-center justify-center">Note not found</div>
+      <div className="text-fg-subtle flex flex-1 items-center justify-center">
+        {t("errors.noteNotFound")}
+      </div>
     );
   }
 
@@ -242,8 +248,8 @@ export function NoteEditorPanel({
             onChange={(e) => handleTitleChange(e.target.value)}
             maxLength={MAX_TITLE_LENGTH}
             className="text-fg placeholder:text-fg-subtle focus:border-border-strong focus:ring-ring min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-1 text-xl font-bold transition-colors duration-[var(--transition-fast)] outline-none focus:ring-1"
-            placeholder={DEFAULT_NOTE_TITLE}
-            aria-label="Note title"
+            placeholder={t("notes.untitled")}
+            aria-label={t("editor.titleLabel")}
           />
           {statusConfig && (
             <Badge
@@ -253,18 +259,18 @@ export function NoteEditorPanel({
               aria-live={statusConfig.variant === "error" ? "assertive" : "polite"}
               aria-atomic="true"
             >
-              {statusConfig.label}
+              {t(statusConfig.label)}
             </Badge>
           )}
         </div>
         <div className="text-fg-subtle mt-2 flex gap-4 text-xs">
           <span className="inline-flex items-center gap-1">
             <CalendarIcon />
-            Created {formatRelativeTime(note.created_at)}
+            {t("editor.created", { time: formatRelativeTime(note.created_at, { i18n }) })}
           </span>
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
-            Modified {formatRelativeTime(modifiedAt)}
+            {t("editor.modified", { time: formatRelativeTime(modifiedAt, { i18n }) })}
           </span>
         </div>
       </div>
@@ -272,28 +278,28 @@ export function NoteEditorPanel({
       {saveError && saveStatus === "error" && <NoteSyncBanner tone="error" message={saveError} />}
 
       {lifecycle === "deleted" && (
-        <NoteSyncBanner tone="error" message="This note was permanently deleted on another device.">
+        <NoteSyncBanner tone="error" message={t("editor.deletedElsewhere")}>
           <Button size="sm" variant="secondary" onClick={() => onNoteClosed?.(noteId)}>
-            Close
+            {t("common.close")}
           </Button>
         </NoteSyncBanner>
       )}
 
       {lifecycle === "trashed" && (
-        <NoteSyncBanner message="This note was moved to Trash on another device. Your edits are still being saved to it — restore it from Trash to keep working on it.">
+        <NoteSyncBanner message={t("editor.trashedElsewhere")}>
           <Button size="sm" variant="secondary" onClick={() => onNoteClosed?.(noteId)}>
-            Close
+            {t("common.close")}
           </Button>
         </NoteSyncBanner>
       )}
 
       {conflict && lifecycle === null && (
-        <NoteSyncBanner message="This note was changed on another device. Your unsaved edits are still here.">
+        <NoteSyncBanner message={t("editor.changedElsewhere")}>
           <Button size="sm" variant="secondary" onClick={handleReloadFromRemote}>
-            Discard mine
+            {t("editor.discardMine")}
           </Button>
           <Button size="sm" variant="ghost" onClick={() => setConflict(null)}>
-            Keep mine
+            {t("editor.keepMine")}
           </Button>
         </NoteSyncBanner>
       )}

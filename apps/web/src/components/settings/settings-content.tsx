@@ -1,14 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { dateLocale } from "@drafto/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardHeader, CardBody } from "@/components/ui/card";
 import { AboutSection } from "@/components/settings/about-section";
 import { DeleteAccountSection } from "@/components/settings/delete-account-section";
+import { LanguageSection } from "@/components/settings/language-section";
 import { StorageUsageSection } from "@/components/settings/storage-usage-section";
 import { ContentUsageSection } from "@/components/settings/content-usage-section";
 import { usePageOrigin } from "@/hooks/use-page-origin";
+import { useTranslation } from "@/hooks/use-translation";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
+import { POLISH_ENABLED } from "@/lib/i18n/config";
 
 interface ApiKey {
   id: string;
@@ -33,6 +38,8 @@ interface SettingsContentProps {
 }
 
 export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -75,8 +82,8 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
       setNewKeyName("");
       await fetchKeys();
     } else {
-      const data = await res.json();
-      setError(data.error ?? "Failed to create key");
+      const body: unknown = await res.json();
+      setError(describeApiError(body, t("settings.createKeyFailed"), i18n));
     }
     setCreating(false);
   };
@@ -91,22 +98,19 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
     }
   };
 
+  const formatDate = (value: string) => new Date(value).toLocaleDateString(dateLocale(i18n.locale));
+
   const activeKeys = keys.filter((k) => !k.revoked_at);
 
   return (
     <div className="mx-auto max-w-2xl p-8">
-      <h1 className="text-fg mb-2 text-2xl font-bold">Settings</h1>
-      <p className="text-fg-muted mb-8 text-sm">
-        Manage API keys for MCP integrations like Claude Cowork.
-      </p>
+      <h1 className="text-fg mb-2 text-2xl font-bold">{t("settings.title")}</h1>
+      <p className="text-fg-muted mb-8 text-sm">{t("settings.intro")}</p>
 
       <Card>
         <CardHeader>
-          <h2 className="text-fg text-lg font-semibold">API Keys</h2>
-          <p className="text-fg-muted text-sm">
-            Generate keys to connect Drafto with Claude Desktop, Claude Cowork, or other MCP
-            clients.
-          </p>
+          <h2 className="text-fg text-lg font-semibold">{t("settings.apiKeys")}</h2>
+          <p className="text-fg-muted text-sm">{t("settings.apiKeysHint")}</p>
         </CardHeader>
         <CardBody>
           {/* Create new key */}
@@ -114,21 +118,19 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
             <Input
               value={newKeyName}
               onChange={(e) => setNewKeyName(e.target.value)}
-              placeholder="Key name (e.g. Claude Desktop)"
+              placeholder={t("settings.keyNamePlaceholder")}
               inputSize="sm"
               className="flex-1"
             />
             <Button size="sm" onClick={handleCreate} loading={creating} disabled={creating}>
-              Generate key
+              {t("settings.generateKey")}
             </Button>
           </div>
 
           {/* Revealed key (shown once) */}
           {revealedKey && (
             <div className="bg-success-bg border-success mb-6 rounded-md border p-4">
-              <p className="text-fg mb-1 text-sm font-medium">
-                Your new API key (copy it now — it will not be shown again):
-              </p>
+              <p className="text-fg mb-1 text-sm font-medium">{t("settings.newKey")}</p>
               <code className="text-fg bg-bg-muted block rounded px-2 py-1 font-mono text-sm break-all">
                 {revealedKey.key}
               </code>
@@ -140,7 +142,7 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
                   void navigator.clipboard.writeText(revealedKey.key);
                 }}
               >
-                Copy to clipboard
+                {t("settings.copy")}
               </Button>
             </div>
           )}
@@ -151,9 +153,9 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
 
           {/* Key list */}
           {loading ? (
-            <p className="text-fg-muted text-sm">Loading...</p>
+            <p className="text-fg-muted text-sm">{t("common.loadingEllipsis")}</p>
           ) : activeKeys.length === 0 ? (
-            <p className="text-fg-muted text-sm">No API keys yet. Generate one to get started.</p>
+            <p className="text-fg-muted text-sm">{t("settings.noKeys")}</p>
           ) : (
             <ul className="divide-border divide-y">
               {activeKeys.map((key) => (
@@ -163,17 +165,17 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
                     <p className="text-fg-subtle text-xs">
                       <code>{key.key_prefix}...</code>
                       {" · "}
-                      Created {new Date(key.created_at).toLocaleDateString()}
+                      {t("settings.keyCreated", { date: formatDate(key.created_at) })}
                       {key.last_used_at && (
                         <>
                           {" · "}
-                          Last used {new Date(key.last_used_at).toLocaleDateString()}
+                          {t("settings.keyLastUsed", { date: formatDate(key.last_used_at) })}
                         </>
                       )}
                     </p>
                   </div>
                   <Button size="sm" variant="danger" onClick={() => handleRevoke(key.id)}>
-                    Revoke
+                    {t("settings.revoke")}
                   </Button>
                 </li>
               ))}
@@ -185,12 +187,10 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
       {/* MCP connection info */}
       <Card className="mt-6">
         <CardHeader>
-          <h2 className="text-fg text-lg font-semibold">Connect to Claude</h2>
+          <h2 className="text-fg text-lg font-semibold">{t("settings.connectTitle")}</h2>
         </CardHeader>
         <CardBody>
-          <p className="text-fg-muted mb-3 text-sm">
-            Add this remote MCP server to Claude Desktop or Claude Cowork:
-          </p>
+          <p className="text-fg-muted mb-3 text-sm">{t("settings.connectHint")}</p>
           <code className="text-fg bg-bg-muted block overflow-x-auto rounded-md p-3 font-mono text-sm">
             {JSON.stringify(
               {
@@ -209,6 +209,8 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
           </code>
         </CardBody>
       </Card>
+
+      {POLISH_ENABLED && <LanguageSection className="mt-6" />}
 
       <StorageUsageSection className="mt-6" />
 

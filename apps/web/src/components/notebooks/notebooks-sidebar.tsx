@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { reportError } from "@/lib/report-error";
 import { compareNewestFirst } from "@/lib/notebooks/order";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
 import { useNotebookDeleteImpact } from "@/hooks/use-notebook-delete-impact";
+import { useTranslation } from "@/hooks/use-translation";
 import { Alert } from "@/components/ui/alert";
 import { IconButton } from "@/components/ui/icon-button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -14,11 +16,9 @@ import {
   duplicateNotebookNameMessage,
   findDuplicateNotebook,
   formatNoteCount,
+  type Translator,
 } from "@drafto/shared";
 
-// The same wording as the mobile and desktop delete confirms.
-const TRASHED_NOTES_WARNING = "Trashed notes inside will be permanently deleted.";
-const NETWORK_ERROR = "Network error. Please try again.";
 // Each field has its own error id: a refused create and a refused rename can both be open.
 const CREATE_ERROR_ID = "notebook-create-name-error";
 const RENAME_ERROR_ID = "notebook-rename-name-error";
@@ -32,10 +32,18 @@ interface Notebook {
   note_count?: number;
 }
 
-/** The API's error message, or `fallback` when the body carries none. */
-async function errorMessageFrom(res: Response, fallback: string): Promise<string> {
-  const body: { error?: unknown } | null = await res.json().catch(() => null);
-  return typeof body?.error === "string" && body.error ? body.error : fallback;
+/**
+ * What to show for a refused request. The API answers in English only, so in other languages a
+ * 409 shows `conflict`, the reason that status stands for on that route.
+ */
+async function refusalMessage(
+  res: Response,
+  { failed, conflict }: Readonly<{ failed: string; conflict: string }>,
+  i18n: Translator,
+): Promise<string> {
+  const body: unknown = await res.json().catch(() => null);
+  const isTranslatedConflict = res.status === 409 && i18n.locale !== "en";
+  return describeApiError(body, isTranslatedConflict ? conflict : failed, i18n);
 }
 
 /** Why a typed name was refused (PrimeTestLab 11035 M-01), under its field. */
@@ -71,6 +79,8 @@ export function NotebooksSidebar({
   refreshTrigger = 0,
   initialNotebooks = [],
 }: NotebooksSidebarProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [notebooks, setNotebooks] = useState<Notebook[]>(initialNotebooks);
   const [loading, setLoading] = useState(initialNotebooks.length === 0);
   const [creatingName, setCreatingName] = useState<string | null>(null);
@@ -254,7 +264,7 @@ export function NotebooksSidebar({
 
     const duplicate = findDuplicateNotebook(name, notebooks);
     if (duplicate) {
-      setCreateError(duplicateNotebookNameMessage(duplicate.name));
+      setCreateError(duplicateNotebookNameMessage(duplicate.name, i18n));
       return;
     }
 
@@ -270,7 +280,14 @@ export function NotebooksSidebar({
       if (handleAuthError(res)) return;
       if (!res.ok) {
         // A 409 names the notebook that already has the name; the field stays open to fix it.
-        const message = await errorMessageFrom(res, "Failed to create notebook");
+        const message = await refusalMessage(
+          res,
+          {
+            failed: t("notebooks.createFailed"),
+            conflict: duplicateNotebookNameMessage(name, i18n),
+          },
+          i18n,
+        );
         if (stillOpen()) setCreateError(message);
         return;
       }
@@ -288,7 +305,7 @@ export function NotebooksSidebar({
       // A field reopened while this was pending is the user's next name: leave it open.
       if (stillOpen()) closeCreate();
     } catch {
-      if (stillOpen()) setCreateError(NETWORK_ERROR);
+      if (stillOpen()) setCreateError(t("notebooks.networkError"));
     } finally {
       if (submittingCreate.current === session) submittingCreate.current = null;
     }
@@ -305,7 +322,7 @@ export function NotebooksSidebar({
 
     const duplicate = findDuplicateNotebook(name, notebooks, id);
     if (duplicate) {
-      setRenameError(duplicateNotebookNameMessage(duplicate.name));
+      setRenameError(duplicateNotebookNameMessage(duplicate.name, i18n));
       return;
     }
 
@@ -320,7 +337,14 @@ export function NotebooksSidebar({
 
       if (handleAuthError(res)) return;
       if (!res.ok) {
-        const message = await errorMessageFrom(res, "Failed to rename notebook");
+        const message = await refusalMessage(
+          res,
+          {
+            failed: t("notebooks.renameFailed"),
+            conflict: duplicateNotebookNameMessage(name, i18n),
+          },
+          i18n,
+        );
         if (stillOpen()) setRenameError(message);
         return;
       }
@@ -339,7 +363,7 @@ export function NotebooksSidebar({
       // Another notebook's rename field, opened while this was pending, stays open.
       if (stillOpen()) closeRename();
     } catch {
-      if (stillOpen()) setRenameError(NETWORK_ERROR);
+      if (stillOpen()) setRenameError(t("notebooks.networkError"));
     } finally {
       if (submittingRename.current === session) submittingRename.current = null;
     }
@@ -386,12 +410,15 @@ export function NotebooksSidebar({
           onSelectNotebook(null);
         }
       } else {
-        const body = await res.json().catch(() => null);
-        const message = body?.error || "Failed to delete notebook";
+        const message = await refusalMessage(
+          res,
+          { failed: t("notebooks.deleteFailed"), conflict: t("notebooks.deleteNotEmpty") },
+          i18n,
+        );
         if (confirmStillOpen()) setDeleteError(message);
       }
     } catch {
-      if (confirmStillOpen()) setDeleteError("Network error. Please try again.");
+      if (confirmStillOpen()) setDeleteError(t("notebooks.networkError"));
     } finally {
       if (confirmStillOpen()) setDeleting(false);
     }
@@ -411,8 +438,15 @@ export function NotebooksSidebar({
   return (
     <div className="bg-sidebar-bg flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between p-3">
-        <h2 className="text-fg-muted text-xs font-semibold tracking-wide uppercase">Notebooks</h2>
-        <IconButton size="sm" variant="ghost" onClick={handleCreate} aria-label="New notebook">
+        <h2 className="text-fg-muted text-xs font-semibold tracking-wide uppercase">
+          {t("notebooks.title")}
+        </h2>
+        <IconButton
+          size="sm"
+          variant="ghost"
+          onClick={handleCreate}
+          aria-label={t("notebooks.new")}
+        >
           <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
@@ -423,9 +457,12 @@ export function NotebooksSidebar({
         {notebooks.length === 0 && loadError && (
           <div className="p-3">
             <Alert
-              action={{ label: "Retry", onClick: () => void loadNotebooks({ selectFirst: true }) }}
+              action={{
+                label: t("notes.retry"),
+                onClick: () => void loadNotebooks({ selectFirst: true }),
+              }}
             >
-              Couldn&apos;t load your notebooks.
+              {t("notebooks.loadFailed")}
             </Alert>
           </div>
         )}
@@ -444,7 +481,7 @@ export function NotebooksSidebar({
                 d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
               />
             </svg>
-            <p className="text-fg-subtle text-sm">No notebooks yet. Create one to get started.</p>
+            <p className="text-fg-subtle text-sm">{t("notebooks.empty")}</p>
           </div>
         )}
         <ul className="space-y-0.5 p-2">
@@ -469,7 +506,7 @@ export function NotebooksSidebar({
                       if (e.key === "Escape") closeRename();
                     }}
                     maxLength={MAX_NOTEBOOK_NAME_LENGTH}
-                    aria-label="Notebook name"
+                    aria-label={t("notebooks.name")}
                     aria-invalid={renameError ? true : undefined}
                     aria-describedby={renameError ? RENAME_ERROR_ID : undefined}
                     className={`text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none ${
@@ -514,7 +551,7 @@ export function NotebooksSidebar({
                           : "text-fg-muted"
                       }`}
                     >
-                      {formatNoteCount(notebook.note_count)}
+                      {formatNoteCount(notebook.note_count, i18n)}
                     </span>
                   )}
                   <button
@@ -526,7 +563,7 @@ export function NotebooksSidebar({
                     // A 44 px tap target on a touch-only pointer, with the icon centred in it;
                     // shrink-0 keeps a long notebook name from narrowing it (#899).
                     className="text-fg-subtle hover:text-error rounded p-0.5 opacity-0 transition-all duration-[var(--transition-fast)] group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:inline-flex [@media(hover:none)]:h-11 [@media(hover:none)]:w-11 [@media(hover:none)]:shrink-0 [@media(hover:none)]:items-center [@media(hover:none)]:justify-center [@media(hover:none)]:opacity-100"
-                    aria-label={`Delete ${notebook.name}`}
+                    aria-label={t("notebooks.deleteNamed", { name: notebook.name })}
                   >
                     <svg
                       className="h-3.5 w-3.5"
@@ -566,7 +603,7 @@ export function NotebooksSidebar({
                   if (e.key === "Escape") closeCreate();
                 }}
                 maxLength={MAX_NOTEBOOK_NAME_LENGTH}
-                placeholder="Notebook name"
+                placeholder={t("notebooks.name")}
                 aria-invalid={createError ? true : undefined}
                 aria-describedby={createError ? CREATE_ERROR_ID : undefined}
                 className={`text-fg focus:ring-ring w-full rounded-md border bg-transparent px-2 py-1.5 text-sm transition-colors duration-[var(--transition-fast)] focus:ring-1 focus:outline-none ${
@@ -581,9 +618,11 @@ export function NotebooksSidebar({
 
       {confirmingDeleteId && (
         <ConfirmDialog
-          title={`Delete "${notebooks.find((n) => n.id === confirmingDeleteId)?.name}"?`}
-          confirmLabel="Delete"
-          cancelLabel="Cancel"
+          title={t("notebooks.deleteTitle", {
+            name: `${notebooks.find((n) => n.id === confirmingDeleteId)?.name}`,
+          })}
+          confirmLabel={t("notebooks.delete")}
+          cancelLabel={t("common.cancel")}
           onConfirm={() => confirmDelete(confirmingDeleteId)}
           onCancel={cancelDelete}
           variant="danger"
@@ -591,7 +630,7 @@ export function NotebooksSidebar({
           loading={deleting}
           confirmDisabled={deleteImpact.checking}
         >
-          {deleteImpact.warnTrashedNotes && TRASHED_NOTES_WARNING}
+          {deleteImpact.warnTrashedNotes && t("notebooks.trashedNotesWarning")}
         </ConfirmDialog>
       )}
 
@@ -614,7 +653,7 @@ export function NotebooksSidebar({
                 d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
               />
             </svg>
-            Trash
+            {t("trash.title")}
           </button>
         </div>
       )}

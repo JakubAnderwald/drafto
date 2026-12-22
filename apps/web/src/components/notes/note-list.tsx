@@ -6,6 +6,7 @@ import { displayNoteTitle } from "@/lib/note-title";
 import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { RelativeTime } from "@/components/notes/relative-time";
+import { useTranslation } from "@/hooks/use-translation";
 import type { NoteListPatch } from "@/lib/note-patch";
 
 interface NoteListItem {
@@ -135,6 +136,8 @@ export function NoteList({
   lastNoteUpdate,
   initialNotes: serverNotes,
 }: NoteListProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const cacheKey = `${notebookId}-${refreshTrigger}`;
 
   // Before the first refresh, the layout's prefetched notes are used as they are, on
@@ -214,8 +217,10 @@ export function NoteList({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center justify-between p-3">
-        <h2 className="text-fg-muted text-xs font-semibold tracking-wide uppercase">Notes</h2>
-        <IconButton size="sm" variant="ghost" onClick={onCreateNote} aria-label="New note">
+        <h2 className="text-fg-muted text-xs font-semibold tracking-wide uppercase">
+          {t("notes.title")}
+        </h2>
+        <IconButton size="sm" variant="ghost" onClick={onCreateNote} aria-label={t("notes.new")}>
           <svg
             aria-hidden="true"
             className="h-4 w-4"
@@ -244,7 +249,7 @@ export function NoteList({
               d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V9a2 2 0 012-2h2a2 2 0 012 2v9a2 2 0 01-2 2h-2z"
             />
           </svg>
-          <p className="text-fg-subtle text-sm">No notes yet. Create one to get started.</p>
+          <p className="text-fg-subtle text-sm">{t("notes.empty")}</p>
         </div>
       ) : (
         <nav className="flex-1 overflow-y-auto">
@@ -265,7 +270,9 @@ export function NoteList({
                       : "text-fg hover:bg-bg-muted"
                   }`}
                 >
-                  <p className="truncate text-sm font-medium">{displayNoteTitle(note.title)}</p>
+                  <p className="truncate text-sm font-medium">
+                    {displayNoteTitle(note.title, i18n)}
+                  </p>
                   <p className="text-fg-subtle mt-0.5 flex items-center gap-1 text-xs">
                     <svg
                       aria-hidden="true"
@@ -297,7 +304,9 @@ export function NoteList({
                     // On a touch-only pointer the button grows to a 44 px tap target, anchored
                     // to the row's corner so the icon's centre stays where it is (#899).
                     className="absolute top-2 right-2 opacity-0 transition-opacity duration-[var(--transition-fast)] group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:top-0 [@media(hover:none)]:right-0 [@media(hover:none)]:h-11 [@media(hover:none)]:w-11 [@media(hover:none)]:opacity-100"
-                    aria-label={`Actions for ${displayNoteTitle(note.title)}`}
+                    aria-label={t("notes.actionsFor", {
+                      title: displayNoteTitle(note.title, i18n),
+                    })}
                   >
                     <svg
                       aria-hidden="true"
@@ -334,12 +343,12 @@ export function NoteList({
                         handleDelete(note.id);
                       }}
                     >
-                      Delete
+                      {t("notes.delete")}
                     </DropdownMenuItem>
                   )}
                   {onMoveNote && otherNotebooks.length > 0 && (
                     <>
-                      <DropdownMenuLabel>Move to...</DropdownMenuLabel>
+                      <DropdownMenuLabel>{t("notes.moveTo")}</DropdownMenuLabel>
                       {otherNotebooks.map((nb) => (
                         <DropdownMenuItem
                           key={nb.id}
