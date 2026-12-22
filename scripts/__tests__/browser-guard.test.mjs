@@ -977,15 +977,162 @@ describe("browser-guard: applyPost", () => {
   });
 
   test("a successful tab tool with no Tab Context leaves the tab unknown, i.e. quarantined", () => {
-    const { state, events } = post(
+    // Every tab tool but resize_window reports the tab's page.
+    for (const tool of [
       "computer",
-      { tabId: OWN_TAB, action: "left_click" },
-      [text("Clicked")],
+      "get_page_text",
+      "read_page",
+      "find",
+      "form_input",
+      "read_console_messages",
+      "read_network_requests",
+      "navigate",
+      "tabs_close_mcp",
+      "javascript_tool",
+      "file_upload",
+    ]) {
+      const { state, events } = post(
+        tool,
+        { tabId: OWN_TAB, action: "left_click" },
+        [text("Clicked")],
+        selectedState(),
+      );
+      assert.equal(state.tabs[OWN_TAB], UNKNOWN_URL, tool);
+      assert.deepEqual(events, [{ unknown: OWN_TAB }, { quarantined: OWN_TAB }], tool);
+      assert.equal(
+        pre("computer", { tabId: OWN_TAB, action: "screenshot" }, state).allow,
+        false,
+        tool,
+      );
+    }
+  });
+
+  test("resize_window with no Tab Context keeps the tab's recorded URL (#1006)", () => {
+    const start = selectedState({ [OWN_TAB]: `${PREVIEW}/notes/1` });
+    for (const response of [
+      [text("Successfully resized window containing tab to 800x600 pixels")],
+      [text("Resized\nTab: none")],
+      [],
+    ]) {
+      const { state, events } = post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 800, height: 600 },
+        response,
+        start,
+      );
+      assert.equal(state.tabs[OWN_TAB], `${PREVIEW}/notes/1`);
+      assert.deepEqual(events, [{ kept: OWN_TAB }]);
+      assert.equal(
+        pre("computer", { tabId: OWN_TAB, action: "left_click", coordinate: [1, 1] }, state).allow,
+        true,
+      );
+      assert.equal(pre("get_page_text", { tabId: OWN_TAB }, state).allow, true);
+      assert.equal(pre("resize_window", { tabId: OWN_TAB, width: 1280 }, state).allow, true);
+    }
+  });
+
+  test("resize_window on a neutral page keeps it neutral", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 800, height: 600 },
+      [text("Resized")],
+      selectedState({ [OWN_TAB]: "chrome://newtab/" }),
+    );
+    assert.equal(state.tabs[OWN_TAB], "chrome://newtab/");
+    assert.deepEqual(events, [{ kept: OWN_TAB }]);
+    assert.equal(pre("navigate", { tabId: OWN_TAB, url: `${PREVIEW}/` }, state).allow, true);
+  });
+
+  test("resize_window whose Tab Context shows another origin quarantines the tab", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 800, height: 600 },
+      [
+        text("Resized"),
+        text(tabContext(OWN_TAB, [[OWN_TAB, "Vercel", "https://vercel.com/login"]])),
+      ],
       selectedState(),
     );
-    assert.equal(state.tabs[OWN_TAB], UNKNOWN_URL);
-    assert.deepEqual(events, [{ unknown: OWN_TAB }, { quarantined: OWN_TAB }]);
+    assert.equal(state.tabs[OWN_TAB], "https://vercel.com/login");
+    assert.deepEqual(events, [{ quarantined: OWN_TAB }]);
     assert.equal(pre("computer", { tabId: OWN_TAB, action: "screenshot" }, state).allow, false);
+  });
+
+  test("resize_window with an on-origin Tab Context records it like any tab tool", () => {
+    const { state, events } = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 800, height: 600 },
+      [text("Resized"), text(tabContext(OWN_TAB, [[OWN_TAB, "Note", `${PREVIEW}/notes/2`]]))],
+      selectedState(),
+    );
+    assert.equal(state.tabs[OWN_TAB], `${PREVIEW}/notes/2`);
+    assert.deepEqual(events, []);
+  });
+
+  test("resize_window with a Tab Context the parser rejects leaves the tab unknown", () => {
+    for (const response of [
+      // a changed format
+      [text("Resized"), text(`\n\nTab Context:\n- Tabs:\n  tab ${OWN_TAB} ${PREVIEW}/`)],
+      // a block inside another text block
+      [text(`Resized${tabContext(OWN_TAB, [[OWN_TAB, "Note", `${PREVIEW}/notes/2`]])}`)],
+    ]) {
+      const { state, events } = post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 800, height: 600 },
+        response,
+        selectedState(),
+      );
+      assert.equal(state.tabs[OWN_TAB], UNKNOWN_URL);
+      assert.deepEqual(events, [{ unknown: OWN_TAB }, { quarantined: OWN_TAB }]);
+      assert.equal(pre("resize_window", { tabId: OWN_TAB, width: 1 }, state).allow, false);
+    }
+  });
+
+  test("resize_window with a response the guard can't read leaves the tab unknown", () => {
+    const evil = tabContext(OWN_TAB, [[OWN_TAB, "Evil", "https://evil.example/"]]);
+    for (const response of [
+      { content: evil },
+      text("Resized"),
+      { result: { content: [text("Resized")] } },
+      null,
+      42,
+      [{ type: "resource", resource: { text: evil } }],
+    ]) {
+      const { state, events } = post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 800, height: 600 },
+        response,
+        selectedState(),
+      );
+      assert.equal(state.tabs[OWN_TAB], UNKNOWN_URL, JSON.stringify(response));
+      assert.deepEqual(events, [{ unknown: OWN_TAB }, { quarantined: OWN_TAB }]);
+      assert.equal(pre("get_page_text", { tabId: OWN_TAB }, state).allow, false);
+    }
+  });
+
+  test("resize_window on a tab the session doesn't own changes nothing", () => {
+    const start = selectedState();
+    for (const input of [{ tabId: 555 }, { tabId: "x" }, {}]) {
+      const { state, events } = post("resize_window", input, [text("Resized")], start);
+      assert.deepEqual(state.tabs, start.tabs);
+      assert.deepEqual(events, []);
+    }
+  });
+
+  test("resize_window keeps a quarantined tab quarantined", () => {
+    // pre refuses resize_window on such a tab; were it ever to run, the
+    // kept URL is still the off-origin one.
+    for (const url of [UNKNOWN_URL, AMBIGUOUS_URL, "https://evil.example/"]) {
+      const { state, events } = post(
+        "resize_window",
+        { tabId: OWN_TAB, width: 800, height: 600 },
+        [text("Resized")],
+        selectedState({ [OWN_TAB]: url }),
+      );
+      assert.equal(state.tabs[OWN_TAB], url);
+      assert.deepEqual(events, [{ kept: OWN_TAB }]);
+      assert.equal(pre("computer", { tabId: OWN_TAB, action: "screenshot" }, state).allow, false);
+    }
   });
 
   test("two listings that disagree about a tab make it ambiguous", () => {
@@ -1137,6 +1284,51 @@ describe("browser-guard: quarantine, end to end through decidePre/applyPost", ()
       st,
     ).state;
     assert.equal(pre("get_page_text", { tabId: OWN_TAB }, st).allow, true);
+  });
+
+  test("a resize on an on-origin tab leaves the next call allowed, no navigate in between (#1006)", () => {
+    let st = selectedState({ [OWN_TAB]: `${PREVIEW}/notes/1` });
+    assert.equal(pre("resize_window", { tabId: OWN_TAB, width: 390, height: 844 }, st).allow, true);
+    st = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 390, height: 844 },
+      [text("Successfully resized window containing tab to 390x844 pixels")],
+      st,
+    ).state;
+    assert.equal(
+      pre("computer", { tabId: OWN_TAB, action: "left_click", coordinate: [5, 5] }, st).allow,
+      true,
+    );
+    st = post(
+      "computer",
+      { tabId: OWN_TAB, action: "left_click" },
+      [
+        text("Clicked at (5, 5)"),
+        text(tabContext(OWN_TAB, [[OWN_TAB, "Note", `${PREVIEW}/notes/1`]])),
+      ],
+      st,
+    ).state;
+    assert.equal(st.tabs[OWN_TAB], `${PREVIEW}/notes/1`);
+    assert.equal(pre("get_page_text", { tabId: OWN_TAB }, st).allow, true);
+  });
+
+  test("a tab that drifted off-origin is still refused resize_window, and a resize doesn't clear it", () => {
+    let st = post(
+      "computer",
+      { tabId: OWN_TAB, action: "left_click" },
+      [text("Clicked"), text(tabContext(OWN_TAB, [[OWN_TAB, "GitHub", "https://github.com/"]]))],
+      selectedState({ [OWN_TAB]: `${PREVIEW}/notes` }),
+    ).state;
+    const refused = pre("resize_window", { tabId: OWN_TAB, width: 800, height: 600 }, st);
+    assert.equal(refused.allow, false);
+    assert.match(refused.reason, /has left the allowed origin/);
+    st = post(
+      "resize_window",
+      { tabId: OWN_TAB, width: 800, height: 600 },
+      [text("Resized")],
+      st,
+    ).state;
+    assert.equal(pre("computer", { tabId: OWN_TAB, action: "screenshot" }, st).allow, false);
   });
 });
 
@@ -1527,6 +1719,32 @@ describe("browser-guard CLI: config → settings → hooks → verify", () => {
       .split("\n")
       .at(-1);
     assert.match(last, /copyFailed/);
+  });
+
+  test("pre/post: a resize keeps the tab on its page, so the next call runs (#1006)", () => {
+    assert.equal(state().tabs[OWN_TAB], `${PREVIEW}/login`);
+    assert.equal(preHook("resize_window", { tabId: OWN_TAB, width: 390, height: 844 }).status, 0);
+    const r = postHook("resize_window", { tabId: OWN_TAB, width: 390, height: 844 }, [
+      text("Successfully resized window containing tab to 390x844 pixels"),
+    ]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(state().tabs[OWN_TAB], `${PREVIEW}/login`);
+    const last = JSON.parse(
+      readFileSync(join(dirs.log, `${SID}.jsonl`), "utf8")
+        .trim()
+        .split("\n")
+        .at(-1),
+    );
+    assert.equal(last.event, "post");
+    assert.equal(last.tool, T("resize_window"));
+    assert.deepEqual(last.events, [{ kept: OWN_TAB }]);
+    assert.deepEqual(
+      readdirSync(dirs.state).filter((n) => n.endsWith(".inflight")),
+      [],
+    );
+    const next = preHook("computer", { tabId: OWN_TAB, action: "screenshot" });
+    assert.equal(next.status, 0, next.stderr);
+    assert.equal(preHook("get_page_text", { tabId: OWN_TAB }).status, 0);
   });
 
   test("pre/post: a tab that drifts off the allowlist is quarantined", () => {

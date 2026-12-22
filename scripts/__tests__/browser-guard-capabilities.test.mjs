@@ -11,6 +11,7 @@ import {
   RUNNER_TOOLS,
   allowedToolsArg,
   alwaysDeny,
+  applyPost,
   bashVerdict,
   buildGuardSettings,
   decidePre,
@@ -231,6 +232,31 @@ describe("javascript_tool", () => {
       state,
     });
     assert.equal(d.allow, false);
+  });
+
+  // #986's verify run: a javascript_tool call right after a resize was
+  // refused as "the guard could not confirm which page it is on" (#1006).
+  test("is allowed right after a resize of an on-origin tab", () => {
+    const input = { tabId: OWN_TAB, width: 390, height: 844 };
+    assert.equal(decidePre({ tool: T("resize_window"), input, config, state }).allow, true);
+    const after = applyPost({
+      tool: T("resize_window"),
+      input,
+      responseBlocks: [
+        { type: "text", text: "Successfully resized window containing tab to 390x844 pixels" },
+      ],
+      config,
+      state,
+    });
+    assert.deepEqual(after.events, [{ kept: OWN_TAB }]);
+    assert.equal(after.state.tabs[OWN_TAB], `${PREVIEW}/notes`);
+    const d = decidePre({
+      tool: T("javascript_tool"),
+      input: { tabId: OWN_TAB, text: "location.pathname", action: "javascript_exec" },
+      config,
+      state: after.state,
+    });
+    assert.equal(d.allow, true, d.reason);
   });
 
   for (const code of [
