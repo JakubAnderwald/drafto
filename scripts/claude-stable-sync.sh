@@ -38,6 +38,9 @@ set -euo pipefail
 
 SRC_LINK="${CLAUDE_STABLE_SRC:-$HOME/.local/bin/claude}"
 DEST_DIR="${CLAUDE_STABLE_DIR:-$HOME/.local/share/claude-stable/bin}"
+# Absolute, because the bundle symlink's target is built from it. The script
+# works from $HOME, so that is what a relative path means here.
+[[ "$DEST_DIR" == /* ]] || DEST_DIR="$HOME/$DEST_DIR"
 CODESIGN="${CLAUDE_STABLE_CODESIGN:-/usr/bin/codesign}"
 BUNDLES_DIR="$(dirname "$DEST_DIR")/bundles"
 EXPECTED_ID="com.anthropic.claude-code"
@@ -78,26 +81,34 @@ umask 022
 IN_BUNDLE="Contents/MacOS/claude"
 current=$(readlink "$dest" 2>/dev/null || true) # empty for a bare file
 
-# Points $dest at the verified $tmp, then removes copies superseded over seven
-# days ago. $1: the bundle copy now in use, or empty for a bare file.
+live_copy="${current%/*.app/"$IN_BUNDLE"}"      # its bundles/<copy> directory
+
+# Copies superseded over seven days ago go first, on every run: expiry then
+# doesn't wait for the next release, and the space is free before a new copy.
+# A failed cleanup never holds back the sync.
+if [[ -d "$BUNDLES_DIR" ]]; then
+  # -mmin, not -mtime: BSD and GNU find round days differently.
+  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$live_copy" -mmin +10080 \
+    -exec rm -rf {} + || log "could not remove every expired copy in $BUNDLES_DIR; continuing"
+fi
+
+# Points $dest at the verified $tmp.
 activate() {
   # The seven days start when a copy is superseded, not when it was made.
-  if [[ "$current" == "$BUNDLES_DIR"/* && -e "$current" ]]; then
-    touch "${current%/*.app/"$IN_BUNDLE"}"
+  if [[ "$current" == "$BUNDLES_DIR"/* && -d "$live_copy" ]]; then
+    touch "$live_copy"
   fi
   # Cleared before the rename: a run stopped right after it must not delete
   # the copy it just made live. One stopped before it leaves a copy to expire.
   new_copy=""
   mv -f "$tmp" "$dest"
-  [[ -d "$BUNDLES_DIR" ]] || return 0
-  # -mmin, not -mtime: BSD and GNU find round days differently.
-  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$1" -mmin +10080 -exec rm -rf {} +
 }
 
 if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
   src_app="${src%/"$IN_BUNDLE"}"
   # The whole bundle, not just the executable: a damaged copy is replaced too.
-  if [[ -n "$current" ]] && diff -rq "$src_app" "${current%/"$IN_BUNDLE"}" >/dev/null 2>&1; then
+  # -x is what prefer_stable_claude tests before it uses the copy.
+  if [[ -n "$current" && -x "$dest" ]] && diff -rq "$src_app" "${current%/"$IN_BUNDLE"}" >/dev/null 2>&1; then
     exit 0 # already current: the common case, kept silent
   fi
   mkdir -p "$DEST_DIR" "$BUNDLES_DIR"
@@ -110,9 +121,9 @@ if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
     exit 1
   fi
   ln -s "$app/$IN_BUNDLE" "$tmp"
-  activate "$new_copy"
+  activate
 else
-  if [[ -f "$dest" && ! -L "$dest" ]] && cmp -s "$src" "$dest"; then
+  if [[ -f "$dest" && ! -L "$dest" && -x "$dest" ]] && cmp -s "$src" "$dest"; then
     exit 0 # already current: the common case, kept silent
   fi
   mkdir -p "$DEST_DIR"
@@ -122,6 +133,6 @@ else
     log "REFUSED the copy of $src: its signature did not verify; keeping the current copy"
     exit 1
   fi
-  activate ""
+  activate
 fi
 log "synced $src -> $dest"

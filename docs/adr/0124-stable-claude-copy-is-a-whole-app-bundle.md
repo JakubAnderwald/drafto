@@ -25,7 +25,7 @@ ADR-0115 left open whether a path grant survives replacing the file. It did: the
 
 1. **Copy the whole `claude.app`.** When the installer's claude resolves into an app bundle, the sync copies the bundle to `~/.local/share/claude-stable/bundles/<timestamp>.<pid>/claude.app`, verifies the copy against ADR-0115's fixed requirement, and atomically points the symlink `~/.local/share/claude-stable/bin/claude` at its executable. Every job keeps using the same path.
 2. **"Already current" compares the whole bundle**, so a copy with any changed file is replaced.
-3. **A superseded copy stays for seven days**, counted from when it was superseded, because an unattended claude may still be running from it, and a waiting prompt has held one for 59 h. A later sync removes it.
+3. **A superseded copy stays for seven days**, counted from when it was superseded, because an unattended claude may still be running from it, and a waiting prompt has held one for 59 h. Every sync run removes the expired ones first, also when there is nothing to copy.
 4. **A bare executable is still copied to `bin/claude` itself**, since its grant is kept per path.
 
 ## Consequences

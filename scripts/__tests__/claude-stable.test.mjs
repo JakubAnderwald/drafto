@@ -391,6 +391,57 @@ describe("claude-stable-sync.sh with an app-bundle build", () => {
     assert.equal(readdirSync(bundles).length, 3, "only the expired copy is gone");
   });
 
+  it("removes expired copies on a run with nothing to sync, and never the live one", () => {
+    install("2.1.354");
+    syncOk();
+    const old = currentCopy();
+    install("2.1.355");
+    syncOk();
+    age(old, 8);
+    age(currentCopy(), 30);
+    assert.equal(syncOk().stdout, "");
+    assert.equal(existsSync(old), false);
+    assert.equal(readFileSync(dest, "utf8"), "build-2.1.355");
+  });
+
+  it("still syncs, and says so, when an expired copy can't be removed", () => {
+    install("2.1.354");
+    syncOk();
+    const old = currentCopy();
+    install("2.1.355");
+    syncOk();
+    age(old, 8);
+    install("2.1.356");
+    const stub = join(dir, "stub");
+    mkdirSync(stub);
+    writeFileSync(join(stub, "find"), "#!/bin/bash\nexit 1\n");
+    chmodSync(join(stub, "find"), 0o755);
+    const r = run({ PATH: `${stub}:${process.env.PATH}` });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /could not remove every expired copy/);
+    assert.match(r.stdout, /synced /);
+    assert.equal(readFileSync(dest, "utf8"), "build-2.1.356");
+  });
+
+  it("makes a fresh copy when the current one lost its execute permission", () => {
+    install("2.1.355");
+    syncOk();
+    const damaged = currentCopy();
+    chmodSync(dest, 0o644);
+    syncOk();
+    assert.notEqual(currentCopy(), damaged);
+    assert.equal(statSync(dest).mode & 0o111, 0o111);
+  });
+
+  it("links to an absolute path when CLAUDE_STABLE_DIR is relative (to $HOME)", () => {
+    install("2.1.355");
+    const r = run({ CLAUDE_STABLE_DIR: "stable/bin" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const link = join(home, "stable", "bin", "claude");
+    assert.ok(readlinkSync(link).startsWith(`${home}/stable/bundles/`), readlinkSync(link));
+    assert.equal(readFileSync(link, "utf8"), "build-2.1.355");
+  });
+
   it("refuses a copy that fails the requirement, keeps the current one, leaves no debris", () => {
     install("2.1.354");
     syncOk();
