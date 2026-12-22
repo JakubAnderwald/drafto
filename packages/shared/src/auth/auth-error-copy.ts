@@ -1,14 +1,13 @@
-import { INVALID_EMAIL_MESSAGE } from "./email";
+import { en } from "../i18n/messages/en";
+import { englishTranslator, type Translator } from "../i18n/translator";
 import type { AuthField } from "./credentials";
 
-export const INVALID_CREDENTIALS_MESSAGE = "Email or password is incorrect.";
-export const USER_ALREADY_EXISTS_MESSAGE =
-  "An account with this email already exists. Log in instead.";
-export const EMAIL_NOT_CONFIRMED_MESSAGE =
-  "Confirm your email address first: open the link we sent you, then log in.";
-export const AUTH_RATE_LIMITED_MESSAGE = "Too many attempts. Please wait a minute and try again.";
-export const WEAK_PASSWORD_MESSAGE = "Choose a stronger password.";
-export const AUTH_GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+export const INVALID_CREDENTIALS_MESSAGE = en["auth.invalidCredentials"];
+export const USER_ALREADY_EXISTS_MESSAGE = en["auth.userExists"];
+export const EMAIL_NOT_CONFIRMED_MESSAGE = en["auth.emailNotConfirmed"];
+export const AUTH_RATE_LIMITED_MESSAGE = en["auth.rateLimited"];
+export const WEAK_PASSWORD_MESSAGE = en["auth.weakPassword"];
+export const AUTH_GENERIC_ERROR_MESSAGE = en["errors.generic"];
 
 /** The parts of a Supabase `AuthError` (or any error) the copy depends on. */
 export interface AuthErrorLike {
@@ -47,13 +46,18 @@ function isAboutEmail(message: string): boolean {
  * only the message. An unknown error keeps its own message, so nothing is hidden; the result is
  * never empty.
  */
-export function describeAuthError(error: AuthErrorLike | null | undefined): AuthErrorCopy {
+export function describeAuthError(
+  error: AuthErrorLike | null | undefined,
+  i18n: Translator = englishTranslator,
+): AuthErrorCopy {
   const raw = error?.message?.trim() ?? "";
+  // Supabase only writes English, so its own text is shown to English readers alone.
+  const shown = i18n.locale === "en" ? raw : "";
   const message = raw.toLowerCase();
   const code = error?.code ?? "";
 
   if (RATE_LIMIT_CODES.has(code) || error?.status === 429 || message.includes("rate limit")) {
-    return { message: AUTH_RATE_LIMITED_MESSAGE };
+    return { message: i18n.t("auth.rateLimited") };
   }
 
   if (
@@ -62,7 +66,7 @@ export function describeAuthError(error: AuthErrorLike | null | undefined): Auth
     message.includes("invalid format") ||
     (code === "validation_failed" && isAboutEmail(message))
   ) {
-    return { message: INVALID_EMAIL_MESSAGE, field: "email" };
+    return { message: i18n.t("auth.emailInvalid"), field: "email" };
   }
 
   // GoTrue also sends `validation_failed` for a missing password ("Signup requires a valid
@@ -70,21 +74,21 @@ export function describeAuthError(error: AuthErrorLike | null | undefined): Auth
   // belong under a field; the rest keep their own message in the banner.
   if (code === "validation_failed") {
     if (message.includes("password")) {
-      return { message: raw, field: "password" };
+      return { message: shown || i18n.t("auth.weakPassword"), field: "password" };
     }
-    return { message: raw || AUTH_GENERIC_ERROR_MESSAGE };
+    return { message: shown || i18n.t("errors.generic") };
   }
 
   if (code === "invalid_credentials" || message.includes("invalid login credentials")) {
-    return { message: INVALID_CREDENTIALS_MESSAGE };
+    return { message: i18n.t("auth.invalidCredentials") };
   }
 
   if (code === "weak_password" || /password should (?:be|contain)/.test(message)) {
     const minLength = /at least (\d+) characters/.exec(message)?.[1];
     if (minLength) {
-      return { message: `Password must be at least ${minLength} characters.`, field: "password" };
+      return { message: i18n.t("auth.passwordTooShort", { min: minLength }), field: "password" };
     }
-    return { message: raw || WEAK_PASSWORD_MESSAGE, field: "password" };
+    return { message: shown || i18n.t("auth.weakPassword"), field: "password" };
   }
 
   if (
@@ -92,12 +96,16 @@ export function describeAuthError(error: AuthErrorLike | null | undefined): Auth
     code === "email_exists" ||
     message.includes("user already registered")
   ) {
-    return { message: USER_ALREADY_EXISTS_MESSAGE };
+    return { message: i18n.t("auth.userExists") };
+  }
+
+  if (code === "same_password") {
+    return { message: shown || i18n.t("auth.samePassword") };
   }
 
   if (code === "email_not_confirmed" || message.includes("email not confirmed")) {
-    return { message: EMAIL_NOT_CONFIRMED_MESSAGE };
+    return { message: i18n.t("auth.emailNotConfirmed") };
   }
 
-  return { message: raw || AUTH_GENERIC_ERROR_MESSAGE };
+  return { message: shown || i18n.t("errors.generic") };
 }

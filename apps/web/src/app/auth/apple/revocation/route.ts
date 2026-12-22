@@ -6,6 +6,7 @@
 // The code is a credential until the server redeems it: nothing here logs, reports or echoes
 // a field value. Public in the middleware, because Apple's cross-site POST carries no session.
 import { NextResponse, type NextRequest } from "next/server";
+import type { Translator } from "@drafto/shared";
 import {
   APPLE_RELAY_PRIVATE_HEADERS,
   appleRevocationDeepLink,
@@ -13,27 +14,26 @@ import {
   readAppleRevocationRelayForm,
   renderAppleRevocationRelayPage,
 } from "@/lib/apple/revocation-relay";
+import { requestLocale, translatorFor } from "@/lib/i18n/server";
 
-const INVALID_COPY =
-  "This Sign in with Apple answer could not be read. Go back to Drafto and try deleting your account again.";
-
-function invalidResponse(): Response {
-  return new Response(INVALID_COPY, {
+function invalidResponse({ t }: Translator): Response {
+  return new Response(t("relay.invalid"), {
     status: 400,
     headers: { ...APPLE_RELAY_PRIVATE_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
   });
 }
 
 export async function POST(request: NextRequest): Promise<Response> {
+  const i18n = translatorFor(requestLocale(request.headers));
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return invalidResponse();
+    return invalidResponse(i18n);
   }
 
   const relay = readAppleRevocationRelayForm(form);
-  if (!relay) return invalidResponse();
+  if (!relay) return invalidResponse(i18n);
 
   const deepLink = appleRevocationDeepLink(relay);
   if (relay.platform === "android") {
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     });
   }
 
-  return new Response(renderAppleRevocationRelayPage(deepLink), {
+  return new Response(renderAppleRevocationRelayPage(deepLink, i18n), {
     status: 200,
     headers: appleRevocationRelayPageHeaders(),
   });

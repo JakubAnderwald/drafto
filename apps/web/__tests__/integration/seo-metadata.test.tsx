@@ -1,14 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { Metadata } from "next";
 import { metadata as authGroupMetadata } from "@/app/(auth)/layout";
-import LoginLayout, { metadata as loginMetadata } from "@/app/(auth)/login/layout";
-import SignupLayout, { metadata as signupMetadata } from "@/app/(auth)/signup/layout";
+import LoginLayout, { generateMetadata as loginGenerateMetadata } from "@/app/(auth)/login/layout";
+import SignupLayout, {
+  generateMetadata as signupGenerateMetadata,
+} from "@/app/(auth)/signup/layout";
 import { metadata as privacyMetadata } from "@/app/privacy/page";
 import { metadata as supportMetadata } from "@/app/support/page";
 import { metadata as accountDeleteMetadata } from "@/app/account/delete/page";
 import { metadata as landingMetadata } from "@/app/welcome/page";
 import { INDEXED_PATHS } from "@/lib/site";
+
+const requestHeaders = vi.hoisted(() => ({ current: new Headers() }));
+
+vi.mock("next/headers", () => ({ headers: async () => requestHeaders.current }));
+
+const loginMetadata = await loginGenerateMetadata();
+const signupMetadata = await signupGenerateMetadata();
 
 // The landing page lives at /welcome but only answers at `/` (middleware rewrites signed-out
 // `/` to it and redirects /welcome to `/`), so `/` is its canonical.
@@ -41,6 +50,16 @@ describe("SEO metadata", () => {
   it("/signup opts back into indexing with its own title", () => {
     expect(signupMetadata.robots).toEqual({ index: true, follow: true });
     expect(signupMetadata.title).toBe("Sign up — Drafto");
+  });
+
+  it("titles the auth pages in Polish when Polish is chosen", async () => {
+    requestHeaders.current = new Headers({ cookie: "drafto_lang=pl" });
+    try {
+      expect((await loginGenerateMetadata()).title).toBe("Logowanie — Drafto");
+      expect((await signupGenerateMetadata()).title).toBe("Rejestracja — Drafto");
+    } finally {
+      requestHeaders.current = new Headers();
+    }
   });
 
   // Google folded the thin login form into `/` despite its self-canonical (ADR-0059).

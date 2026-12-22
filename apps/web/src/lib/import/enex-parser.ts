@@ -1,3 +1,4 @@
+import { ImportError } from "@/lib/import/import-error";
 import type { EnexNote, EnexResource, EnexTask } from "@/lib/import/types";
 
 /**
@@ -10,7 +11,7 @@ export function parseEnexFile(xmlString: string): EnexNote[] {
 
   const parseError = doc.querySelector("parsererror");
   if (parseError) {
-    throw new Error("Invalid .enex file: XML parsing failed");
+    throw new ImportError(({ t }) => t("import.enexInvalidFile"));
   }
 
   const noteElements = doc.querySelectorAll("note");
@@ -31,11 +32,11 @@ export function parseEnexFile(xmlString: string): EnexNote[] {
 export function parseNoteFragment(noteXml: string): EnexNote {
   const doc = new DOMParser().parseFromString(noteXml, "text/xml");
   if (doc.querySelector("parsererror")) {
-    throw new Error("Invalid .enex note: XML parsing failed");
+    throw new ImportError(({ t }) => t("import.enexInvalidNote"));
   }
   const noteEl = doc.querySelector("note");
   if (!noteEl) {
-    throw new Error("Invalid .enex note: <note> element missing");
+    throw new ImportError(({ t }) => t("import.enexNoteMissing"));
   }
   return parseNoteElement(noteEl);
 }

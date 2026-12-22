@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
   MIN_PASSWORD_LENGTH,
-  SIGNUP_CONFIRMATION_SENT,
   describeAuthError,
   hasFieldErrors,
   validateCredentials,
@@ -18,8 +17,11 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { FieldError } from "@/components/auth/field-error";
+import { useTranslation } from "@/hooks/use-translation";
 
 export default function SignupPage() {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +45,7 @@ export default function SignupPage() {
     // The form is `noValidate`, so this check runs instead of the browser's own: it reports both
     // fields at once, in Drafto's words, and a malformed address never reaches Supabase
     // (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "signup");
+    const validation = validateCredentials({ email, password }, "signup", i18n);
     showFieldErrors(validation);
     if (hasFieldErrors(validation)) return;
 
@@ -64,7 +66,7 @@ export default function SignupPage() {
       });
 
       if (signUpError) {
-        const copy = describeAuthError(signUpError);
+        const copy = describeAuthError(signUpError, i18n);
         if (copy.field) showFieldErrors({ [copy.field]: copy.message });
         else setError(copy.message);
         return;
@@ -86,14 +88,14 @@ export default function SignupPage() {
   if (sentTo) {
     return (
       <div className="text-center" data-testid="signup-check-email">
-        <h1 className="text-fg mb-4 text-2xl font-bold">Check Your Email</h1>
+        <h1 className="text-fg mb-4 text-2xl font-bold">{t("auth.checkEmailTitle")}</h1>
         <p className="text-fg mb-2 font-semibold break-all">{sentTo}</p>
-        <p className="text-fg-muted mb-6">{SIGNUP_CONFIRMATION_SENT}</p>
+        <p className="text-fg-muted mb-6">{t("auth.signupConfirmationSent")}</p>
         <Link
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </div>
     );
@@ -101,11 +103,11 @@ export default function SignupPage() {
 
   return (
     <>
-      <h1 className="text-fg mb-6 text-center text-2xl font-bold">Create Account</h1>
+      <h1 className="text-fg mb-6 text-center text-2xl font-bold">{t("auth.signupTitle")}</h1>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
-          <Label htmlFor="email">Email</Label>
+          <Label htmlFor="email">{t("auth.email")}</Label>
           <Input
             ref={emailRef}
             id="email"
@@ -117,7 +119,7 @@ export default function SignupPage() {
               setEmail(e.target.value);
               setFieldErrors((current) => ({ ...current, email: undefined }));
             }}
-            placeholder="you@example.com"
+            placeholder={t("auth.emailPlaceholder")}
             className="mt-1"
             error={Boolean(fieldErrors.email)}
             aria-invalid={fieldErrors.email ? true : undefined}
@@ -127,7 +129,7 @@ export default function SignupPage() {
         </div>
 
         <div>
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password">{t("auth.password")}</Label>
           <PasswordInput
             ref={passwordRef}
             id="password"
@@ -140,7 +142,7 @@ export default function SignupPage() {
               setPassword(e.target.value);
               setFieldErrors((current) => ({ ...current, password: undefined }));
             }}
-            placeholder="Min. 6 characters"
+            placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             wrapperClassName="mt-1"
             error={Boolean(fieldErrors.password)}
             aria-invalid={fieldErrors.password ? true : undefined}
@@ -156,19 +158,19 @@ export default function SignupPage() {
         )}
 
         <Button type="submit" loading={loading} className="w-full">
-          {loading ? "Creating account..." : "Sign up"}
+          {loading ? t("auth.signingUp") : t("auth.signup")}
         </Button>
       </form>
 
       <OAuthButtons />
 
       <p className="text-fg-muted mt-4 text-center text-sm">
-        Already have an account?{" "}
+        {t("auth.haveAccount")}{" "}
         <Link
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
-          Log in
+          {t("auth.login")}
         </Link>
       </p>
     </>

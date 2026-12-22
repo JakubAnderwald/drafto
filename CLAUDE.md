@@ -157,6 +157,10 @@ All UI code must use the design system defined in `apps/web/src/app/globals.css`
 - Mobile + desktop (`apps/{mobile,desktop}/eslint.config.mjs`) — blocks numeric `fontSize` literals and hex color strings assigned to `color`/`backgroundColor`/`borderColor` inside `src/`, `app/`, and `components/`.
 - Suppress legitimate exceptions with `// eslint-disable-next-line no-restricted-syntax -- <reason>` and explain why (e.g. an emoji glyph sized as a visual, not typography). See `docs/features/design-system.md` → "Lint guardrails" for the full rule set.
 
+## Localization
+
+User-facing text lives in the shared catalogue, in English **and** Polish: `packages/shared/src/i18n/messages/{en,pl}/`. On the web, show it with `t("…")` from `useTranslation()` (client) or `getTranslator()` (server). A missing Polish text fails `pnpm typecheck`, and literal text in JSX fails lint. Never translate a stored value (`Untitled`, `Notes`) or an API/MCP response. How-to, glossary and which screens are still English: [`docs/features/localization.md`](./docs/features/localization.md).
+
 ## Testing Requirements
 
 Every feature needs unit tests (`__tests__/unit/`), integration tests (`__tests__/integration/`), and E2E tests (`e2e/`). The full per-platform matrix of commands lives in [`docs/architecture/testing.md`](./docs/architecture/testing.md).

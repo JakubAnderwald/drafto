@@ -8,8 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FieldError } from "@/components/auth/field-error";
+import { Message } from "@/components/i18n/message";
+import { useTranslation } from "@/hooks/use-translation";
 
 export default function ForgotPasswordPage() {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
@@ -27,7 +31,7 @@ export default function ForgotPasswordPage() {
     setError(null);
 
     // An empty or malformed address is refused here, under the field (PrimeTestLab 11035 M-02).
-    const invalid = validateEmailField(email);
+    const invalid = validateEmailField(email, i18n);
     if (invalid) {
       showEmailError(invalid);
       return;
@@ -42,7 +46,7 @@ export default function ForgotPasswordPage() {
       });
 
       if (resetError) {
-        const copy = describeAuthError(resetError);
+        const copy = describeAuthError(resetError, i18n);
         if (copy.field === "email") showEmailError(copy.message);
         else setError(copy.message);
         return;
@@ -50,7 +54,8 @@ export default function ForgotPasswordPage() {
 
       setSuccess(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send reset link");
+      const failed = t("auth.resetLinkFailed");
+      setError(i18n.locale === "en" && err instanceof Error ? err.message : failed);
     } finally {
       setLoading(false);
     }
@@ -59,17 +64,18 @@ export default function ForgotPasswordPage() {
   if (success) {
     return (
       <div className="text-center">
-        <h1 className="text-fg mb-4 text-2xl font-bold">Check Your Email</h1>
+        <h1 className="text-fg mb-4 text-2xl font-bold">{t("auth.checkEmailTitle")}</h1>
         <p className="text-fg-muted mb-6">
-          We&apos;ve sent a password reset link to{" "}
-          <strong className="text-fg">{email.trim()}</strong>. Check your inbox and follow the link
-          to reset your password.
+          <Message
+            id="auth.resetLinkSent"
+            values={{ email: <strong className="text-fg">{email.trim()}</strong> }}
+          />
         </p>
         <Link
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </div>
     );
@@ -77,11 +83,11 @@ export default function ForgotPasswordPage() {
 
   return (
     <>
-      <h1 className="text-fg mb-6 text-center text-2xl font-bold">Forgot Password</h1>
+      <h1 className="text-fg mb-6 text-center text-2xl font-bold">{t("auth.forgotTitle")}</h1>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
-          <Label htmlFor="email">Email</Label>
+          <Label htmlFor="email">{t("auth.email")}</Label>
           <Input
             ref={emailRef}
             id="email"
@@ -93,7 +99,7 @@ export default function ForgotPasswordPage() {
               setEmail(e.target.value);
               setEmailError(undefined);
             }}
-            placeholder="you@example.com"
+            placeholder={t("auth.emailPlaceholder")}
             className="mt-1"
             error={Boolean(emailError)}
             aria-invalid={emailError ? true : undefined}
@@ -109,7 +115,7 @@ export default function ForgotPasswordPage() {
         )}
 
         <Button type="submit" loading={loading} className="w-full">
-          {loading ? "Sending..." : "Send reset link"}
+          {loading ? t("auth.sending") : t("auth.sendResetLink")}
         </Button>
       </form>
 
@@ -118,7 +124,7 @@ export default function ForgotPasswordPage() {
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </p>
     </>

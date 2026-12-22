@@ -4,8 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import * as Sentry from "@sentry/nextjs";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useTranslation } from "@/hooks/use-translation";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { downloadBlob, filenameFromContentDisposition } from "@/lib/export/download-blob";
+import type { Translator } from "@drafto/shared";
 import type { ExportNotebookListResponse, ExportNotebookSummary } from "@/lib/api/export-types";
 
 interface ExportEvernoteDialogProps {
@@ -14,7 +17,15 @@ interface ExportEvernoteDialogProps {
 
 type DialogStatus = "loading" | "ready" | "exporting" | "done" | "error";
 
+/** What to show for a request that never got an answer. The browser's own reason is English. */
+function describeRequestError(err: unknown, i18n: Translator): string {
+  const body = err instanceof Error ? { error: err.message } : null;
+  return describeApiError(body, i18n.t("transfer.networkError"), i18n);
+}
+
 export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [status, setStatus] = useState<DialogStatus>("loading");
   const [notebooks, setNotebooks] = useState<ExportNotebookSummary[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -29,7 +40,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
         if (!res.ok) {
           if (!cancelled) {
             setStatus("error");
-            setErrorMessage("Failed to load notebooks");
+            setErrorMessage(t("export.loadNotebooksFailed"));
           }
           return;
         }
@@ -44,7 +55,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
         Sentry.captureException(err, { tags: { feature: "export-evernote", op: "load" } });
         if (!cancelled) {
           setStatus("error");
-          setErrorMessage(err instanceof Error ? err.message : "Network error");
+          setErrorMessage(describeRequestError(err, i18n));
         }
       }
     };
@@ -52,7 +63,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [i18n, t]);
 
   const toggle = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -84,15 +95,14 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
       if (handleAuthError(res)) return;
       if (!res.ok) {
         const text = await res.text();
-        let msg = `Export failed (${res.status})`;
+        let body: unknown = null;
         try {
-          const parsed = JSON.parse(text) as { error?: string };
-          if (parsed.error) msg = parsed.error;
+          body = JSON.parse(text);
         } catch {
           // Non-JSON error body — keep the default status-based message.
         }
         setStatus("error");
-        setErrorMessage(msg);
+        setErrorMessage(describeApiError(body, t("export.failed", { status: res.status }), i18n));
         return;
       }
       const filename =
@@ -104,9 +114,9 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
     } catch (err) {
       Sentry.captureException(err, { tags: { feature: "export-evernote", op: "export" } });
       setStatus("error");
-      setErrorMessage(err instanceof Error ? err.message : "Network error");
+      setErrorMessage(describeRequestError(err, i18n));
     }
-  }, [selectedIds, notebooks]);
+  }, [selectedIds, notebooks, i18n, t]);
 
   const totalSelectedNotes = useMemo(
     () => notebooks.filter((n) => selectedIds.has(n.id)).reduce((sum, n) => sum + n.noteCount, 0),
@@ -121,40 +131,42 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
       data-testid="export-dialog"
     >
       <div className="bg-bg mx-4 w-full max-w-md rounded-xl p-6 shadow-lg">
-        <h2 className="text-fg mb-4 text-lg font-semibold">Export to Evernote</h2>
+        <h2 className="text-fg mb-4 text-lg font-semibold">{t("export.evernoteTitle")}</h2>
 
         {status === "loading" && (
           <p className="text-fg-muted text-sm" data-testid="export-loading">
-            Loading notebooks…
+            {t("export.loadingNotebooks")}
           </p>
         )}
 
         {status !== "loading" && (
           <>
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex gap-2">
                 <Button
                   size="sm"
                   variant="ghost"
+                  className="whitespace-nowrap"
                   onClick={selectAll}
                   disabled={isProcessing || notebooks.length === 0}
                   data-testid="export-select-all"
                 >
-                  Select all
+                  {t("export.selectAll")}
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
+                  className="whitespace-nowrap"
                   onClick={deselectAll}
                   disabled={isProcessing || selectedIds.size === 0}
                   data-testid="export-deselect-all"
                 >
-                  Deselect all
+                  {t("export.deselectAll")}
                 </Button>
               </div>
               <span className="text-fg-muted text-xs" data-testid="export-counts">
-                {selectedIds.size} notebook{selectedIds.size === 1 ? "" : "s"} ·{" "}
-                {totalSelectedNotes} note{totalSelectedNotes === 1 ? "" : "s"}
+                {t("export.notebookCount", { count: selectedIds.size })} ·{" "}
+                {t("notebooks.noteCount", { count: totalSelectedNotes })}
               </span>
             </div>
 
@@ -163,7 +175,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
               data-testid="export-notebook-list"
             >
               {notebooks.length === 0 ? (
-                <p className="text-fg-muted p-3 text-sm">No notebooks to export.</p>
+                <p className="text-fg-muted p-3 text-sm">{t("export.noNotebooks")}</p>
               ) : (
                 <ul>
                   {notebooks.map((nb) => (
@@ -214,17 +226,15 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
                     d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                   />
                 </svg>
-                <span className="text-fg-muted text-sm">Building export…</span>
+                <span className="text-fg-muted text-sm">{t("export.building")}</span>
               </div>
             )}
 
             {status === "done" && (
               <div className="mt-3 flex items-center gap-2" data-testid="export-status">
-                <Badge variant="success">Complete</Badge>
+                <Badge variant="success">{t("transfer.complete")}</Badge>
                 <span className="text-fg-muted text-sm">
-                  {selectedIds.size > 1
-                    ? "Your .zip (one .enex per notebook) has been downloaded."
-                    : "Your .enex file has been downloaded."}
+                  {selectedIds.size > 1 ? t("export.zipDownloaded") : t("export.enexDownloaded")}
                 </span>
               </div>
             )}
@@ -239,7 +249,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
 
         <div className="mt-6 flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose} disabled={status === "exporting"}>
-            {status === "done" ? "Close" : "Cancel"}
+            {status === "done" ? t("common.close") : t("common.cancel")}
           </Button>
           {status !== "done" && (
             <Button
@@ -248,7 +258,7 @@ export function ExportEvernoteDialog({ onClose }: ExportEvernoteDialogProps) {
               disabled={selectedIds.size === 0 || isProcessing}
               data-testid="export-start-button"
             >
-              Export
+              {t("export.start")}
             </Button>
           )}
         </div>

@@ -1,4 +1,6 @@
 import { STORAGE_QUOTA_EXCEEDED_CODE, STORAGE_WARNING_RATIO } from "../constants";
+import { DEFAULT_LOCALE, localizeDecimal, type Locale } from "../i18n/locale";
+import { englishTranslator, type Translator } from "../i18n/translator";
 
 /**
  * Per-user attachment storage quota helpers (issue #794, ADR 0072), shared by web,
@@ -34,20 +36,24 @@ export function megabytesToBytes(megabytes: number): number {
  * Bytes as megabytes with at most one decimal: "12.4 MB", "50 MB". A non-zero amount
  * that would round to 0 reads "< 0.1 MB", so a small upload never shows as nothing.
  */
-export function formatMegabytes(bytes: number): string {
+export function formatMegabytes(bytes: number, locale: Locale = DEFAULT_LOCALE): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
   const rounded = Math.round(bytesToMegabytes(bytes) * 10) / 10;
-  if (rounded === 0) return "< 0.1 MB";
-  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)} MB`;
+  if (rounded === 0) return `< ${localizeDecimal("0.1", locale)} MB`;
+  const text = Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1);
+  return `${localizeDecimal(text, locale)} MB`;
 }
 
 /** "Storage: 12.4 MB of 50 MB used", or "Storage: 12.4 MB used" when unlimited. */
-export function formatStorageUsage(usedBytes: number, quotaBytes: number | null): string {
-  if (quotaBytes === null) return `Storage: ${formatMegabytes(usedBytes)} used`;
-  return `Storage: ${formatMegabytes(usedBytes)} of ${formatMegabytes(quotaBytes)} used`;
+export function formatStorageUsage(
+  usedBytes: number,
+  quotaBytes: number | null,
+  i18n: Translator = englishTranslator,
+): string {
+  const used = formatMegabytes(usedBytes, i18n.locale);
+  if (quotaBytes === null) return i18n.t("usage.storageUnlimited", { used });
+  return i18n.t("usage.storageOf", { used, quota: formatMegabytes(quotaBytes, i18n.locale) });
 }
-
-const FREE_SPACE_ADVICE = "Delete notes with attachments and empty the trash to free space.";
 
 /**
  * The message every platform shows when an upload is refused for the quota. Without
@@ -57,11 +63,17 @@ const FREE_SPACE_ADVICE = "Delete notes with attachments and empty the trash to 
 export function storageFullMessage(
   usedBytes: number | null | undefined,
   quotaBytes: number | null | undefined,
+  i18n: Translator = englishTranslator,
 ): string {
+  const advice = i18n.t("usage.storageAdvice");
   if (typeof usedBytes !== "number" || typeof quotaBytes !== "number") {
-    return `Storage full: you've used all of your storage. ${FREE_SPACE_ADVICE}`;
+    return i18n.t("usage.storageFull", { advice });
   }
-  return `Storage full: you've used ${formatMegabytes(usedBytes)} of your ${formatMegabytes(quotaBytes)}. ${FREE_SPACE_ADVICE}`;
+  return i18n.t("usage.storageFullOf", {
+    used: formatMegabytes(usedBytes, i18n.locale),
+    quota: formatMegabytes(quotaBytes, i18n.locale),
+    advice,
+  });
 }
 
 /** Thrown by client upload paths when an upload is refused for the quota. */
