@@ -439,6 +439,16 @@ function describeCommand(type, body) {
   return sel ? `${name} ${sel}` : name;
 }
 
+export const SIGN_IN_FAILED = "the lane's sign-in before this flow failed";
+
+/**
+ * The lane's sign-in failure line, with the step it stopped at when known
+ * (signInFailureDetail): the scenario's runs and the smoke path's share it.
+ */
+export function signInFailureLine(detail) {
+  return detail ? `${SIGN_IN_FAILED}: ${detail}` : SIGN_IN_FAILED;
+}
+
 /**
  * Which step a failed sign-in stopped at, from Maestro's debug output under
  * <debugDir> (the newest commands-(<file>).json there): the last failed

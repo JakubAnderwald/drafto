@@ -112,6 +112,7 @@ import {
   passwordCleanupYaml,
   signInCleanStepsIosYaml,
   signInFailureDetail,
+  signInFailureLine,
 } from "./device-sign-in.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -760,12 +761,7 @@ function scenarioKit(
 
 const LATE = "the session's time ran out before this run finished";
 
-export const SIGN_IN_FAILED = "the lane's sign-in before this flow failed";
-
-/** The lane's sign-in failure line, with the step it stopped at when known. */
-export function signInFailureLine(detail) {
-  return detail ? `${SIGN_IN_FAILED}: ${detail}` : SIGN_IN_FAILED;
-}
+export { SIGN_IN_FAILED, signInFailureLine } from "./device-sign-in.mjs";
 
 /** What a failed setup puts on its result besides the failure. */
 function setupExtra(s) {
@@ -1567,8 +1563,9 @@ async function runSession(
       runs: meta.knobs.scenarioRuns,
       minutes: Math.floor(capMs / MINUTE_MS),
       examples: dirs.exampleNames.map((n) => `examples/${n}`),
-      // The helpers a flow may runFlow; null when one wasn't written (a PR
-      // head without sign-in-clean.yaml has no sign-in.yaml).
+      // The helpers a flow may runFlow; null when one wasn't written (on
+      // Android, a PR head without sign-in-clean.yaml has no sign-in.yaml;
+      // iOS always gets one, since the supervisor writes its steps).
       signIn: dirs.helperRefs.includes(`../${SIGN_IN_WRAPPER}`) ? `../${SIGN_IN_WRAPPER}` : null,
       signInKeep: dirs.helperRefs.includes(`../${SIGN_IN_KEEP}`) ? `../${SIGN_IN_KEEP}` : null,
       // Whether the supervisor put a photo in the device's library

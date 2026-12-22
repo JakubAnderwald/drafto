@@ -95,6 +95,7 @@ import {
   clearSignInDebug,
   signInCleanStepsIosYaml,
   signInFailureDetail,
+  signInFailureLine,
 } from "./device-sign-in.mjs";
 import { composeDeviceReport, scanLaneText } from "./verify-report.mjs";
 import {
@@ -2334,8 +2335,7 @@ async function signInBefore(ctx, { flow, root, account, nn, maestro, platform })
     file: SIGN_IN_PRELUDE,
     fs,
   });
-  const failed = "the lane's sign-in before this flow failed";
-  return detail ? `${failed}: ${detail}` : failed;
+  return signInFailureLine(detail);
 }
 
 /** Maestro's environment: the device env plus, with an account, the password. */
