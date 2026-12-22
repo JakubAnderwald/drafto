@@ -3921,6 +3921,74 @@ describe("scenario sessions", () => {
       );
     });
 
+    it("a sequence whose lane sign-in fails names the step, runs none of its steps, and gives the run back", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "2";
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+        requests: ["flows/03-s.seq.yaml", "flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      const session = h.onRun;
+      let signIns = 0;
+      h.onRun = async (cmd, args, opts) => {
+        if (isSignIn(cmd, args)) {
+          signIns += 1;
+          if (signIns === 1) return failSignIn(args, "tap Log in");
+        }
+        return session(cmd, args, opts);
+      };
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      const r = h.results[0];
+      assert.match(r.text, /request 1 \(flows\/03-s\.seq\.yaml\): ERROR/);
+      assert.match(
+        r.text,
+        /failure: the lane's sign-in before this flow failed: stopped at "tap Log in"/,
+      );
+      assert.match(r.text, /1\. NOT RUN flow flows\/01-a\.yaml/);
+      assert.ok(!callsOf("maestro").some((c) => /req-1-step-\d/.test(String(c.args[3]))));
+      // The run is given back: the next request is the session's first that counts.
+      assert.match(r.text, /runs left: 2/);
+      assert.match(
+        h.results[1].text,
+        /request 2 \(flows\/03-s\.seq\.yaml\): PASS[\s\S]*runs left: 1/,
+      );
+    });
+
+    it("the final pass signs a sequence in once more when its first sign-in fails, and its steps run", async () => {
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+      });
+      withContainer();
+      const session = h.onRun;
+      const debugDirs = [];
+      h.onRun = async (cmd, args, opts) => {
+        if (isSignIn(cmd, args)) {
+          debugDirs.push(args[args.indexOf("--debug-output") + 1]);
+          if (debugDirs.length === 1) return failSignIn(args);
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.equal(debugDirs.length, 2);
+      // The second sign-in writes its own output, not over the first's.
+      assert.notEqual(debugDirs[0], debugDirs[1]);
+      const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
+      assert.equal(row.status, "PASS");
+      assert.equal(row.failure, null);
+      assert.deepEqual(
+        row.steps.map((x) => x.status),
+        ["PASS", "PASS", "PASS"],
+      );
+    });
+
     it("Android: backup-restore reinstalls the lane's own APK without launching it", async () => {
       h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
       const seq = [
@@ -4237,6 +4305,44 @@ describe("scenario sessions", () => {
       assert.ok(existsSync(path.join(helpers, "sign-in.yaml")));
       assert.ok(existsSync(path.join(helpers, "sign-in-clean-steps.yaml")));
       assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
+    });
+
+    it("Android: a PR head without sign-in-clean.yaml: sign-in.yaml isn't a runFlow target, sign-in-keep still is", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      rmSync(
+        path.join(
+          deviceRootFor(h.knobs, "android"),
+          "apps",
+          "mobile",
+          "e2e",
+          "helpers",
+          "sign-in-clean.yaml",
+        ),
+      );
+      const plain = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: ../helpers/sign-in.yaml");
+      const keep = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      fakeSession({
+        flows: {
+          "01-plain.yaml": `# device-lane: no-sign-in\n${plain}`,
+          "02-keep.yaml": `# device-lane: no-sign-in\n${keep}`,
+        },
+        requests: ["flows/01-plain.yaml", "flows/02-keep.yaml"],
+      });
+      const { runDir } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
+      assert.match(h.results[0].text, /REJECTED/);
+      assert.match(h.results[0].text, /sign-in\.yaml.*isn't one of the files runFlow may use/);
+      assert.match(h.results[1].text, /PASS/);
+      const helpers = path.join(runDir, "scenario-android", "helpers");
+      assert.ok(!existsSync(path.join(helpers, "sign-in.yaml")));
+      // Android never gets the supervisor's iOS steps.
+      assert.ok(!existsSync(path.join(helpers, "sign-in-clean-steps.yaml")));
+      assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
+      assert.match(h.session.input, /"signIn": null/);
     });
 
     it("Android: a backup-restore that can't reinstall the app stops the runs; the final pass reinstalls first", async () => {
