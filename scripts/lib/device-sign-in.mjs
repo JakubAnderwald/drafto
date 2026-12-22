@@ -453,7 +453,11 @@ export function signInFailureLine(detail) {
  * Which step a failed sign-in stopped at, from Maestro's debug output under
  * <debugDir> (the newest commands-(<file>).json there): the last failed
  * command that holds no others, named by its `label`, else by its type and
- * selector; plus whether the app showed its login error. Never reads
+ * selector; plus whether the app showed its login error. "Last" is by
+ * `metadata.timestamp` when every entry has one, else by file order: should
+ * Maestro keep one entry per command, a retry's later attempt overwrites only
+ * the steps it reached, and an earlier attempt's failure can sit further down
+ * the file than the step the sign-in stopped at. Never reads
  * `metadata.evaluatedCommand` (an inputText's evaluated text, the password
  * included) and never reports typed text; the line goes through sanitizeLine
  * with <secrets>. null when there is no usable output: the caller keeps its
@@ -477,8 +481,16 @@ export function signInFailureDetail(debugDir, { secrets = {}, file = null, fs = 
     const type = commandType(entry?.command);
     const status = entry?.metadata?.status;
     if (!type || typeof status !== "string") continue;
-    entries.push({ type, body: entry.command[type], status });
+    const ts = entry.metadata.timestamp;
+    entries.push({
+      type,
+      body: entry.command[type],
+      status,
+      ts: typeof ts === "number" && Number.isFinite(ts) ? ts : null,
+    });
   }
+  // A stable sort: entries with the same start time keep their file order.
+  if (entries.length && entries.every((e) => e.ts !== null)) entries.sort((a, b) => a.ts - b.ts);
   const failed = entries.filter((e) => e.status === "FAILED");
   const leaf = failed.filter((e) => !COMPOSITE.has(e.type));
   // The wrapper's own last check (the cleanup's assertVisible "Notebooks")

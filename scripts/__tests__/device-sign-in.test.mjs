@@ -515,6 +515,43 @@ describe("signInFailureDetail", () => {
     assert.equal(detail(), `stopped at "${SIGN_IN_STEP_LABELS.waitNotebooks}"`);
   });
 
+  it("with a timestamp on every entry, the latest failed leaf wins, wherever it is in the file", () => {
+    // Attempt 2 failed at the Notebooks wait (t=200); attempt 3 stopped earlier,
+    // at the keyboard check (t=300), and its entry sits above attempt 2's.
+    write([
+      entry(
+        "assertConditionCommand",
+        {
+          condition: { notVisible: { idRegex: "inputView" } },
+          label: SIGN_IN_STEP_LABELS.keyboardClosed,
+        },
+        "FAILED",
+        { timestamp: 300 },
+      ),
+      {
+        ...notebooksWait(SIGN_IN_STEP_LABELS.waitNotebooks, "FAILED"),
+        metadata: { status: "FAILED", timestamp: 200 },
+      },
+    ]);
+    assert.equal(detail(), `stopped at "${SIGN_IN_STEP_LABELS.keyboardClosed}"`);
+  });
+
+  it("an entry without a timestamp: file order decides", () => {
+    write([
+      entry(
+        "assertConditionCommand",
+        {
+          condition: { notVisible: { idRegex: "inputView" } },
+          label: SIGN_IN_STEP_LABELS.keyboardClosed,
+        },
+        "FAILED",
+        { timestamp: 300 },
+      ),
+      notebooksWait(SIGN_IN_STEP_LABELS.waitNotebooks, "FAILED"),
+    ]);
+    assert.equal(detail(), `stopped at "${SIGN_IN_STEP_LABELS.waitNotebooks}"`);
+  });
+
   describe("which commands file", () => {
     const failedAt = (label) => [notebooksWait(label, "FAILED")];
 
