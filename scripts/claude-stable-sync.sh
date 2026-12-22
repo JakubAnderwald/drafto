@@ -3,23 +3,32 @@
 # mini's unattended jobs (ADR-0115). launchd job eu.drafto.claude-stable-sync
 # runs it every 5 min from the primary checkout on the internal disk.
 #
-# macOS grants "access files on a removable volume" per binary PATH, and Claude
-# Code installs every release at a new path, so each update made the first
-# unattended claude raise a new prompt, and the factory volume froze until it
-# was answered. Unattended jobs instead run the copy at $CLAUDE_STABLE_DIR/claude
-# (scripts/lib/claude-stable.sh puts it first on PATH). Its grant is clicked
-# once. TCC checks that grant against the code requirement it stored, which
-# every Anthropic build satisfies, so replacing the file in place keeps it.
+# macOS keeps the "access files on a removable volume" grant per program, and a
+# claude without it raises a prompt that freezes the factory volume until it is
+# answered. Unattended jobs run the build at $CLAUDE_STABLE_DIR/claude
+# (scripts/lib/claude-stable.sh puts it first on PATH), which only this script
+# changes. What identifies the program depends on how the build is packaged:
 #
-# The copy is made only from a binary that passes `codesign --verify --strict`
+#   - An app bundle (…/claude.app/Contents/MacOS/claude) is identified by its
+#     bundle ID, so its grant holds at any path (ADR-0124). Its signature seals
+#     Info.plist and the bundle's resources, so the executable alone never
+#     verifies: the whole claude.app is copied into its own directory under
+#     <stable>/bundles/, and $CLAUDE_STABLE_DIR/claude is a symlink into it.
+#   - A bare executable is identified by its path, so it is copied to
+#     $CLAUDE_STABLE_DIR/claude itself. TCC checks that grant against the code
+#     requirement it stored, which every Anthropic build satisfies, so
+#     replacing the file in place keeps it.
+#
+# The copy is made only from a build that passes `codesign --verify --strict`
 # against a FIXED requirement: identifier com.anthropic.claude-code, an Apple
 # anchor, and Anthropic's Developer ID team Q6L2SF6YDW. Never the requirement
-# the binary declares about itself, which a forged binary could write so that
+# the build declares about itself, which a forged one could write so that
 # it passes. Anything else is refused: it would not match the stored grant,
 # and nothing else may land first on the factory's PATH.
 #
-# The file is replaced atomically (copy to a temp name, verify, rename), so a
-# claude already running from the old copy keeps its inode.
+# $CLAUDE_STABLE_DIR/claude is replaced atomically (prepare, verify, rename). A
+# claude already running keeps its build: a bare file by its inode, a bundle
+# because a superseded copy stays on disk for two days.
 #
 # Knobs (tests): CLAUDE_STABLE_SRC (default ~/.local/bin/claude),
 # CLAUDE_STABLE_DIR, CLAUDE_STABLE_CODESIGN (default /usr/bin/codesign).
@@ -29,6 +38,7 @@ set -euo pipefail
 SRC_LINK="${CLAUDE_STABLE_SRC:-$HOME/.local/bin/claude}"
 DEST_DIR="${CLAUDE_STABLE_DIR:-$HOME/.local/share/claude-stable/bin}"
 CODESIGN="${CLAUDE_STABLE_CODESIGN:-/usr/bin/codesign}"
+BUNDLES_DIR="$(dirname "$DEST_DIR")/bundles"
 EXPECTED_ID="com.anthropic.claude-code"
 EXPECTED_TEAM="Q6L2SF6YDW"
 # codesign's inline requirement syntax: a leading "=" means the text itself.
@@ -40,7 +50,7 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] claude-stable-sync: $*"; }
 # prompt it exists to avoid.
 cd "$HOME"
 
-# Is <file> validly signed AND does it satisfy Anthropic's fixed requirement?
+# Is <file or bundle> validly signed AND does it satisfy Anthropic's fixed requirement?
 anthropic_signed() {
   "$CODESIGN" --verify --strict -R "$REQUIREMENT" "$1" >/dev/null 2>&1
 }
@@ -59,20 +69,49 @@ if ! anthropic_signed "$src"; then
 fi
 
 dest="$DEST_DIR/claude"
-if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
-  exit 0 # already current: the common case, kept silent
-fi
-
-umask 022
-mkdir -p "$DEST_DIR"
 tmp="$DEST_DIR/.claude.tmp.$$"
-trap 'rm -f "$tmp"' EXIT
-cp "$src" "$tmp"
-chmod 755 "$tmp"
-if ! anthropic_signed "$tmp"; then
-  log "REFUSED the copy of $src: its signature did not verify; keeping the current copy"
-  exit 1
+new_copy=""
+trap 'rm -f "$tmp"; if [[ -n "$new_copy" ]]; then rm -rf "$new_copy"; fi' EXIT
+umask 022
+
+IN_BUNDLE="Contents/MacOS/claude"
+if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
+  src_app="${src%/"$IN_BUNDLE"}"
+  current=$(readlink "$dest" 2>/dev/null || true)
+  # The whole bundle, not just the executable: a damaged copy is replaced too.
+  if [[ -n "$current" ]] && diff -rq "$src_app" "${current%/"$IN_BUNDLE"}" >/dev/null 2>&1; then
+    exit 0 # already current: the common case, kept silent
+  fi
+  mkdir -p "$DEST_DIR" "$BUNDLES_DIR"
+  new_copy="$BUNDLES_DIR/$(date '+%Y%m%dT%H%M%S').$$"
+  mkdir "$new_copy"
+  app="$new_copy/$(basename "$src_app")"
+  cp -R "$src_app" "$app"
+  if ! anthropic_signed "$app"; then
+    log "REFUSED the copy of $src_app: its signature did not verify; keeping the current copy"
+    exit 1
+  fi
+  ln -s "$app/$IN_BUNDLE" "$tmp"
+  # The two days start when a copy is superseded, not when it was made.
+  if [[ "$current" == "$BUNDLES_DIR"/* && -e "$current" ]]; then
+    touch "${current%/*.app/"$IN_BUNDLE"}"
+  fi
+  mv -f "$tmp" "$dest"
+  kept="$new_copy"
+  new_copy=""
+  # -mmin, not -mtime: BSD and GNU find round days differently.
+  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$kept" -mmin +2880 -exec rm -rf {} +
+else
+  if [[ -f "$dest" && ! -L "$dest" ]] && cmp -s "$src" "$dest"; then
+    exit 0 # already current: the common case, kept silent
+  fi
+  mkdir -p "$DEST_DIR"
+  cp "$src" "$tmp"
+  chmod 755 "$tmp"
+  if ! anthropic_signed "$tmp"; then
+    log "REFUSED the copy of $src: its signature did not verify; keeping the current copy"
+    exit 1
+  fi
+  mv -f "$tmp" "$dest"
 fi
-mv -f "$tmp" "$dest"
-trap - EXIT
 log "synced $src -> $dest"

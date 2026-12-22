@@ -4,13 +4,16 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,10 +21,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hermeticEnv } from "./helpers/hermetic-env.mjs";
 
-// Guards ADR-0115: unattended jobs run Claude Code from one stable path, so the
-// macOS "removable volume" grant (kept per binary path) survives updates. A
-// versioned path raised a new prompt after every update, and while it waited
-// the factory volume froze (59 h, 2-5 Dec 2026).
+// Guards ADR-0115 and ADR-0124: unattended jobs run Claude Code from one stable
+// path, so the macOS "removable volume" grant survives updates. A build without
+// the grant raises a prompt, and while it waits the factory volume freezes
+// (59 h, 2-5 Dec 2026). An app-bundle build is copied whole, because its
+// signature covers the bundle and never verifies on the executable alone.
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scripts = resolve(here, "..");
@@ -184,6 +188,195 @@ describe("claude-stable-sync.sh", () => {
     const src = readFileSync(syncPath, "utf8");
     assert.match(src, /^cd "\$HOME"$/m);
     assert.match(src, /^set -euo pipefail$/m);
+  });
+});
+
+describe("claude-stable-sync.sh with an app-bundle build", () => {
+  const inBundle = join("claude.app", "Contents", "MacOS", "claude");
+  let dir;
+  let home;
+  let destDir;
+  let dest;
+  let bundles;
+  let codesign;
+
+  // The installer's layout: versions/bundles/<id>/claude.app, a versioned
+  // symlink to its executable, and ~/.local/bin/claude pointing at that.
+  function install(version) {
+    const versions = join(home, ".local", "share", "claude", "versions");
+    const app = join(versions, "bundles", `${version}@abc.def`, "claude.app");
+    mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+    mkdirSync(join(app, "Contents", "_CodeSignature"), { recursive: true });
+    writeFileSync(join(app, "Contents", "Info.plist"), `plist-${version}`);
+    writeFileSync(join(app, "Contents", "_CodeSignature", "CodeResources"), `seal-${version}`);
+    const exe = join(app, "Contents", "MacOS", "claude");
+    writeFileSync(exe, `build-${version}`);
+    chmodSync(exe, 0o755);
+    symlinkSync(exe, join(versions, version));
+    const link = join(home, ".local", "bin", "claude");
+    rmSync(link, { force: true });
+    symlinkSync(join(versions, version), link);
+    return app;
+  }
+
+  // A codesign stand-in that behaves like the real one for a bundled build:
+  // the executable verifies only inside its bundle.
+  function run(extraEnv = {}) {
+    return spawnSync("/bin/bash", [syncPath], {
+      encoding: "utf8",
+      timeout: 20_000,
+      env: hermeticEnv({
+        HOME: home,
+        CLAUDE_STABLE_DIR: destDir,
+        CLAUDE_STABLE_CODESIGN: codesign,
+        ...extraEnv,
+      }),
+    });
+  }
+
+  function syncOk() {
+    const r = run();
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r;
+  }
+
+  // The bundles/<copy> directory the stable path currently points into.
+  const currentCopy = () => resolve(readlinkSync(dest), "..", "..", "..", "..");
+
+  function age(path, days) {
+    const t = Date.now() / 1000 - days * 86_400;
+    utimesSync(path, t, t);
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "claude-stable-app-"));
+    home = join(dir, "home");
+    destDir = join(home, ".local", "share", "claude-stable", "bin");
+    dest = join(destDir, "claude");
+    bundles = join(home, ".local", "share", "claude-stable", "bundles");
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    codesign = join(dir, "codesign");
+    writeFileSync(
+      codesign,
+      [
+        "#!/bin/bash",
+        `[[ "$1 $2 $3 $4" == "--verify --strict -R "${JSON.stringify(REQUIREMENT)} ]] || exit 2`,
+        'p="$5"',
+        '[[ -n "${FAKE_CS_REFUSE:-}" && "$p" == *"$FAKE_CS_REFUSE"* ]] && exit 3',
+        'app="${p%/Contents/MacOS/claude}"',
+        '[[ "$app" == *.app && -f "$app/Contents/Info.plist" ]] || exit 1',
+        '[[ -f "$app/Contents/_CodeSignature/CodeResources" ]] || exit 1',
+        "exit 0",
+      ].join("\n"),
+    );
+    chmodSync(codesign, 0o755);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("copies the whole bundle and points the stable path into the copy", () => {
+    install("2.1.355");
+    const r = syncOk();
+    assert.match(r.stdout, /synced .*claude\.app.* -> .*claude-stable\/bin\/claude/);
+    assert.ok(readlinkSync(dest).startsWith(`${bundles}/`), readlinkSync(dest));
+    assert.equal(readFileSync(dest, "utf8"), "build-2.1.355");
+    assert.equal(statSync(dest).mode & 0o111, 0o111);
+    const contents = join(currentCopy(), "claude.app", "Contents");
+    assert.equal(readFileSync(join(contents, "Info.plist"), "utf8"), "plist-2.1.355");
+    assert.ok(existsSync(join(contents, "_CodeSignature", "CodeResources")));
+    assert.deepEqual(readdirSync(destDir), ["claude"], "no temp link is left behind");
+  });
+
+  it("replaces a bare copy, and a later bare build replaces the link", () => {
+    mkdirSync(destDir, { recursive: true });
+    writeFileSync(dest, "build-2.1.346");
+    install("2.1.355");
+    syncOk();
+    assert.ok(lstatSync(dest).isSymbolicLink());
+    const copied = readlinkSync(dest);
+
+    const bare = join(home, "bare-claude");
+    writeFileSync(bare, "bare-build");
+    chmodSync(bare, 0o755);
+    const link = join(home, ".local", "bin", "claude");
+    rmSync(link);
+    symlinkSync(bare, link);
+    writeFileSync(codesign, "#!/bin/bash\nexit 0\n");
+    syncOk();
+    assert.ok(!lstatSync(dest).isSymbolicLink(), "a real file, at the granted path");
+    assert.equal(readFileSync(dest, "utf8"), "bare-build");
+    assert.equal(readFileSync(copied, "utf8"), "build-2.1.355", "not written through the link");
+  });
+
+  it("is a silent no-op when the copy is already current", () => {
+    install("2.1.355");
+    syncOk();
+    const before = readlinkSync(dest);
+    assert.equal(syncOk().stdout, "");
+    assert.equal(readlinkSync(dest), before);
+    assert.equal(readdirSync(bundles).length, 1);
+  });
+
+  it("makes a fresh copy when any file of the current one was changed", () => {
+    install("2.1.355");
+    syncOk();
+    const damaged = currentCopy();
+    writeFileSync(join(damaged, "claude.app", "Contents", "Info.plist"), "tampered");
+    syncOk();
+    assert.notEqual(currentCopy(), damaged);
+    assert.equal(
+      readFileSync(join(currentCopy(), "claude.app", "Contents", "Info.plist"), "utf8"),
+      "plist-2.1.355",
+    );
+  });
+
+  it("keeps the superseded copy for a claude still running from it", () => {
+    install("2.1.354");
+    syncOk();
+    const old = currentCopy();
+    age(old, 10); // current for ten days, superseded only now
+    install("2.1.355");
+    syncOk();
+    assert.equal(readFileSync(dest, "utf8"), "build-2.1.355");
+    assert.equal(readFileSync(join(old, inBundle), "utf8"), "build-2.1.354");
+  });
+
+  it("removes copies superseded more than two days ago", () => {
+    install("2.1.353");
+    syncOk();
+    const oldest = currentCopy();
+    install("2.1.354");
+    syncOk();
+    age(oldest, 1.5);
+    install("2.1.355");
+    syncOk();
+    assert.equal(existsSync(oldest), true, "a day and a half is within the two days");
+    age(oldest, 2.1);
+    install("2.1.356");
+    syncOk();
+    assert.equal(existsSync(oldest), false);
+    assert.equal(readdirSync(bundles).length, 3, "only the expired copy is gone");
+  });
+
+  it("refuses a copy that fails the requirement, keeps the current one, leaves no debris", () => {
+    install("2.1.354");
+    syncOk();
+    const before = readlinkSync(dest);
+    install("2.1.355");
+    const r = run({ FAKE_CS_REFUSE: "/claude-stable/bundles/" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /REFUSED the copy of .*claude\.app/);
+    assert.equal(readlinkSync(dest), before);
+    assert.equal(readdirSync(bundles).length, 1);
+    assert.deepEqual(readdirSync(destDir), ["claude"]);
+  });
+
+  it("refuses a bundle whose source fails the requirement before copying anything", () => {
+    install("2.1.355");
+    const r = run({ FAKE_CS_REFUSE: "/claude/versions/" });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /REFUSED .*not signed by Anthropic/);
+    assert.equal(existsSync(bundles), false);
+    assert.equal(existsSync(dest), false);
   });
 });
 
