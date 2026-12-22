@@ -774,15 +774,16 @@ function setupExtra(s) {
 /**
  * The run's setup, and with <retrySignIn> (the final pass) one more reset and
  * sign-in, in their own output dirs, when the first sign-in failed. A retry
- * that fails too is marked retryFailed, which the final pass reads to stop
- * retrying (finalPass).
+ * whose sign-in fails too is marked retryFailed, which the final pass reads to
+ * stop retrying (finalPass). A retry whose reset fails isn't: it never signed
+ * in a second time.
  */
 async function setupWithRetry(ctx, kit, { platform, label, retrySignIn }) {
   const first = await kit.setup(1);
   if (!first?.signInFailed || !retrySignIn || kit.late()) return first;
   ctx.log(`maestro: ${platform} sign-in before ${label} failed; resetting and signing in again`);
   const again = await kit.setup("retry");
-  return again ? { ...again, retryFailed: true } : null;
+  return again?.signInFailed ? { ...again, retryFailed: true } : again;
 }
 
 /**
@@ -862,7 +863,10 @@ async function runSnapshot(
     secrets,
   });
   if (retrySetup) {
-    return fail(`${retrySetup.failure} (before its retry for an adb drop)`, { lines: out.lines });
+    return fail(`${retrySetup.failure} (before its retry for an adb drop)`, {
+      lines: out.lines,
+      ...setupExtra(retrySetup),
+    });
   }
   const failure = out.status !== "PASS" && kit.late() ? LATE : out.failure;
   return { ...out, failure, durationS: elapsed(), shotsDir };

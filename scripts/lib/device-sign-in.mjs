@@ -260,8 +260,8 @@ function attemptYaml({ restart }) {
     "    timeout: 8000",
     "    optional: true",
     `    label: "${L.quickNotebooks}"`,
-    // Recorded, not acted on: the failure line then says the app refused the
-    // sign-in (an app or account problem, not the harness's).
+    // Recorded, not acted on: the failure line then says the app showed its
+    // login error, so the sign-in reached the app and the app answered it.
     "- runFlow:",
     "    when:",
     "      visible:",

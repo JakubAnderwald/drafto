@@ -75,16 +75,20 @@ below. If the YAML passes, the supervisor:
 
 An adb drop on Android repeats all three once.
 
-If the supervisor's own sign-in fails, your flow never ran: the answer is
-`ERROR` with `failure: the lane's sign-in before this flow failed`, followed,
-when the supervisor could tell, by the step it stopped at (`stopped at "tap
-the email field"`, say). That is the lane's harness, not your YAML: run the
-same flow again. The first two such failures in a session don't use one of
-your runs (`runs left` stays the same); after that they count. A step detail
-that ends in `the app showed its login error` means the app refused the
-sign-in, which points at the app or the account, not the harness. In the
-final pass the supervisor resets the app and signs in once more before it
-marks a row `ERROR` for its sign-in, until one row's retry fails too.
+If the supervisor's own sign-in fails, the answer is `ERROR` with
+`failure: the lane's sign-in before this flow failed`, followed, when the
+supervisor could tell, by the step it stopped at (`stopped at "tap the email
+field"`, say). Your flow never ran, unless the failure ends in `(before its
+retry for an adb drop)`: then your flow's first attempt had started on Android
+and lost the device partway, and the sign-in before its retry failed. Either
+way the failure isn't your YAML's: run the same flow again. The first two such
+failures in a session don't use one of your runs (`runs left` stays the same);
+after that they count. A step detail that ends in `the app showed its login
+error` means the app's sign-in returned an error. The account, the dev project
+(a rate limit, say), the app, or text the lane typed wrong can each cause it.
+In the final pass the supervisor resets the app and signs in once more before
+it marks a row `ERROR` for its sign-in, until one row's second sign-in fails
+too.
 
 You get back `PASS`, `FAIL` or `ERROR`, the failure's first line, the
 Maestro result lines and the names of screenshots under `iter-shots/`. Read a

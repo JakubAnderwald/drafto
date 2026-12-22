@@ -3608,6 +3608,70 @@ describe("scenario sessions", () => {
     }
   });
 
+  it("a final-pass retry whose reset fails keeps the sign-in retry for later rows", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW, "02-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    let retryResets = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        // Each row's first sign-in fails; 02-nb's retry signs in.
+        if (signIns <= 2) return failSignIn(args);
+      }
+      // The retry's reset works in out/reset-retry/.
+      const out = String(args[args.indexOf("--test-output-dir") + 1]);
+      if (path.basename(cmd) === "maestro" && out.includes(`${path.sep}reset-retry${path.sep}`)) {
+        retryResets += 1;
+        // 01-nb's retry stops at its reset, so it never signs in again.
+        if (retryResets === 1) return { code: 1, timedOut: false, stdout: "" };
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    // 01-nb: one sign-in; 02-nb: its sign-in and the retry's.
+    assert.equal(signIns, 3);
+    const first = output.platforms.ios.flows.find((f) => f.name === "scenario: 01-nb.yaml");
+    assert.equal(first.status, "ERROR");
+    assert.equal(first.failure, "the lane's reset before this flow failed");
+    const second = output.platforms.ios.flows.find((f) => f.name === "scenario: 02-nb.yaml");
+    assert.equal(second.status, "PASS");
+  });
+
+  it("a sign-in that fails before an adb-drop retry gives the run back", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    h.env.FACTORY_DEVICE_SCENARIO_RUNS = "1";
+    fakeSession({
+      flows: { "01-nb.yaml": GOOD_FLOW },
+      requests: ["flows/01-nb.yaml", "flows/01-nb.yaml"],
+    });
+    const session = h.onRun;
+    let flowRuns = 0;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      const flow = String(args[3]);
+      if (path.basename(cmd) === "maestro" && flow.endsWith(`${path.sep}01-nb.yaml`)) {
+        flowRuns += 1;
+        if (flowRuns === 1) {
+          writeFileSync(opts.stdoutFile, "device offline\n");
+          return { code: 1, timedOut: false, stdout: "" };
+        }
+      }
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        // The sign-in before the adb-drop retry fails.
+        if (signIns === 2) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    await startAndSupervise({ scenarioSections: [{ heading: "Android", text: "1. step" }] });
+    assert.match(
+      h.results[0].text,
+      /ERROR\nfailure: the lane's sign-in before this flow failed: stopped at "wait for Notebooks" \(before its retry for an adb drop\)[\s\S]*runs left: 1/,
+    );
+    assert.match(h.results[1].text, /request 2 \(flows\/01-nb\.yaml\): PASS[\s\S]*runs left: 0/);
+  });
+
   it("only the answering attempt's screenshots reach the session", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });

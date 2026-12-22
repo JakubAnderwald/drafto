@@ -1167,9 +1167,9 @@ A path is relative to the app's data: `Documents/` or `Library/` on iOS, `files/
 - `"tap the email field"`, `"tap the password field"`, `"tap Log in"`: the element wasn't found; a renamed test ID, or something drawn over the form.
 - `"keyboard closed"`: the keyboard stayed up after three heading taps.
 - `"the password field shows dots"`: typing the password didn't reach the field.
-- `"wait for Notebooks"` with `the app showed its login error`: the app refused the sign-in (the account, the dev project, or an app defect); without it, the sign-in didn't land in time or the save-password sheet stayed up.
+- `"wait for Notebooks"` with `the app showed its login error`: the app's sign-in returned an error. The account, the dev project (a rate limit, say), an app defect, or text the lane typed wrong can each cause it. Without it, the sign-in didn't land in time or the save-password sheet stayed up.
 
-The first two sign-in failures in a scenario session give the run back (`runs left` stays the same); later ones count. The final pass resets and signs in once more (its `sign-in-retry` output dirs) before a row's sign-in ERROR, until one row's retry fails too; after that, each remaining row signs in once. Keep the raw output for a closer look with `FACTORY_DEVICE_KEEP_RAW=1`.
+The first two sign-in failures in a scenario session give the run back (`runs left` stays the same); later ones count. The final pass resets and signs in once more (its `sign-in-retry` output dirs) before a row's sign-in ERROR, until one row's second sign-in fails too; after that, each remaining row signs in once. A retry whose reset fails never signed in again, so it doesn't stop the retries. Keep the raw output for a closer look with `FACTORY_DEVICE_KEEP_RAW=1`.
 
 Where their output lands: the session sees it in `requests/<n>.result.json` (its `steps`). The final pass's row in `device-output.json` (`platforms.<p>.flows[]`, `name: "scenario: NN-<slug>.seq.yaml"`) carries `steps[]` with `kind`, `label`, `status`, `detail`, `excerpt`, `count` and the filtered `output`. The follow-up comment shows each step's `detail` and `excerpt`, never the full output. The supervisor's one screenshot after the sequence goes to `evidence/shots.json` like any final-pass row's. `supervisor.log` has a `scenario: <platform> … step <k>` line per probe.
 
