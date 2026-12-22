@@ -1,12 +1,14 @@
 "use client";
 
 import { useTheme } from "@/hooks/use-theme";
+import { useTranslation } from "@/hooks/use-translation";
 import { IconButton } from "@/components/ui/icon-button";
 import type { Theme } from "@/hooks/use-theme";
 
 const CYCLE_ORDER: Theme[] = ["light", "dark", "system"];
 
 export function ThemeToggle({ className }: { className?: string }) {
+  const { t } = useTranslation();
   const { theme, resolvedTheme, setTheme } = useTheme();
 
   const handleClick = () => {
@@ -17,10 +19,12 @@ export function ThemeToggle({ className }: { className?: string }) {
 
   const label =
     theme === "system"
-      ? `System theme (${resolvedTheme})`
+      ? t("theme.system", {
+          resolved: resolvedTheme === "dark" ? t("theme.resolvedDark") : t("theme.resolvedLight"),
+        })
       : theme === "dark"
-        ? "Dark mode"
-        : "Light mode";
+        ? t("theme.dark")
+        : t("theme.light");
 
   return (
     <IconButton

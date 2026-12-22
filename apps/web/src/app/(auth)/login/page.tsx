@@ -19,8 +19,11 @@ import { AccountDeletedNotice } from "@/components/auth/account-deleted-notice";
 import { AuthCallbackErrorNotice } from "@/components/auth/auth-callback-error-notice";
 import { EmailConfirmedNotice } from "@/components/auth/email-confirmed-notice";
 import { FieldError } from "@/components/auth/field-error";
+import { useTranslation } from "@/hooks/use-translation";
 
 export default function LoginPage() {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +46,7 @@ export default function LoginPage() {
 
     // The form is `noValidate`: this check reports both fields at once, in Drafto's words, and a
     // malformed address never reaches Supabase (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "login");
+    const validation = validateCredentials({ email, password }, "login", i18n);
     showFieldErrors(validation);
     if (hasFieldErrors(validation)) return;
 
@@ -56,7 +59,7 @@ export default function LoginPage() {
     });
 
     if (signInError) {
-      const copy = describeAuthError(signInError);
+      const copy = describeAuthError(signInError, i18n);
       if (copy.field) showFieldErrors({ [copy.field]: copy.message });
       else setError(copy.message);
       setLoading(false);
@@ -68,7 +71,7 @@ export default function LoginPage() {
 
   return (
     <>
-      <h1 className="text-fg mb-6 text-center text-2xl font-bold">Log In</h1>
+      <h1 className="text-fg mb-6 text-center text-2xl font-bold">{t("auth.loginTitle")}</h1>
 
       <Suspense fallback={null}>
         <AccountDeletedNotice />
@@ -78,7 +81,7 @@ export default function LoginPage() {
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
-          <Label htmlFor="email">Email</Label>
+          <Label htmlFor="email">{t("auth.email")}</Label>
           <Input
             ref={emailRef}
             id="email"
@@ -90,7 +93,7 @@ export default function LoginPage() {
               setEmail(e.target.value);
               setFieldErrors((current) => ({ ...current, email: undefined }));
             }}
-            placeholder="you@example.com"
+            placeholder={t("auth.emailPlaceholder")}
             className="mt-1"
             error={Boolean(fieldErrors.email)}
             aria-invalid={fieldErrors.email ? true : undefined}
@@ -100,7 +103,7 @@ export default function LoginPage() {
         </div>
 
         <div>
-          <Label htmlFor="password">Password</Label>
+          <Label htmlFor="password">{t("auth.password")}</Label>
           <PasswordInput
             ref={passwordRef}
             id="password"
@@ -127,7 +130,7 @@ export default function LoginPage() {
         )}
 
         <Button type="submit" loading={loading} className="w-full">
-          {loading ? "Logging in..." : "Log in"}
+          {loading ? t("auth.loggingIn") : t("auth.login")}
         </Button>
       </form>
 
@@ -135,12 +138,12 @@ export default function LoginPage() {
 
       <div className="text-fg-muted mt-4 text-center text-sm">
         <p>
-          Don&apos;t have an account?{" "}
+          {t("auth.noAccount")}{" "}
           <Link
             href="/signup"
             className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
           >
-            Sign up
+            {t("auth.signup")}
           </Link>
         </p>
         <p className="mt-2">
@@ -148,7 +151,7 @@ export default function LoginPage() {
             href="/forgot-password"
             className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
           >
-            Forgot your password?
+            {t("auth.forgotLink")}
           </Link>
         </p>
       </div>

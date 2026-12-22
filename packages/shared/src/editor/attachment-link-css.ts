@@ -1,6 +1,7 @@
 import { ATTACHMENT_URL_PREFIX } from "../constants";
 import { radii, spacing, type SemanticColors } from "../design-tokens";
 import { formatFileSize } from "../formatters/file-size";
+import { DEFAULT_LOCALE, type Locale } from "../i18n/locale";
 import { UNIQUE_KEY_SUFFIX } from "./attachment-url";
 
 // How a link to a non-image attachment looks in the editors (PrimeTestLab
@@ -119,6 +120,7 @@ export function attachmentHrefFragments(filePath: string): string[] {
 /** The attachments that get a size label, each once, with that label. */
 function sizedFiles(
   attachments: readonly AttachmentSizeInfo[],
+  locale: Locale,
 ): { filePath: string; label: string }[] {
   // Images are not left out: the rules below only reach file links and file
   // blocks, never an `<img>`, and an image uploaded into a web file block is
@@ -126,7 +128,7 @@ function sizedFiles(
   const byPath = new Map<string, string>();
   for (const attachment of attachments) {
     if (!attachment.filePath || typeof attachment.fileSize !== "number") continue;
-    const label = formatFileSize(attachment.fileSize);
+    const label = formatFileSize(attachment.fileSize, locale);
     if (label) byPath.set(attachment.filePath, label);
   }
   return [...byPath].map(([filePath, label]) => ({ filePath, label }));
@@ -140,9 +142,10 @@ function sizedFiles(
  */
 function buildSizeRules(
   attachments: readonly AttachmentSizeInfo[],
+  locale: Locale,
   selectorsFor: (fragment: string) => readonly string[],
 ): string {
-  return sizedFiles(attachments)
+  return sizedFiles(attachments, locale)
     .map(({ filePath, label }) => {
       const fragments = attachmentHrefFragments(filePath);
       return { fragments, label, length: Math.max(...fragments.map((f) => f.length)) };
@@ -160,8 +163,11 @@ function buildSizeRules(
  * known size, a rule that writes its size after the file links to it, e.g.
  * `… a[href*="-1700000000000-0a1b2c3d"]::after { content: "1.2 MB"; }`.
  */
-export function buildAttachmentSizeCss(attachments: readonly AttachmentSizeInfo[]): string {
-  return buildSizeRules(attachments, (fragment) =>
+export function buildAttachmentSizeCss(
+  attachments: readonly AttachmentSizeInfo[],
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  return buildSizeRules(attachments, locale, (fragment) =>
     ATTACHMENT_LINK_SELECTORS.map((selector) => `${selector}[href*=${fragment}]::after`),
   );
 }
@@ -174,8 +180,11 @@ export function buildAttachmentSizeCss(attachments: readonly AttachmentSizeInfo[
  * fragments as the native rules (`data-url*=`) and writes the size after the
  * block's icon and name.
  */
-export function buildFileBlockSizeCss(attachments: readonly AttachmentSizeInfo[]): string {
-  return buildSizeRules(attachments, (fragment) => [
+export function buildFileBlockSizeCss(
+  attachments: readonly AttachmentSizeInfo[],
+  locale: Locale = DEFAULT_LOCALE,
+): string {
+  return buildSizeRules(attachments, locale, (fragment) => [
     `.bn-block-content[data-content-type="file"][data-url*=${fragment}] .bn-file-name-with-icon::after`,
   ]);
 }
