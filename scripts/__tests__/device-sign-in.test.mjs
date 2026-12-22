@@ -190,7 +190,7 @@ describe("signInCleanStepsIosYaml", () => {
     }
   });
 
-  it("taps Log in only once the password field shows dots", () => {
+  it("checks the password field's dots (optional: unproven on iOS) just before Log in", () => {
     const { first, retry } = attempts(stepsDocs()[1]);
     for (const commands of [first.commands, retry.commands]) {
       const form = formOf(commands);
@@ -201,6 +201,8 @@ describe("signInCleanStepsIosYaml", () => {
       const logIn = form.findIndex((c) => c.tapOn?.id === LOGIN_IDS.button);
       assert.ok(dots >= 0 && logIn >= 0);
       assert.equal(logIn, dots + 1);
+      assert.equal(form[dots].assertVisible.optional, true);
+      assert.equal(form[dots].assertVisible.label, SIGN_IN_STEP_LABELS.passwordDots);
       assert.equal(form.at(-1).tapOn.id, LOGIN_IDS.button);
     }
   });
@@ -478,8 +480,8 @@ describe("signInFailureDetail", () => {
       entry(
         "assertConditionCommand",
         {
-          condition: { visible: { idRegex: LOGIN_IDS.password, textRegex: PASSWORD_DOTS } },
-          label: SIGN_IN_STEP_LABELS.passwordDots,
+          condition: { notVisible: { idRegex: KEYBOARD_ID } },
+          label: SIGN_IN_STEP_LABELS.keyboardClosed,
         },
         "FAILED",
       ),
@@ -489,7 +491,7 @@ describe("signInFailureDetail", () => {
         "FAILED",
       ),
     ]);
-    assert.equal(detail(), `stopped at "${SIGN_IN_STEP_LABELS.passwordDots}"`);
+    assert.equal(detail(), `stopped at "${SIGN_IN_STEP_LABELS.keyboardClosed}"`);
   });
 
   it("the wrapper's Notebooks check alone: reported, as nothing says more", () => {

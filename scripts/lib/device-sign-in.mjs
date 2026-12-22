@@ -7,8 +7,9 @@
 // The iOS steps (signInCleanStepsIosYaml) are the supervisor's, not the PR
 // head's, so a PR can't change the YAML that reads the account's password,
 // and a fix here reaches every PR's device run as soon as it merges. They use
-// only constructs already proven on iOS in apps/mobile/e2e: id taps, the
-// keyboard's `inputView`, the password field's dots, and stopApp/launchApp.
+// only constructs already proven on iOS in apps/mobile/e2e as required steps:
+// id taps, the keyboard's `inputView` and stopApp/launchApp. The password
+// field's dots, unproven on iOS, are an `optional` check.
 //
 // Imports from device-lane.mjs are used at call time only: device-lane.mjs
 // imports this module back.
@@ -238,10 +239,15 @@ function attemptYaml({ restart }) {
       keyboard: L.passwordKeyboard,
       type: L.typePassword,
     }),
-    // Log in only with a password in its field.
+    // Recorded, not required: Maestro may not read an iOS secure field's
+    // text (apps/mobile/e2e/09-password-visibility.yaml checks it on Android
+    // only), and a required check would stop every iOS sign-in here. Its
+    // status in the debug output says whether it saw the dots; a password
+    // that never reached the field fails at "wait for Notebooks" instead.
     "- assertVisible:",
     `    id: "${LOGIN_IDS.password}"`,
     `    text: "${PASSWORD_DOTS}"`,
+    "    optional: true",
     `    label: "${L.passwordDots}"`,
     "- tapOn:",
     `    id: "${LOGIN_IDS.button}"`,
