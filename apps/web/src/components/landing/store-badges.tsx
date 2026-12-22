@@ -70,12 +70,14 @@ export function StoreBadges({ googlePlayPublic = GOOGLE_PLAY_PUBLIC }: StoreBadg
           <a
             href={GOOGLE_PLAY_URL}
             aria-label="Get Drafto on Google Play"
-            className={badgeLinkClassName}
+            className={`${badgeLinkClassName} flow-root`}
           >
             {/*
              * Google's PNG (646×250) has transparent clear space built in: the badge itself is
              * 168px of the 250px height, 41px in from each edge. At 60px tall the badge is 40px,
              * like Apple's, and the -10px margin keeps the padding out of the row's layout.
+             * The image is then wider than its link, so `max-w-none` stops it being squashed to
+             * fit, and `flow-root` on the link keeps the margins inside it.
              */}
             <Image
               src="/badges/google-play.png"
@@ -83,7 +85,7 @@ export function StoreBadges({ googlePlayPublic = GOOGLE_PLAY_PUBLIC }: StoreBadg
               width={155}
               height={60}
               unoptimized
-              className="-m-2.5 block h-15 w-auto"
+              className="-m-2.5 block h-15 w-auto max-w-none"
             />
           </a>
         </li>
