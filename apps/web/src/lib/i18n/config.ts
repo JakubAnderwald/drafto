@@ -6,15 +6,15 @@ import {
   type Locale,
 } from "@drafto/shared";
 
-/**
- * Whether visitors get Polish. While it is `false`, the browser's language is ignored and the
- * Language setting is hidden, so everyone sees English. Only a hand-set `drafto_lang=pl` cookie
- * shows Polish, for testing (docs/features/localization.md).
- */
-export const POLISH_ENABLED: boolean = false;
-
 /** The language the user chose: `en` or `pl`. Without it the browser's language decides. */
 export const LANGUAGE_COOKIE = "drafto_lang";
+
+/**
+ * The request header in which middleware tells the page the language of its address, for the
+ * public pages with an address per language (`public-pages.ts`). A client's own copy is dropped.
+ */
+export const LOCALE_HEADER = "x-drafto-locale";
+
 const LANGUAGE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 
 /** The value of one cookie in a `Cookie` header or `document.cookie`, or null. */
@@ -42,13 +42,26 @@ export interface LocaleSources {
 }
 
 /** The language to render: the user's choice first, then the browser's language. */
-export function resolveLocale(
-  { cookies, acceptLanguage }: LocaleSources,
-  polishEnabled: boolean = POLISH_ENABLED,
-): Locale {
+export function resolveLocale({ cookies, acceptLanguage }: LocaleSources): Locale {
   const preference = languagePreference(cookies);
-  if (isLocale(preference)) return preference;
-  return polishEnabled ? localeFromAcceptLanguage(acceptLanguage) : "en";
+  return isLocale(preference) ? preference : localeFromAcceptLanguage(acceptLanguage);
+}
+
+/** The language the visitor prefers, from a request's headers. */
+export function preferredLocale(requestHeaders: Headers): Locale {
+  return resolveLocale({
+    cookies: requestHeaders.get("cookie"),
+    acceptLanguage: requestHeaders.get("accept-language"),
+  });
+}
+
+/**
+ * The language to answer a request in: the one its address belongs to (a Polish public page is
+ * Polish for everyone), then the visitor's preference.
+ */
+export function requestLocale(requestHeaders: Headers): Locale {
+  const addressed = requestHeaders.get(LOCALE_HEADER);
+  return isLocale(addressed) ? addressed : preferredLocale(requestHeaders);
 }
 
 /** The `document.cookie` assignment that stores a choice. `system` removes the cookie. */

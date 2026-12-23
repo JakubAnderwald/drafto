@@ -364,9 +364,9 @@ Full reference with all 9 tools enumerated, auth model, and registry publishing 
 
 ## Privacy Policy Maintenance
 
-The policy at [drafto.eu/privacy](https://drafto.eu/privacy) (`apps/web/src/app/privacy/page.tsx`) is linked from the App Store and Play listings, so it must describe what the apps actually do. Processor inventory, code locations and the guard test: [`docs/features/privacy-policy.md`](./docs/features/privacy-policy.md).
+The policy at [drafto.eu/privacy](https://drafto.eu/privacy) (`apps/web/src/app/privacy/policy-en.tsx`, and `policy-pl.tsx` in Polish) is linked from the App Store and Play listings, so it must describe what the apps actually do. Processor inventory, code locations and the guard test: [`docs/features/privacy-policy.md`](./docs/features/privacy-policy.md).
 
-**Maintenance rules (agents must follow):** update `apps/web/src/app/privacy/page.tsx` — and its "Last updated" date — in the **same PR** whenever a change:
+**Maintenance rules (agents must follow):** update `policy-en.tsx` and `policy-pl.tsx` in `apps/web/src/app/privacy/` — and `LAST_UPDATED` in `policy-dates.ts` — in the **same PR** whenever a change:
 
 - adds, removes, or swaps a third-party service or SDK that receives user data (analytics, error tracking, email, AI, auth provider, hosting, storage)
 - collects a new category of personal data, or a new field on the user or account

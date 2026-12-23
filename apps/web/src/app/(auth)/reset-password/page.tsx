@@ -1,29 +1,29 @@
 "use client";
 
 import { useState } from "react";
-import { MIN_PASSWORD_LENGTH, describeAuthError } from "@drafto/shared";
+import { MIN_PASSWORD_LENGTH } from "@drafto/shared";
 import { createClient } from "@/lib/supabase/client";
 import { enterApp } from "@/lib/auth/enter-app";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
+import { authErrorText, useAuthFormErrors } from "@/hooks/use-auth-form-errors";
 import { useTranslation } from "@/hooks/use-translation";
 
 export default function ResetPasswordPage() {
-  const i18n = useTranslation();
-  const { t } = i18n;
+  const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const { errors, show, clear } = useAuthFormErrors();
   const [loading, setLoading] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    clear();
 
     if (password !== confirmPassword) {
-      setError(t("auth.passwordsDontMatch"));
+      show((lang) => ({ form: lang.t("auth.passwordsDontMatch") }));
       return;
     }
 
@@ -35,10 +35,7 @@ export default function ResetPasswordPage() {
     });
 
     if (updateError) {
-      // English shows Supabase's own text; other languages have only Drafto's copy.
-      const message =
-        i18n.locale === "en" ? updateError.message : describeAuthError(updateError, i18n).message;
-      setError(message);
+      show(authErrorText(updateError));
       setLoading(false);
       return;
     }
@@ -80,9 +77,9 @@ export default function ResetPasswordPage() {
           />
         </div>
 
-        {error && (
+        {errors.form && (
           <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-            {error}
+            {errors.form}
           </div>
         )}
 

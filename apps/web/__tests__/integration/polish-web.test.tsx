@@ -21,6 +21,7 @@ const auth = {
   resetPasswordForEmail: vi.fn(),
   updateUser: vi.fn(),
   signOut: vi.fn(),
+  getSession: vi.fn(),
 };
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth }) }));
 
@@ -82,6 +83,12 @@ describe("auth pages in Polish", () => {
     await user.click(screen.getByRole("button", { name: "Zarejestruj się" }));
     expect(screen.getByText("Hasło musi mieć co najmniej 6 znaków.")).toBeInTheDocument();
     expect(auth.signUp).not.toHaveBeenCalled();
+
+    // The confirmation email arrives in the language of the form.
+    auth.signUp.mockResolvedValue({ data: { user: { id: "u1" }, session: null }, error: null });
+    await user.type(screen.getByLabelText("Hasło"), "456");
+    await user.click(screen.getByRole("button", { name: "Zarejestruj się" }));
+    expect(auth.signUp.mock.calls[0][0].options.data).toEqual({ drafto_lang: "pl" });
   });
 
   it("puts the bold address inside the Polish sentence", async () => {
@@ -152,10 +159,27 @@ describe("settings in Polish", () => {
       const about = within(screen.getByTestId("about-section"));
       expect(about.getByRole("link", { name: "Polityka prywatności" })).toBeInTheDocument();
       expect(screen.getByTestId("build-commit")).toHaveTextContent("Kompilacja abc1234");
-      // Visitors can't pick a language until the public pages are translated (#1034).
-      expect(screen.queryByTestId("language-section")).not.toBeInTheDocument();
+      expect(screen.getByTestId("language-section")).toBeInTheDocument();
+      expect(about.getByRole("link", { name: "Pomoc" })).toHaveAttribute("href", "/pl/pomoc");
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("saves the language on the account of a signed-in user", async () => {
+    const user = userEvent.setup();
+    auth.updateUser.mockResolvedValue({ error: null });
+    auth.getSession.mockResolvedValue({ data: { session: {} } });
+    document.cookie = "sb-test-auth-token=session; Path=/";
+    try {
+      renderPolish(<LanguageSection />);
+      await user.click(screen.getByRole("radio", { name: "English" }));
+      await waitFor(() =>
+        expect(auth.updateUser).toHaveBeenCalledWith({ data: { drafto_lang: "en" } }),
+      );
+    } finally {
+      document.cookie = "sb-test-auth-token=; Max-Age=0; Path=/";
+      document.cookie = "drafto_lang=; Max-Age=0; Path=/";
     }
   });
 

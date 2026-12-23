@@ -1,8 +1,10 @@
-import { PRIVACY_POLICY_PATH, SUPPORT_PATH } from "@drafto/shared";
+import type { MessageKey } from "@drafto/shared";
+import type { PublicPageId } from "@/lib/i18n/public-pages";
 
 // The public legal pages every web link list points at: LegalLinks on the signed-out pages and
-// the About card in Settings. Relative paths, so a preview links its own copy of each page.
+// the About card in Settings. `publicPath` gives each one's address in the user's language, a
+// relative path, so a preview links its own copy of each page.
 export const LEGAL_PAGES = [
-  { key: "privacy", href: PRIVACY_POLICY_PATH, labelKey: "common.privacyPolicy" },
-  { key: "support", href: SUPPORT_PATH, labelKey: "common.support" },
-] as const;
+  { page: "privacy", labelKey: "common.privacyPolicy" },
+  { page: "support", labelKey: "common.support" },
+] as const satisfies readonly { page: PublicPageId; labelKey: MessageKey }[];

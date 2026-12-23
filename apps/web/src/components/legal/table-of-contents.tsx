@@ -1,6 +1,9 @@
+"use client";
+
 import { useId } from "react";
 import type { OutlineEntry } from "@/components/legal/document-outline";
 import { Card } from "@/components/ui/card";
+import { useTranslation } from "@/hooks/use-translation";
 
 export interface TableOfContentsProps {
   entries: readonly OutlineEntry[];
@@ -11,6 +14,7 @@ export interface TableOfContentsProps {
  * entries run down the first column, then the second, so the numbers read in order.
  */
 export function TableOfContents({ entries }: TableOfContentsProps) {
+  const { t } = useTranslation();
   const headingId = useId();
   const rows = Math.ceil(entries.length / 2);
   return (
@@ -20,7 +24,7 @@ export function TableOfContents({ entries }: TableOfContentsProps) {
           id={headingId}
           className="text-fg-muted text-xs font-semibold tracking-widest uppercase"
         >
-          On this page
+          {t("document.onThisPage")}
         </h2>
         <ol
           className="mt-5 grid gap-x-8 gap-y-3 text-sm sm:grid-flow-col sm:grid-cols-2"

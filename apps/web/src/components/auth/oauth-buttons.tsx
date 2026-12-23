@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { describeAuthError, oauthQueryParams } from "@drafto/shared";
+import { oauthQueryParams } from "@drafto/shared";
+import { authErrorText, useAuthFormErrors } from "@/hooks/use-auth-form-errors";
 import { useTranslation } from "@/hooks/use-translation";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/cn";
@@ -44,13 +45,12 @@ interface OAuthButtonsProps {
 }
 
 export function OAuthButtons({ className }: OAuthButtonsProps) {
-  const i18n = useTranslation();
-  const { t } = i18n;
+  const { t } = useTranslation();
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { errors, show, clear } = useAuthFormErrors();
 
   async function handleOAuthSignIn(provider: OAuthProvider) {
-    setError(null);
+    clear();
     setLoadingProvider(provider);
 
     try {
@@ -67,14 +67,11 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
       });
 
       if (oauthError) {
-        // English shows Supabase's own text; other languages have only Drafto's copy.
-        const message =
-          i18n.locale === "en" ? oauthError.message : describeAuthError(oauthError, i18n).message;
-        setError(message);
+        show(authErrorText(oauthError));
         setLoadingProvider(null);
       }
     } catch {
-      setError(t("errors.generic"));
+      show((lang) => ({ form: lang.t("errors.generic") }));
       setLoadingProvider(null);
     }
   }
@@ -118,9 +115,9 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
         {loadingProvider === "apple" ? t("auth.redirecting") : "Apple"}
       </button>
 
-      {error && (
+      {errors.form && (
         <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-          {error}
+          {errors.form}
         </div>
       )}
     </div>

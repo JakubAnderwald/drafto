@@ -3,7 +3,9 @@ import { account } from "./account";
 import { auth } from "./auth";
 import { common } from "./common";
 import { editor } from "./editor";
+import { email } from "./email";
 import { errors } from "./errors";
+import { landing } from "./landing";
 import { notes } from "./notes";
 import { settings } from "./settings";
 import { transfer } from "./transfer";
@@ -18,6 +20,8 @@ export const en = {
   ...notes,
   ...editor,
   ...transfer,
+  ...landing,
+  ...email,
 } as const;
 
 export type MessageKey = keyof typeof en;

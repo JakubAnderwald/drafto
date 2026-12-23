@@ -2,8 +2,8 @@ import type { BrowserContext, ConsoleMessage, Page } from "@playwright/test";
 import { expect, test } from "./helpers/test";
 
 /**
- * Polish texts (#1033). Visitors don't get Polish yet (`POLISH_ENABLED` in
- * `src/lib/i18n/config.ts`), so these set the `drafto_lang` cookie by hand.
+ * Polish texts, who gets them, and switching (docs/features/localization.md). The signed-in tests
+ * choose Polish with the `drafto_lang` cookie, as the Language setting does.
  */
 
 const ORIGIN = "http://localhost:3000";
@@ -45,13 +45,80 @@ test.describe("signed out", () => {
     expect(errors).toEqual([]);
   });
 
+  test("the switcher on the login page keeps what was typed", async ({ page }) => {
+    const errors = collectHydrationErrors(page);
+    await page.goto("/login");
+    await page.getByLabel("Email").fill("someone@example.com");
+    await page.getByRole("button", { name: "Log in", exact: true }).click();
+    await expect(page.getByText("Please enter your password.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Polski" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Logowanie" })).toBeVisible();
+    await expect(page.getByLabel("E-mail")).toHaveValue("someone@example.com");
+    await expect(page.getByText("Podaj hasło.")).toBeVisible();
+
+    await page.getByRole("button", { name: "English" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Log In" })).toBeVisible();
+    await expect(page.getByLabel("Email")).toHaveValue("someone@example.com");
+    expect(errors).toEqual([]);
+  });
+
+  test("switching the language keeps a pending password reset", async ({ page, context }) => {
+    // The cookie the emailed link needs. A real request would send an email.
+    const verifier = { name: "sb-e2e-auth-token-code-verifier", value: "pending", url: ORIGIN };
+    await context.addCookies([verifier]);
+    const authRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/auth/v1/")) authRequests.push(request.url());
+    });
+
+    await page.goto("/forgot-password");
+    await page.getByRole("button", { name: "Polski" }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "pl");
+
+    const kept = (await context.cookies()).find((cookie) => cookie.name === verifier.name);
+    expect(kept?.value).toBe(verifier.value);
+    expect(authRequests).toEqual([]);
+  });
+
+  test("a Polish page leads an English visitor to an English login page", async ({ page }) => {
+    await page.goto("/pl");
+    await page.getByRole("link", { name: "Zaloguj się" }).click();
+    await expect(page).toHaveURL("/login");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await expect(page).toHaveTitle("Log in — Drafto");
+  });
+
   test.describe("with a Polish browser", () => {
     test.use({ locale: "pl-PL" });
 
-    test("still shows English while Polish is switched off", async ({ page }) => {
+    test("gets Polish pages without choosing anything", async ({ page }) => {
+      const errors = collectHydrationErrors(page);
+
+      await page.goto("/");
+      await expect(page).toHaveURL("/pl");
+      await expect(page.locator("html")).toHaveAttribute("lang", "pl");
+      await expect(page).toHaveTitle(/^Drafto — notatki/);
+
+      await page.getByRole("link", { name: "Polityka prywatności" }).click();
+      await expect(page).toHaveURL("/pl/polityka-prywatnosci");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Polityka prywatności");
+
       await page.goto("/login");
+      await expect(page).toHaveURL("/login");
+      await expect(page.getByRole("heading", { level: 1, name: "Logowanie" })).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+
+    test("stays in English after the switcher chose it", async ({ page }) => {
+      await page.goto("/pl/pomoc");
+      await page.getByRole("link", { name: "English" }).click();
+      await expect(page).toHaveURL("/support");
       await expect(page.locator("html")).toHaveAttribute("lang", "en");
-      await expect(page.getByRole("heading", { level: 1, name: "Log In" })).toBeVisible();
+
+      await page.goto("/");
+      await expect(page).toHaveURL("/");
+      await expect(page.getByRole("link", { name: "Log in" })).toBeVisible();
     });
   });
 });

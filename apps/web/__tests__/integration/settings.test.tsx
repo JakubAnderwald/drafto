@@ -333,14 +333,14 @@ describe("SettingsPage", () => {
   });
 
   describe("Storage section", () => {
-    it("sits between the Connect to Claude card and the Delete account section", async () => {
+    it("sits between the Language card and the Notes section", async () => {
       await renderWithStorage(storageUsageResponse(0, 50 * MB));
 
       const section = storageSection();
       expect(section).toHaveTextContent("Storage");
       expect(section.className).toContain("mt-6");
       expect(section.nextElementSibling).toBe(screen.getByTestId("content-usage-section"));
-      expect(section.previousElementSibling).toHaveTextContent("Connect to Claude");
+      expect(section.previousElementSibling).toBe(screen.getByTestId("language-section"));
       expect(mockStorageFetch).toHaveBeenCalledTimes(1);
       expect(mockStorageFetch).toHaveBeenCalledWith(STORAGE_USAGE_URL, undefined);
     });

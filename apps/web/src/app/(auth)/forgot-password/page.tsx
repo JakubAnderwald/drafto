@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { describeAuthError, validateEmailField } from "@drafto/shared";
+import { validateEmailField } from "@drafto/shared";
 import { createClient } from "@/lib/supabase/client";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -9,33 +9,35 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FieldError } from "@/components/auth/field-error";
 import { Message } from "@/components/i18n/message";
+import {
+  authErrorCopy,
+  useAuthFormErrors,
+  type AuthFormErrors,
+} from "@/hooks/use-auth-form-errors";
 import { useTranslation } from "@/hooks/use-translation";
 
 export default function ForgotPasswordPage() {
-  const i18n = useTranslation();
-  const { t } = i18n;
+  const { t } = useTranslation();
   const [email, setEmail] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [emailError, setEmailError] = useState<string | undefined>(undefined);
+  const { errors, show, clear, clearField } = useAuthFormErrors();
+  // This form has no password field to show a password error under.
+  const bannerError = errors.form ?? errors.password;
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
 
-  function showEmailError(message: string) {
-    setEmailError(message);
-    emailRef.current?.focus();
+  function focusEmail(errors: AuthFormErrors) {
+    if (errors.email) emailRef.current?.focus();
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    clear();
 
     // An empty or malformed address is refused here, under the field (PrimeTestLab 11035 M-02).
-    const invalid = validateEmailField(email, i18n);
-    if (invalid) {
-      showEmailError(invalid);
-      return;
-    }
+    const validation = show((lang) => ({ email: validateEmailField(email, lang) }));
+    focusEmail(validation);
+    if (validation.email) return;
 
     setLoading(true);
 
@@ -46,16 +48,18 @@ export default function ForgotPasswordPage() {
       });
 
       if (resetError) {
-        const copy = describeAuthError(resetError, i18n);
-        if (copy.field === "email") showEmailError(copy.message);
-        else setError(copy.message);
+        focusEmail(show(authErrorCopy(resetError)));
         return;
       }
 
       setSuccess(true);
     } catch (err) {
-      const failed = t("auth.resetLinkFailed");
-      setError(i18n.locale === "en" && err instanceof Error ? err.message : failed);
+      show((lang) => ({
+        form:
+          lang.locale === "en" && err instanceof Error
+            ? err.message
+            : lang.t("auth.resetLinkFailed"),
+      }));
     } finally {
       setLoading(false);
     }
@@ -97,20 +101,20 @@ export default function ForgotPasswordPage() {
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
-              setEmailError(undefined);
+              clearField("email");
             }}
             placeholder={t("auth.emailPlaceholder")}
             className="mt-1"
-            error={Boolean(emailError)}
-            aria-invalid={emailError ? true : undefined}
-            aria-describedby={emailError ? "forgot-password-email-error" : undefined}
+            error={Boolean(errors.email)}
+            aria-invalid={errors.email ? true : undefined}
+            aria-describedby={errors.email ? "forgot-password-email-error" : undefined}
           />
-          <FieldError id="forgot-password-email-error" message={emailError} />
+          <FieldError id="forgot-password-email-error" message={errors.email} />
         </div>
 
-        {error && (
+        {bannerError && (
           <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-            {error}
+            {bannerError}
           </div>
         )}
 

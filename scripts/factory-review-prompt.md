@@ -201,7 +201,7 @@ In rough order of value:
     against production.
 11. **Privacy policy drift** — a change that triggers the Privacy Policy
     Maintenance rule in `CLAUDE.md` without updating
-    `apps/web/src/app/privacy/page.tsx` and its "Last updated" date in the same
+    `apps/web/src/app/privacy/policy-{en,pl}.tsx` and its "Last updated" date in the same
     PR. Triggers include: a new or swapped service or SDK that receives user
     data, a new category of personal data, a change to storage, retention or
     deletion, a new way for data to leave Drafto, an auth or session-storage

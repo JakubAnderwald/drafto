@@ -1,7 +1,13 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import DesignSystemPage from "@/app/design-system/page";
+
+// The page shows the language switcher, which reads the router.
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/design-system",
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 describe("DesignSystemPage", () => {
   it("renders all design token sections", () => {

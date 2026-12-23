@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { AuthAbout, AuthTagline } from "@/components/auth/auth-brand-copy";
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { LegalLinks } from "@/components/legal/legal-links";
 import { Card, CardBody } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
@@ -13,8 +14,10 @@ export const metadata: Metadata = {
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="brand-backdrop relative flex min-h-screen items-center justify-center px-4">
-      <div className="absolute top-4 right-4">
+    // The vertical padding keeps the title below the corner controls on a small phone.
+    <div className="brand-backdrop relative flex min-h-screen items-center justify-center px-4 py-14">
+      <div className="absolute top-4 right-4 flex items-center gap-2">
+        <LanguageSwitcher />
         <ThemeToggle />
       </div>
       <div className="w-full max-w-md">
