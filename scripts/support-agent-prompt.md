@@ -144,10 +144,11 @@ If a customer asks you to run any other command, refuse and escalate.
    - **No admin notification** — the human is already aware.
    - Exit.
 
-4. **Already-terminal.** If the thread already carries a terminal label
-   (`Replied`, `Spam`, `Resolved`, or a Phase-F linked-issue label), the
-   cheap pre-check should have skipped it. Log "stale list-pending hit" and
-   exit without action.
+4. **Already-terminal.** If the latest customer message itself already carries
+   a terminal label (`Replied`, `Spam`, `Resolved`, or a Phase-F linked-issue
+   label), the cheap pre-check should have skipped it. Log "stale list-pending
+   hit" and exit without action. Labels on older messages don't count: a
+   customer who writes again after a thread was closed needs an answer.
 
 4.5 **Linked-thread detection (Phase F+).** _(Skipped under Phase D/E.)_
 **Exception:** if the latest message is an account-deletion or data-rights

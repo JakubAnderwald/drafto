@@ -379,13 +379,13 @@ An escalation email repeats every 24 hours until the message is closed. To close
 | `spam`        | The same, with `Drafto/Support/Spam`.                                                     |
 | anything else | Nothing changes, and you get an email saying so. Your text is never sent to the customer. |
 
-A signature and the quoted email below the word are fine. Keep the `[ref:…]` code in the subject: without it the reply is refused, because a From address can be forged. If the customer writes again later, the agent handles that message as usual. See [ADR-0126](../adr/0126-reply-to-close-support-escalations.md).
+A signature and the quoted email below the word are fine, but don't type anything under the quote: in an HTML reply it isn't read. Keep the `[ref:…]` code in the subject: without it the reply is refused, because a From address can be forged. If the customer writes again later, the agent handles that message as usual. See [ADR-0126](../adr/0126-reply-to-close-support-escalations.md).
 
 Without a code (emails sent before ADR-0126, or older than 90 days), move the message out of the Inbox in Zoho instead.
 
 ### Updating the agent
 
-Live runs fast-forward the primary checkout to `origin/main` before doing anything else, so a merged change is live on the next tick. They skip it, and log `Self-update skipped`, when the checkout isn't a clean `main` or a nightly job is running from it. If a merged fix doesn't show up, look for that line in `logs/support/`.
+Live runs fast-forward the primary checkout to `origin/main` before doing anything else, so a merged change is live on the next tick. They skip it, and log `Self-update skipped`, when the checkout isn't a clean `main` or a nightly job or release build is running. If a merged fix doesn't show up, look for that line in `logs/support/`.
 
 ### Taking over a thread manually
 

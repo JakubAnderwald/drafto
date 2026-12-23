@@ -775,7 +775,7 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
   # The operator's reply to an escalation email ("done" / "spam", ADR-0126).
   # Handled in node and never passed to Claude, which could answer it or file
   # it as a public issue. On failure the reply stays pending for the next tick.
-  # "not-a-reply" is someone else's mail with that subject: it goes on to Claude.
+  # "not-a-reply" is a stranger's mail with that subject: it goes on to Claude.
   if [[ "$AUTO_CLASSIFY" -eq 1 && "$SUBJECT" == *"[Drafto Support] NeedsHuman:"* ]]; then
     REPLY_ACTION=""
     if REPLY_RESULT=$(echo "$ENTRY" | node "$SCRIPT_DIR/lib/escalation-reply.mjs" handle \
@@ -783,7 +783,7 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
         --support-email "$OAUTH_USER_EMAIL" 2>>"$LOG_FILE"); then
       REPLY_ACTION=$(echo "$REPLY_RESULT" | jq -r '.action')
       CLOSED_IDS="$CLOSED_IDS$(echo "$REPLY_RESULT" | jq -r '[.closed[] + " "] | add // ""')"
-      log "Escalation reply $MSG_ID: $REPLY_ACTION"
+      log "Escalation reply $MSG_ID: $REPLY_ACTION$(echo "$REPLY_RESULT" | jq -r 'if .error then " (\(.error)); next tick retries" else "" end')"
     else
       log "WARNING: escalation reply $MSG_ID failed; next tick retries"
     fi

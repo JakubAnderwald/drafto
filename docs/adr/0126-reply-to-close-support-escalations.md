@@ -17,12 +17,12 @@ The same emails showed a second problem. #1028 had added the full message to the
 **Reply commands.** The operator replies `done` or `spam` to an escalation email. `scripts/lib/escalation-reply.mjs` labels the original message `Resolved` or `Spam`, both finished states. Any other text changes nothing and gets an email saying so.
 
 - The runner handles the reply before the cooldown check and before Claude. No model sees it.
-- Each customer message gets a random 64-bit code, kept for 90 days in `logs/support-state.json` and sent as `[ref:<code>]` in the subject. A reply counts only if it comes from `SUPPORT_ADMIN_EMAIL` and carries a known code, because a From address can be forged.
+- Each customer message gets a random 64-bit code, kept for 90 days in `logs/support-state.json` and sent as `[ref:<code>]` in the subject. A reply counts only if it comes from `SUPPORT_ADMIN_EMAIL` and carries a known code, because a From address can be forged. A valid code from another address closes nothing and doesn't reach Claude; the operator is told. Replies without a valid code are answered at most 5 times a day.
 - The code belongs to one message. Closing it also closes older messages on the thread, never newer ones.
 - The command must be the only text above the signature or the quoted email.
 - `zoho-cli send` adds the code, the reply instructions and the customer's full message to the email. The model writes only the reason and the draft.
 
-**Self-update.** Live runs of `support-agent.sh` first fast-forward the checkout to `origin/main` and restart if it moved (`scripts/lib/checkout-update.sh`). The primary checkout is also the operator's working tree, so it is never reset: another branch, uncommitted changes, local commits or a running nightly job leave it alone, with a warning in the log. `SUPPORT_AUTOPULL=0` turns it off.
+**Self-update.** Live runs of `support-agent.sh` first fast-forward the checkout to `origin/main` and restart if it moved (`scripts/lib/checkout-update.sh`). The primary checkout is also the operator's working tree, so it is never reset: another branch, uncommitted changes, local commits, a running nightly job or a running release build leave it alone, with a warning in the log. `SUPPORT_AUTOPULL=0` turns it off.
 
 ## Consequences
 

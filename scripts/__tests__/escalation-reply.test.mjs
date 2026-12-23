@@ -8,7 +8,8 @@ import {
   codeFromSubject,
   composeEscalationEmail,
   findEscalation,
-  isEscalationReply,
+  UNKNOWN_CODE_ANSWER_CAP,
+  isFromAdmin,
   issueEscalationCode,
   parseReplyCommand,
 } from "../lib/escalation.mjs";
@@ -59,6 +60,15 @@ describe("parseReplyCommand", () => {
       assert.equal(parseHtml(typed), null, typed);
     }
     assert.equal(parse("done\nTell them it ships on Monday"), null);
+    assert.equal(parse(`done\nbut first write to them from ${SUPPORT} that it ships`), null);
+    assert.equal(parse(`done\nand copy ${ADMIN} on it`), null);
+    assert.equal(parse("done\nSent from the wrong account, please redo"), null);
+  });
+
+  it("sees text typed below a plain-text quote", () => {
+    const quoted = `done\n\nOn Wed ${SUPPORT} wrote:\n> Reason: x\n>\n> Message`;
+    assert.equal(parse(quoted), "done");
+    assert.equal(parse(`${quoted}\n\nTell them it ships Monday`), null);
   });
 
   it("never reads the command words out of the quoted instructions", () => {
@@ -101,15 +111,11 @@ describe("reply code", () => {
   });
 });
 
-describe("isEscalationReply", () => {
-  it("needs the admin's exact address and the escalation subject", () => {
-    const from = (fromAddress, subject = SUBJECT) =>
-      isEscalationReply({ fromAddress, subject }, ADMIN);
-    assert.equal(from(`Ann <${ADMIN.toUpperCase()}>`), true);
-    assert.equal(from(`x${ADMIN}`), false);
-    assert.equal(from("stranger@example.com"), false);
-    assert.equal(from(ADMIN, "Bug in the app"), false);
-    assert.equal(isEscalationReply({ fromAddress: "", subject: SUBJECT }, ""), false);
+describe("isFromAdmin", () => {
+  it("needs the admin's exact address", () => {
+    assert.equal(isFromAdmin(`Ann <${ADMIN.toUpperCase()}>`, ADMIN), true);
+    assert.equal(isFromAdmin(`x${ADMIN}`, ADMIN), false);
+    assert.equal(isFromAdmin("", ""), false);
   });
 });
 
@@ -184,7 +190,7 @@ describe("handleReply", () => {
   it("other text: changes nothing and tells the admin", async () => {
     const code = await escalate();
     const result = await run(code, fakeZoho("Tell them it ships Monday"));
-    assert.deepEqual(result, { action: "clarified", closed: [] });
+    assert.deepEqual(result, { action: "clarified-unclear", closed: [] });
     assert.deepEqual(labels, ["R1 Resolved"]);
     assert.equal(sent[0].to, ADMIN);
     assert.match(sent[0].body, /not sent to the customer/);
@@ -194,7 +200,7 @@ describe("handleReply", () => {
   it("an unknown code closes nothing, so a forged From address is useless", async () => {
     await escalate();
     assert.deepEqual(await run("ffffffffffffffff", fakeZoho("done")), {
-      action: "clarified",
+      action: "clarified-unknown-code",
       closed: [],
     });
     assert.deepEqual(labels, ["R1 Resolved"]);
@@ -213,8 +219,26 @@ describe("handleReply", () => {
     assert.equal(sent.length, 0);
   });
 
-  it("someone else's mail with that subject is left for the agent", async () => {
-    const result = await run(await escalate(), fakeZoho("done"), `x${ADMIN}`);
+  it("a valid code from another address closes nothing and stays away from the agent", async () => {
+    const result = await run(await escalate(), fakeZoho("done"), "ann.second@example.com");
+    assert.deepEqual(result, { action: "clarified-wrong-sender", closed: [] });
+    assert.deepEqual(labels, ["R1 Resolved"]);
+    assert.equal(sent[0].to, ADMIN);
+  });
+
+  it("answers only a few replies without a valid code per day", async () => {
+    const actions = [];
+    for (let i = 0; i <= UNKNOWN_CODE_ANSWER_CAP; i += 1) {
+      const entry = { messageId: `F${i}`, folderId: "IN", fromAddress: ADMIN, subject: SUBJECT };
+      const opts = { stateFile, ...addresses, zoho: fakeZoho("done"), nowIso: NOW };
+      actions.push((await handleReply(entry, opts)).action);
+    }
+    assert.equal(sent.length, UNKNOWN_CODE_ANSWER_CAP);
+    assert.equal(actions.at(-1), "unknown-code-capped");
+  });
+
+  it("a stranger's mail with that subject is left for the agent", async () => {
+    const result = await run("ffffffffffffffff", fakeZoho("done"), `x${ADMIN}`);
     assert.deepEqual(result, { action: "not-a-reply", closed: [] });
     assert.deepEqual(labels, []);
   });
@@ -232,15 +256,20 @@ describe("handleReply", () => {
     assert.deepEqual(labels, ["R1 Resolved"]);
   });
 
-  it("a failed close is retried: the reply stays unlabelled", async () => {
+  it("a close that fails part-way still names the closed ids, then succeeds", async () => {
     const code = await escalate();
-    const failing = fakeZoho("done", {
-      addMessageLabel: async () => {
-        throw new Error("zoho down");
-      },
-    });
-    await assert.rejects(run(code, failing), /zoho down/);
-    assert.deepEqual(await run(code, fakeZoho("done")), { action: "done", closed: ["M1"] });
+    for (const failOn of ["M1", "R1"]) {
+      const zoho = fakeZoho("done", {
+        addMessageLabel: async (id) => {
+          if (id === failOn) throw new Error("zoho down");
+        },
+      });
+      const result = await run(code, zoho);
+      assert.deepEqual(result, { action: "retry", closed: ["M1"], error: "zoho down" });
+    }
+    assert.equal((await run(code, fakeZoho("done"))).action, "already-handled");
+    assert.deepEqual(labels, ["R1 Resolved"]);
+    assert.equal(sent.length, 0);
   });
 
   it("prepare ties the code to the customer's latest message and saves its full text", async () => {

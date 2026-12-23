@@ -29,12 +29,12 @@ function commit(cwd, text) {
   git(cwd, "add", "file.txt");
   git(cwd, "commit", "-qm", text);
 }
-function update({ nightly = false } = {}) {
+function update({ busy = false } = {}) {
   const r = spawnSync(
     "/bin/bash",
     [
       "-c",
-      `set -euo pipefail; source "$1"; nightly_job_running() { ${nightly ? "true" : "false"}; }; rc=0; fast_forward_checkout "$2" || rc=$?; exit $rc`,
+      `set -euo pipefail; source "$1"; checkout_in_use() { ${busy ? "true" : "false"}; }; rc=0; fast_forward_checkout "$2" || rc=$?; exit $rc`,
       "bash",
       lib,
       clone,
@@ -86,10 +86,41 @@ describe("fast_forward_checkout", () => {
     assert.equal(head(clone), local);
   });
 
-  it("waits while a nightly job runs from the checkout", () => {
+  it("waits while a nightly job or release build runs", () => {
     commit(origin, "two");
-    assert.equal(update({ nightly: true }).status, 1);
+    assert.equal(update({ busy: true }).status, 1);
     assert.notEqual(head(clone), head(origin));
+  });
+});
+
+describe("checkout_in_use", () => {
+  // The patterns run as grep -E over sample command lines; pgrep -f uses the
+  // same extended syntax.
+  const patterns = [...readFileSync(lib, "utf8").matchAll(/pgrep -f '([^']+)'/g)].map((m) => m[1]);
+  const busy = (command) =>
+    patterns.some((p) => spawnSync("grep", ["-qE", p], { input: `${command}\n` }).status === 0);
+
+  it("recognises nightly jobs and release builds", () => {
+    assert.equal(patterns.length, 3);
+    for (const command of [
+      "/bin/bash /Users/x/code/drafto/scripts/nightly-support.sh",
+      "node /opt/homebrew/bin/pnpm release:beta",
+      "node /opt/homebrew/bin/pnpm run release:beta:ios",
+      "ruby /opt/homebrew/bin/bundle exec fastlane mac beta",
+      "/usr/local/bin/ruby /x/bin/fastlane ios beta",
+    ]) {
+      assert.equal(busy(command), true, command);
+    }
+  });
+
+  it("ignores a claude session whose prompt mentions them", () => {
+    for (const command of [
+      "claude -p Run bundle exec fastlane mac beta and scripts/nightly-support.sh",
+      "node /x/scripts/lib/run-claude.mjs -p pnpm release:beta uses fastlane",
+      "node /opt/homebrew/bin/pnpm test",
+    ]) {
+      assert.equal(busy(command), false, command);
+    }
   });
 });
 

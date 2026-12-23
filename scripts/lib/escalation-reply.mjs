@@ -11,8 +11,8 @@
 //     stdin: the list-pending entry of a reply to an escalation email. Acts on
 //     "done" / "spam", or emails the operator that nothing changed. No model
 //     sees the reply. Prints {action, closed}: `closed` lists the message ids it
-//     finished. "not-a-reply" means the mail only looks like one (someone else
-//     sent it) and is ordinary support mail. A Zoho failure exits non-zero and
+//     finished. "retry" is a close that failed part-way. "not-a-reply" means the mail only
+//     looks like one (no valid code, not from the admin) and is ordinary mail. A Zoho failure exits non-zero and
 //     leaves the reply unlabelled, so the next tick retries it.
 
 import { promises as fs } from "node:fs";
@@ -23,12 +23,14 @@ import {
   clearCooldown,
   codeFromSubject,
   findEscalation,
-  isEscalationReply,
+  hasEscalationSubject,
+  isFromAdmin,
   issueEscalationCode,
   latestCustomerMessage,
   messageText,
   parseReplyCommand,
   recordHandledReply,
+  takeUnknownCodeAnswer,
   unwrapEmail,
   wasReplyHandled,
 } from "./escalation.mjs";
@@ -40,14 +42,19 @@ import * as zohoCli from "./zoho-cli.mjs";
 
 const REPLY_DONE_LABEL = "Drafto/Support/Resolved";
 
-function clarification(escalation, supportEmail) {
-  const why = escalation
-    ? 'I act only on a reply that says just "done" (close it) or "spam" (mark it as spam).'
-    : "I couldn't match your reply to an open escalation: its code is missing or older than 90 days.";
+const CLARIFICATIONS = {
+  unclear: 'I act only on a reply that says just "done" (close it) or "spam" (mark it as spam).',
+  "unknown-code":
+    "I couldn't match your reply to an open escalation: its code is missing or older than 90 days.",
+  "wrong-sender":
+    "The reply came from another address. I act only on replies from the address this email went to.",
+};
+
+function clarification(reason, supportEmail) {
   return [
     "Nothing changed, and your message was not sent to the customer.",
     "",
-    why,
+    CLARIFICATIONS[reason],
     "",
     `To answer the customer, write to them from ${supportEmail} in Zoho.`,
     "",
@@ -65,10 +72,9 @@ async function sendClarification(zoho, { messageId, subject, to, body }) {
   }
 }
 
-// Label the escalated message and the older ones on its thread. A message that
-// arrived after the escalation email stays unlabelled, so the agent still
-// picks it up.
-async function closeEscalation(zoho, { messageId, threadId }, label) {
+// The escalated message and the older ones on its thread. A message that
+// arrived after the escalation email is left out, so the agent still picks it up.
+async function messagesToClose(zoho, { messageId, threadId }) {
   const ids = new Set([messageId]);
   if (threadId) {
     const messages = await zoho.getThread(threadId);
@@ -81,7 +87,6 @@ async function closeEscalation(zoho, { messageId, threadId }, label) {
       }
     }
   }
-  for (const id of ids) await zoho.addMessageLabel(id, label);
   return [...ids];
 }
 
@@ -89,42 +94,60 @@ export async function handleReply(
   entry,
   { stateFile, adminEmail, supportEmail, zoho = zohoCli, nowIso = new Date().toISOString() },
 ) {
-  if (!isEscalationReply(entry, adminEmail)) return { action: "not-a-reply", closed: [] };
+  if (!hasEscalationSubject(entry.subject)) return { action: "not-a-reply", closed: [] };
+  const state = await loadState(stateFile);
+  const escalation = findEscalation(state, codeFromSubject(entry.subject), nowIso);
+  const fromAdmin = isFromAdmin(entry.fromAddress, adminEmail);
+  // A valid code from another address is still a reply to our email, most
+  // likely the operator's second account. It quotes the customer's message, so
+  // it must not reach Claude either.
+  if (!fromAdmin && !escalation) return { action: "not-a-reply", closed: [] };
+
   const messageId = entry.messageId ?? entry.id;
   if (!messageId || !entry.folderId) throw new Error("entry has no messageId or folderId");
   const finish = async (action, closed = []) => {
     await zoho.addMessageLabel(messageId, REPLY_DONE_LABEL);
     return { action, closed };
   };
-
-  const state = await loadState(stateFile);
   if (wasReplyHandled(state, messageId)) return finish("already-handled");
 
   // An out-of-office reply gets no answer, or the two would mail each other forever.
   const envelope = isAutoReplyableEnvelope(await zoho.getHeaders(entry.folderId, messageId));
   if (!envelope.ok) return finish("ignored-automatic");
 
-  const escalation = findEscalation(state, codeFromSubject(entry.subject), nowIso);
   const text = unwrapEmail(await zoho.getContent(entry.folderId, messageId));
   const command = parseReplyCommand(text, { supportEmail, adminEmail });
 
-  let closed = [];
-  if (escalation && command) {
-    closed = await closeEscalation(zoho, escalation, REPLY_LABELS[command]);
-    clearCooldown(state, escalation);
-  } else {
+  if (escalation && fromAdmin && command) {
+    const closed = await messagesToClose(zoho, escalation);
+    try {
+      for (const id of closed) await zoho.addMessageLabel(id, REPLY_LABELS[command]);
+      clearCooldown(state, escalation);
+      recordHandledReply(state, messageId, nowIso);
+      await saveState(state, stateFile);
+      return await finish(command, closed);
+    } catch (err) {
+      // The runner's listing is older than this reply. It needs the ids even
+      // now, or it would hand a message just closed back to Claude.
+      return { action: "retry", closed, error: err.message };
+    }
+  }
+
+  const reason = !escalation ? "unknown-code" : !fromAdmin ? "wrong-sender" : "unclear";
+  const answer = escalation !== null || takeUnknownCodeAnswer(state, nowIso);
+  if (answer) {
     // Always to the configured admin, never to the reply's own From address.
     await sendClarification(zoho, {
       messageId,
       subject: entry.subject,
       to: adminEmail,
-      body: clarification(escalation, supportEmail),
+      body: clarification(reason, supportEmail),
     });
   }
   // Saved before labelling, so a failed label can't send the clarification twice.
   recordHandledReply(state, messageId, nowIso);
   await saveState(state, stateFile);
-  return finish(escalation && command ? command : "clarified", closed);
+  return finish(answer ? `clarified-${reason}` : "unknown-code-capped");
 }
 
 export async function prepareEscalation(bundle, { stateFile, messageFile, nowIso }) {

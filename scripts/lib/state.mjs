@@ -69,7 +69,8 @@
 //       codes: {                                       // kept 90 days
 //         "<16 hex>": { messageId, threadId: string | null, issuedAt: ISO-8601 }
 //       },
-//       handledReplies: { "<zohoMessageId>": ISO-8601 } // operator replies already acted on
+//       handledReplies: { "<zohoMessageId>": ISO-8601 }, // operator replies already acted on
+//       unknownCodeAnswers: [ISO-8601, ...]            // last 24h, capped
 //     }
 //   }
 
@@ -92,7 +93,7 @@ export function emptyState() {
     threads: {},
     senders: {},
     global: { autoRepliesByDay: {} },
-    escalations: { codes: {}, handledReplies: {} },
+    escalations: { codes: {}, handledReplies: {}, unknownCodeAnswers: [] },
   };
 }
 

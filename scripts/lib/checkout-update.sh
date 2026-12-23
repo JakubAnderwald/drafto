@@ -5,8 +5,14 @@
 # That checkout is someone's working tree, so this never resets it: anything
 # but a clean `main` that can fast-forward is left alone.
 #
-nightly_job_running() {
-  pgrep -f 'scripts/nightly-(support|audit)\.sh' >/dev/null 2>&1
+# A nightly job or a release build reads these files for a long time, and a
+# release lane tags HEAD at the end. The patterns are anchored to the start of
+# the command line: claude sessions carry whole prompts in theirs, and one that
+# merely mentions fastlane must not hold updates back.
+checkout_in_use() {
+  pgrep -f '^[^ ]*bash [^ ]*scripts/nightly-(support|audit)\.sh' >/dev/null 2>&1 \
+    || pgrep -f '^[^ ]*node [^ ]*pnpm[^ ]* (run )?release:' >/dev/null 2>&1 \
+    || pgrep -f '^[^ ]*(ruby|fastlane)[^ ]* .*fastlane' >/dev/null 2>&1
 }
 
 # fast_forward_checkout <root>
@@ -27,9 +33,8 @@ fast_forward_checkout() {
     echo "checkout has uncommitted changes"
     return 1
   fi
-  # The nightly jobs run from the same files for hours. Don't change them mid-run.
-  if nightly_job_running; then
-    echo "a nightly job is running from this checkout"
+  if checkout_in_use; then
+    echo "a nightly job or release build is running"
     return 1
   fi
   # A dead connection must not hold the caller's lock.

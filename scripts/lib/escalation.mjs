@@ -11,6 +11,10 @@ import { randomBytes } from "node:crypto";
 
 export const ESCALATION_SUBJECT_PREFIX = "[Drafto Support] NeedsHuman:";
 export const ESCALATION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+// Replies without a valid code are answered this often per 24h. Anyone can
+// forge one, so an unlimited answer would let them flood the operator.
+export const UNKNOWN_CODE_ANSWER_CAP = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const CODE_RE = /^[0-9a-f]{16}$/;
 const REF_RE = /\[ref:([0-9a-f]{16})\]/g;
@@ -37,13 +41,13 @@ function bareAddress(value) {
   return (raw.match(/<([^<>]+)>/)?.[1] ?? raw).trim().toLowerCase();
 }
 
-export function isEscalationReply({ subject, fromAddress } = {}, adminEmail) {
+export function isFromAdmin(fromAddress, adminEmail) {
   const admin = bareAddress(adminEmail);
-  return (
-    admin !== "" &&
-    bareAddress(fromAddress) === admin &&
-    String(subject ?? "").includes(ESCALATION_SUBJECT_PREFIX)
-  );
+  return admin !== "" && bareAddress(fromAddress) === admin;
+}
+
+export function hasEscalationSubject(subject) {
+  return String(subject ?? "").includes(ESCALATION_SUBJECT_PREFIX);
 }
 
 // Add the reply instructions, the code and the customer's full message to the
@@ -86,26 +90,57 @@ const TRAILER_RES = [
   /^--$/,
   /^_{5,}$/,
   /^-{2,}\s*(original message|forwarded message)/i,
-  /^(sent from|get outlook|wysłane z|wysłano z)\b/iu,
-  /^(Reply "done" to close this|A support thread has been escalated)/,
+  /^(sent from (my|outlook|gmail|mail)|get outlook|wysłane z|wysłano z)\b/iu,
+  /^(reply "done" to close this|a support thread has been escalated)/,
 ];
 
-// The words the operator typed, or null when they aren't exactly one known
-// command. Reading stops at the quoted email or the signature. A line naming
-// either address counts as one of those: every client's "On … wrote:" line has
-// support@'s address, and the operator's signature has their own but no `--`
-// separator. Any other text means "not a command", so words meant for a
-// customer are never taken as "done".
+// Every client's "On … wrote:" line names support@ and ends with a colon, or
+// is a "From:" header line.
+function isAttribution(line, supportEmail) {
+  const support = bareAddress(supportEmail);
+  return (
+    support !== "" && line.includes(support) && (line.endsWith(":") || /^(from|od):/.test(line))
+  );
+}
+
+// The operator's signature has no `--` separator: it is one line with their own
+// address, alone or between bars ("Name | address | phone").
+function isSignature(line, adminEmail) {
+  const admin = bareAddress(adminEmail);
+  return admin !== "" && line.includes(admin) && (line === admin || line.includes("|"));
+}
+
+// In a plain-text reply the quoted lines start with ">", so text typed below
+// them can be told apart. In HTML mail it can't, and isn't read.
+function hasTextBelowQuote(lines) {
+  const rest = lines.filter(Boolean);
+  return rest[0]?.startsWith(">") === true && rest.some((line) => !line.startsWith(">"));
+}
+
+// The word the operator typed, or null unless it is exactly one known command
+// above the signature and the quoted email. Any other text means "not a
+// command", so words meant for a customer are never taken as "done".
 export function parseReplyCommand(text, { supportEmail, adminEmail } = {}) {
-  const addresses = [supportEmail, adminEmail].map(bareAddress).filter(Boolean);
-  const typed = [];
-  for (const raw of String(text ?? "").split("\n")) {
-    const line = raw.replace(/[\u200b\u00a0]/gu, " ").trim();
-    const lower = line.toLowerCase();
-    if (TRAILER_RES.some((re) => re.test(line)) || addresses.some((a) => lower.includes(a))) break;
-    if (line) typed.push(lower);
-  }
+  const lines = String(text ?? "")
+    .split("\n")
+    .map((raw) =>
+      raw
+        .replace(/[\u200b\u00a0]/gu, " ")
+        .trim()
+        .toLowerCase(),
+    );
+  const end = lines.findIndex(
+    (line) =>
+      TRAILER_RES.some((re) => re.test(line)) ||
+      isAttribution(line, supportEmail) ||
+      isSignature(line, adminEmail),
+  );
+  const typed = (end === -1 ? lines : lines.slice(0, end)).filter(Boolean);
   if (typed.length !== 1) return null;
+  if (end !== -1) {
+    const quoteStart = lines[end].startsWith(">") ? end : end + 1;
+    if (hasTextBelowQuote(lines.slice(quoteStart))) return null;
+  }
   const word = typed[0].replace(/^["'„”“]+|["'„”“.!]+$/gu, "");
   return Object.hasOwn(REPLY_LABELS, word) ? word : null;
 }
@@ -121,6 +156,9 @@ function pruned(state, nowIso) {
   state.escalations = {
     codes: prune(state.escalations?.codes, (v) => v?.issuedAt, nowIso),
     handledReplies: prune(state.escalations?.handledReplies, (v) => v, nowIso),
+    unknownCodeAnswers: (state.escalations?.unknownCodeAnswers ?? []).filter(
+      (at) => Date.parse(nowIso) - Date.parse(at) < DAY_MS,
+    ),
   };
   return state.escalations;
 }
@@ -155,6 +193,14 @@ export function wasReplyHandled(state, messageId) {
 
 export function recordHandledReply(state, messageId, nowIso = new Date().toISOString()) {
   pruned(state, nowIso).handledReplies[String(messageId)] = nowIso;
+}
+
+// Whether a reply without a valid code may still be answered. Counts it if so.
+export function takeUnknownCodeAnswer(state, nowIso = new Date().toISOString()) {
+  const { unknownCodeAnswers } = pruned(state, nowIso);
+  if (unknownCodeAnswers.length >= UNKNOWN_CODE_ANSWER_CAP) return false;
+  unknownCodeAnswers.push(nowIso);
+  return true;
 }
 
 // The cooldown that spaces out reminders also delays new mail on the same
