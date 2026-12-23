@@ -20,6 +20,7 @@ import { AuthCallbackErrorNotice } from "@/components/auth/auth-callback-error-n
 import { EmailConfirmedNotice } from "@/components/auth/email-confirmed-notice";
 import { FieldError } from "@/components/auth/field-error";
 import { useTranslation } from "@/hooks/use-translation";
+import { publicPath } from "@/lib/i18n/public-pages";
 
 export default function LoginPage() {
   const i18n = useTranslation();
@@ -140,7 +141,7 @@ export default function LoginPage() {
         <p>
           {t("auth.noAccount")}{" "}
           <Link
-            href="/signup"
+            href={publicPath("signup", i18n.locale)}
             className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
           >
             {t("auth.signup")}

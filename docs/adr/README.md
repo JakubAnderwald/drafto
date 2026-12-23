@@ -154,3 +154,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0123](./0123-signed-out-unknown-paths-get-a-404-from-middleware.md)           | Signed-Out Requests for Unknown Paths Get a 404 from the Middleware             | Accepted           | 2026-12-21 |
 | [0125](./0125-shared-i18n-catalogue.md)                                        | One Shared, Typed Message Catalogue for English and Polish                      | Accepted           | 2026-12-22 |
 | [0126](./0126-reply-to-close-support-escalations.md)                           | Close Support Escalations by Replying, and Self-Updating Support Agent          | Accepted           | 2026-12-23 |
+| [0126](./0126-polish-public-urls-and-saved-language.md)                        | Polish Public Pages Have Their Own URLs, and Accounts Remember Their Language   | Accepted           | 2026-12-23 |

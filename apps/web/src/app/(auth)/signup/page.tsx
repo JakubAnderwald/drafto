@@ -3,7 +3,6 @@
 import { useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import {
   MIN_PASSWORD_LENGTH,
   describeAuthError,
@@ -17,7 +16,9 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { FieldError } from "@/components/auth/field-error";
+import { SingleAddressLink } from "@/components/i18n/single-address-link";
 import { useTranslation } from "@/hooks/use-translation";
+import { savedLanguageData } from "@/lib/i18n/saved-language";
 
 export default function SignupPage() {
   const i18n = useTranslation();
@@ -62,6 +63,8 @@ export default function SignupPage() {
           // browser has no verifier, so the callback sends them to login with an error notice
           // (the address is confirmed either way).
           emailRedirectTo: `${window.location.origin}/auth/callback`,
+          // The confirmation email and every later one arrive in this language.
+          data: savedLanguageData(i18n.locale),
         },
       });
 
@@ -91,12 +94,12 @@ export default function SignupPage() {
         <h1 className="text-fg mb-4 text-2xl font-bold">{t("auth.checkEmailTitle")}</h1>
         <p className="text-fg mb-2 font-semibold break-all">{sentTo}</p>
         <p className="text-fg-muted mb-6">{t("auth.signupConfirmationSent")}</p>
-        <Link
+        <SingleAddressLink
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
           {t("auth.backToLogin")}
-        </Link>
+        </SingleAddressLink>
       </div>
     );
   }
@@ -166,12 +169,12 @@ export default function SignupPage() {
 
       <p className="text-fg-muted mt-4 text-center text-sm">
         {t("auth.haveAccount")}{" "}
-        <Link
+        <SingleAddressLink
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
           {t("auth.login")}
-        </Link>
+        </SingleAddressLink>
       </p>
     </>
   );

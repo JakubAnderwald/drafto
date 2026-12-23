@@ -1,5 +1,6 @@
+{{- $pl := eq (printf "%v" .Data.drafto_lang) "pl" -}}
 <!doctype html>
-<html lang="en">
+<html lang="{{ if $pl }}pl{{ else }}en{{ end }}">
   <body style="margin: 0; padding: 0; background: #fff8f5">
     <div
       style="
@@ -14,10 +15,12 @@
       "
     >
       <h1 style="margin: 0 0 16px; font-size: 20px; font-weight: 700; color: #1f1b17">
-        Sign in to Drafto
+        {{ if $pl }}Zaloguj się do Drafto{{ else }}Sign in to Drafto{{ end }}
       </h1>
       <p style="margin: 0 0 16px">
-        Use the button below to sign in to Drafto. This link is single-use and expires shortly.
+        {{ if $pl }}Użyj przycisku poniżej, aby zalogować się do Drafto. Link jest jednorazowy i
+        wkrótce wygaśnie.{{ else }}Use the button below to sign in to Drafto. This link is
+        single-use and expires shortly.{{ end }}
       </p>
       <p style="margin: 24px 0">
         <a
@@ -32,14 +35,17 @@
             font-weight: 600;
             font-size: 16px;
           "
-          >Sign in</a
+          >{{ if $pl }}Zaloguj się{{ else }}Sign in{{ end }}</a
         >
       </p>
       <p style="margin: 0 0 8px; color: #6b6360; font-size: 14px">
-        Or enter this code: <strong style="color: #1f1b17">{{ .Token }}</strong>
+        {{ if $pl }}Możesz też wpisać ten kod:{{ else }}Or enter this code:{{ end }}
+        <strong style="color: #1f1b17">{{ .Token }}</strong>
       </p>
       <p style="margin: 16px 0 0; color: #6b6360; font-size: 14px">
-        If you didn't ask to sign in, you can safely ignore this email — no action is needed.
+        {{ if $pl }}Jeśli ta prośba nie pochodzi od Ciebie, zignoruj tę wiadomość — nie musisz nic
+        robić.{{ else }}If you didn't ask to sign in, you can safely ignore this email — no action
+        is needed.{{ end }}
       </p>
       <hr style="margin: 32px 0 16px; border: 0; border-top: 1px solid #eae1da" />
       <p style="margin: 0; font-size: 12px; color: #9c9590">

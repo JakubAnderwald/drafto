@@ -240,20 +240,23 @@ otp_expiry = 3600
 # content_path = "./supabase/templates/invite.html"
 
 # Drafto-branded auth email templates (palette mirrors apps/web/src/lib/email/templates.ts EMAIL_COLORS).
+# Subjects and bodies are Polish when the user's metadata has drafto_lang = pl, else English
+# (apps/web/src/lib/i18n/saved-language.ts). The hosted projects need each change applied by hand:
+# apps/web/src/lib/email/SUPABASE_TEMPLATES.md.
 [auth.email.template.confirmation]
-subject = "Confirm your Drafto account"
+subject = '{{ if eq (printf "%v" .Data.drafto_lang) "pl" }}Potwierdź swoje konto Drafto{{ else }}Confirm your Drafto account{{ end }}'
 content_path = "./supabase/templates/confirmation.html"
 
 [auth.email.template.recovery]
-subject = "Reset your Drafto password"
+subject = '{{ if eq (printf "%v" .Data.drafto_lang) "pl" }}Zresetuj hasło do Drafto{{ else }}Reset your Drafto password{{ end }}'
 content_path = "./supabase/templates/recovery.html"
 
 [auth.email.template.magic_link]
-subject = "Your Drafto sign-in link"
+subject = '{{ if eq (printf "%v" .Data.drafto_lang) "pl" }}Twój link do logowania w Drafto{{ else }}Your Drafto sign-in link{{ end }}'
 content_path = "./supabase/templates/magic-link.html"
 
 [auth.email.template.reauthentication]
-subject = "Confirm your Drafto identity"
+subject = '{{ if eq (printf "%v" .Data.drafto_lang) "pl" }}Potwierdź swoją tożsamość w Drafto{{ else }}Confirm your Drafto identity{{ end }}'
 content_path = "./supabase/templates/reauthentication.html"
 
 # Uncomment to customize notification email template

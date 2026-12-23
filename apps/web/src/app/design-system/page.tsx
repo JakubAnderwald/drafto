@@ -23,6 +23,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 
 /* ── Prop interfaces ──────────────────────────────────────── */
@@ -412,12 +413,16 @@ export default function DesignSystemPage() {
       {/* ── Signed-out pages ──────────────────────────────── */}
       <Section title="Signed-out Pages">
         <p className="text-fg-muted mb-4 font-mono text-xs">
-          .brand-backdrop · .brand-wordmark · LegalLinks (landing page and auth pages)
+          .brand-backdrop · .brand-wordmark · LegalLinks (landing page and auth pages) ·
+          LanguageSwitcher (every signed-out page, top right)
         </p>
         <div className="brand-backdrop rounded-lg px-6 py-10 text-center">
           <p className="brand-wordmark text-3xl font-bold tracking-tight">Drafto</p>
           <p className="text-fg-muted mt-1 text-sm">Your notes, beautifully organized</p>
           <LegalLinks className="text-fg-muted mt-4 text-xs" />
+          <div className="mt-4">
+            <LanguageSwitcher />
+          </div>
         </div>
       </Section>
 

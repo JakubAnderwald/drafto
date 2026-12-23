@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import SupportPage from "@/app/support/page";
-import PrivacyPolicyPage from "@/app/privacy/page";
+import { SupportEn } from "@/app/support/support-en";
+import { PolicyEn } from "@/app/privacy/policy-en";
 
 describe("Support page", () => {
   it("describes the in-app deletion flow before the email fallback", () => {
-    render(<SupportPage />);
+    render(<SupportEn />);
 
     const heading = screen.getByRole("heading", { level: 3, name: "How do I delete my account?" });
     // The answer is every sibling after the question, up to the next question (if any).
@@ -25,7 +25,7 @@ describe("Support page", () => {
   });
 
   it("links to the account deletion page from the answer and the footer", () => {
-    render(<SupportPage />);
+    render(<SupportEn />);
 
     expect(screen.getByRole("link", { name: "how to delete your account" })).toHaveAttribute(
       "href",
@@ -43,7 +43,7 @@ describe("Support page", () => {
   });
 
   it("puts the contact block above the common questions", () => {
-    render(<SupportPage />);
+    render(<SupportEn />);
 
     const contact = screen.getByRole("heading", { level: 2, name: "Contact us" });
     const questions = screen.getByRole("heading", { level: 2, name: "Common questions" });
@@ -64,7 +64,7 @@ describe("Support page", () => {
   });
 
   it("only points to the support@drafto.eu mailbox", () => {
-    render(<SupportPage />);
+    render(<SupportEn />);
 
     const mailtos = screen
       .getAllByRole("link")
@@ -93,15 +93,15 @@ const rowFor = (service: string) =>
 
 describe("Privacy policy page", () => {
   it("shows the updated date and keeps the effective date", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     expect(screen.getByText(/Effective date: March 8, 2026/)).toHaveTextContent(
-      "Last updated: November 25, 2026",
+      "Last updated: December 23, 2026",
     );
   });
 
   it("says the apps keep attachments on the device for offline use, and erase them on sign-out", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const offline = screen.getByRole("heading", { name: "Offline data" }).parentElement
       ?.textContent;
@@ -133,7 +133,7 @@ describe("Privacy policy page", () => {
   });
 
   it("identifies the data controller and a contact address", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const controller = sectionText(/Who Is Responsible for Your Data/);
     expect(controller).toMatch(/Jakub Anderwald/);
@@ -142,7 +142,7 @@ describe("Privacy policy page", () => {
   });
 
   it("describes Google and Apple sign-in and the review and suspension of accounts", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const collected = sectionText(/Data We Collect/);
     expect(collected).toMatch(/Sign in with Google or Apple: no password is created/);
@@ -157,7 +157,7 @@ describe("Privacy policy page", () => {
   });
 
   it("discloses Session Replay, says PostHog is not enabled, and keeps the native-apps sentence", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     expect(screen.getByText(/Sentry Session Replay/)).toHaveTextContent(
       /about 10% of web sessions and every session in which an error occurs/,
@@ -183,7 +183,7 @@ describe("Privacy policy page", () => {
   });
 
   it("explains usage days: what is recorded, on which apps, why, and for how long", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const heading = screen.getByRole("heading", { level: 4, name: "Days you use Drafto" });
     // The part is every sibling after its heading, up to the next h3 or h4.
@@ -212,8 +212,19 @@ describe("Privacy policy page", () => {
     expect(usage).toMatch(/deleted with your account/);
   });
 
+  it("describes the saved email language and the language cookie", () => {
+    render(<PolicyEn />);
+
+    const collected = sectionText(/Data We Collect/);
+    expect(collected).toMatch(/the language \(English or Polish\) to write our emails to you in/);
+    // `LANGUAGE_COOKIE_MAX_AGE_SECONDS` in src/lib/i18n/config.ts is one year.
+    expect(collected).toMatch(
+      /only to keep you signed in and, if you choose a language, to remember that choice for a year/,
+    );
+  });
+
   it("names the stored day markers and queue for usage days", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const collected = sectionText(/Data We Collect/);
     // Web: sessionStorage "drafto:activity-day:<userId>" holds "<day>".
@@ -232,7 +243,7 @@ describe("Privacy policy page", () => {
   });
 
   it("names every way device data reaches a third party, not just the SDKs", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const collected = sectionText(/Data We Collect/);
     // 100% performance tracing records request URLs: search terms and signed attachment links.
@@ -244,7 +255,7 @@ describe("Privacy policy page", () => {
   });
 
   it("gives a legal basis for each purpose", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const purposes = sectionText(/How We Use Your Data/);
     expect(purposes).toMatch(
@@ -259,7 +270,7 @@ describe("Privacy policy page", () => {
   });
 
   it("lists the processors with what each receives", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     expect(rowFor("Supabase")).toHaveTextContent("EU, Ireland");
     expect(rowFor("Sentry")).toHaveTextContent("web app and drafto.eu servers only");
@@ -275,7 +286,7 @@ describe("Privacy policy page", () => {
   });
 
   it("says plainly how support email is handled by AI and published to GitHub", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const sharing = sectionText(/Data Sharing/);
     expect(sharing).toMatch(/AI assistant \(Claude, made by Anthropic\) reads each support email/);
@@ -288,7 +299,7 @@ describe("Privacy policy page", () => {
   });
 
   it("explains API keys and MCP access", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const mcp = sectionText(/API Keys and MCP/);
     expect(mcp).toMatch(/This only happens at your direction/);
@@ -297,7 +308,7 @@ describe("Privacy policy page", () => {
   });
 
   it("covers international transfers and the actual storage region", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const transfers = sectionText(/International Transfers/);
     for (const provider of ["Vercel", "Sentry", "Resend", "Anthropic", "GitHub"]) {
@@ -316,7 +327,7 @@ describe("Privacy policy page", () => {
   });
 
   it("states the rights accurately, including the export format and how to correct data", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const rights = sectionText(/Your Rights/);
     expect(rights).toMatch(/Evernote \(\.enex\) format from the web app/);
@@ -330,7 +341,7 @@ describe("Privacy policy page", () => {
   });
 
   it("describes trash purging and note history retention", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const retention = sectionText(/Data Retention/);
     expect(retention).toMatch(/permanently deleted from our servers automatically 30 days later/);
@@ -355,7 +366,7 @@ describe("Privacy policy page", () => {
   });
 
   it("describes immediate in-app deletion and links to the deletion page", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     expect(screen.getByText(/Deletion is immediate/)).toBeInTheDocument();
     expect(
@@ -403,7 +414,7 @@ describe("Privacy policy page", () => {
   });
 
   it("has a contents list that links to every numbered section", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const contents = screen.getByRole("navigation", { name: "On this page" });
     const links = within(contents).getAllByRole("link");
@@ -426,7 +437,7 @@ describe("Privacy policy page", () => {
   });
 
   it("links its cross-references to the sections they name", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     expect(screen.getByRole("link", { name: "Section 2" })).toHaveAttribute(
       "href",
@@ -453,7 +464,7 @@ describe("Privacy policy page", () => {
   });
 
   it("labels each sharing-table cell with its column for the stacked phone layout", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const table = screen.getByRole("table");
     const columns = within(table)
@@ -470,7 +481,7 @@ describe("Privacy policy page", () => {
   });
 
   it("uses support@drafto.eu as the contact address", () => {
-    render(<PrivacyPolicyPage />);
+    render(<PolicyEn />);
 
     const links = screen.getAllByRole("link", { name: "support@drafto.eu" });
     expect(links.length).toBeGreaterThan(0);

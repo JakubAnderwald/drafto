@@ -529,7 +529,7 @@ links it.
      of the platform that already works.
    - **Privacy check.** Does this change trigger the Privacy Policy
      Maintenance rule in CLAUDE.md? If so, the plan must include updating the
-     privacy page — list `apps/web/src/app/privacy/page.tsx` (modify) under
+     privacy page — list `apps/web/src/app/privacy/policy-{en,pl}.tsx` (modify) under
      "Files to touch", say which section of the policy changes and why, and
      bump its "Last updated" date. A new data-receiving dependency also needs
      an entry in the guard test's processor map

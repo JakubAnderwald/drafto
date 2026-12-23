@@ -501,7 +501,7 @@ links it.
      the plan touches either.
    - SOLID — split files that would need to change for multiple reasons.
    - Privacy check — does this change trigger the Privacy Policy Maintenance
-     rule in CLAUDE.md? If so, update `apps/web/src/app/privacy/page.tsx` and
+     rule in CLAUDE.md? If so, update `apps/web/src/app/privacy/policy-{en,pl}.tsx` and
      its "Last updated" date in this same PR. If the approved plan left that
      out, make the update anyway and record it under "Drift vs. approved plan".
      Exception: when `parityOverride` is `"infra-only"`, do not edit it — the

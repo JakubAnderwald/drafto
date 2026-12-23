@@ -13,7 +13,6 @@ import { ContentUsageSection } from "@/components/settings/content-usage-section
 import { usePageOrigin } from "@/hooks/use-page-origin";
 import { useTranslation } from "@/hooks/use-translation";
 import { describeApiError } from "@/lib/i18n/api-error-copy";
-import { POLISH_ENABLED } from "@/lib/i18n/config";
 
 interface ApiKey {
   id: string;
@@ -210,7 +209,7 @@ export function SettingsContent({ buildCommit }: Readonly<SettingsContentProps>)
         </CardBody>
       </Card>
 
-      {POLISH_ENABLED && <LanguageSection className="mt-6" />}
+      <LanguageSection className="mt-6" />
 
       <StorageUsageSection className="mt-6" />
 

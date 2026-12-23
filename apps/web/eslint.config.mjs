@@ -106,13 +106,14 @@ const localizationRestrictedSyntax = [
   ...JSX_VALUES.map((value) => `JSXAttribute[name.name=${TEXT_PROPS}] ${value}`),
 ].map((selector) => ({ selector, message: HARDCODED_TEXT_MESSAGE }));
 
-// Internal pages stay in English. The public pages have no Polish version yet (#1034).
-const ENGLISH_ONLY_FILES = [
+// Internal pages stay in English. The long public documents keep each language in its own file.
+const NOT_IN_CATALOGUE_FILES = [
   "src/app/(app)/admin/**",
   "src/app/design-system/**",
   "src/app/sentry-example-page/**",
-  "src/app/{welcome,privacy,support,account}/**",
-  "src/components/{landing,legal}/**",
+  "src/app/privacy/policy-{en,pl}.tsx",
+  "src/app/support/support-{en,pl}.tsx",
+  "src/app/account/delete/delete-{en,pl}.tsx",
 ];
 
 const eslintConfig = defineConfig([
@@ -140,7 +141,7 @@ const eslintConfig = defineConfig([
   },
   {
     files: ["src/**/*.tsx"],
-    ignores: ENGLISH_ONLY_FILES,
+    ignores: NOT_IN_CATALOGUE_FILES,
     rules: {
       // Replaces the block above for these files, so it repeats the design-system rules.
       "no-restricted-syntax": [

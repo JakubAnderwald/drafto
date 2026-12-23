@@ -185,6 +185,20 @@ describe("POST /api/admin/approve-user (activate)", () => {
     expect(emailCall.html).toContain("Hi Jane");
   });
 
+  it("writes the email in the language saved on the account", async () => {
+    adminGetUserByIdMock.mockResolvedValue({
+      data: { user: { email: "approved@example.com", user_metadata: { drafto_lang: "pl" } } },
+      error: null,
+    });
+    await POST(createRequest({ userId: INACTIVE_ID }));
+
+    const emailCall = sendEmailMock.mock.calls[0][0];
+    expect(emailCall.subject).toBe("Twoje konto Drafto jest aktywne");
+    expect(emailCall.html).toContain('<html lang="pl">');
+    expect(emailCall.html).toContain("Cześć Jane!");
+    expect(emailCall.text).toContain("Zaloguj się i wróć do swoich notatek:");
+  });
+
   it("succeeds without a second email when the account is already active", async () => {
     const response = await POST(createRequest({ userId: ACTIVE_ID }));
 

@@ -107,6 +107,7 @@ describe("Signup page", () => {
       password: "securepass",
       options: {
         emailRedirectTo: `${window.location.origin}/auth/callback`,
+        data: { drafto_lang: "en" },
       },
     });
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Check Your Email");

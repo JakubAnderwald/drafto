@@ -14,7 +14,8 @@ import {
   readAppleRevocationRelayForm,
   renderAppleRevocationRelayPage,
 } from "@/lib/apple/revocation-relay";
-import { requestLocale, translatorFor } from "@/lib/i18n/server";
+import { requestLocale } from "@/lib/i18n/config";
+import { translatorFor } from "@/lib/i18n/server";
 
 function invalidResponse({ t }: Translator): Response {
   return new Response(t("relay.invalid"), {
