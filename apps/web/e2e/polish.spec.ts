@@ -49,10 +49,13 @@ test.describe("signed out", () => {
     const errors = collectHydrationErrors(page);
     await page.goto("/login");
     await page.getByLabel("Email").fill("someone@example.com");
+    await page.getByRole("button", { name: "Log in", exact: true }).click();
+    await expect(page.getByText("Please enter your password.")).toBeVisible();
 
     await page.getByRole("button", { name: "Polski" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Logowanie" })).toBeVisible();
     await expect(page.getByLabel("E-mail")).toHaveValue("someone@example.com");
+    await expect(page.getByText("Podaj hasło.")).toBeVisible();
 
     await page.getByRole("button", { name: "English" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Log In" })).toBeVisible();

@@ -3,13 +3,7 @@
 import { useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
-import {
-  MIN_PASSWORD_LENGTH,
-  describeAuthError,
-  hasFieldErrors,
-  validateCredentials,
-  type AuthFieldErrors,
-} from "@drafto/shared";
+import { MIN_PASSWORD_LENGTH, hasFieldErrors, validateCredentials } from "@drafto/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -17,6 +11,11 @@ import { Label } from "@/components/ui/label";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { FieldError } from "@/components/auth/field-error";
 import { SingleAddressLink } from "@/components/i18n/single-address-link";
+import {
+  authErrorCopy,
+  useAuthFormErrors,
+  type AuthFormErrors,
+} from "@/hooks/use-auth-form-errors";
 import { useTranslation } from "@/hooks/use-translation";
 import { savedLanguageData } from "@/lib/i18n/saved-language";
 
@@ -25,29 +24,27 @@ export default function SignupPage() {
   const { t } = i18n;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
+  const { errors, show, clear, clearField } = useAuthFormErrors();
   const [loading, setLoading] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
-  function showFieldErrors(errors: AuthFieldErrors) {
-    setFieldErrors(errors);
+  function focusFirst(errors: AuthFormErrors) {
     if (errors.email) emailRef.current?.focus();
     else if (errors.password) passwordRef.current?.focus();
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    clear();
 
     // The form is `noValidate`, so this check runs instead of the browser's own: it reports both
     // fields at once, in Drafto's words, and a malformed address never reaches Supabase
     // (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "signup", i18n);
-    showFieldErrors(validation);
+    const validation = show((lang) => validateCredentials({ email, password }, "signup", lang));
+    focusFirst(validation);
     if (hasFieldErrors(validation)) return;
 
     const trimmedEmail = email.trim();
@@ -69,9 +66,7 @@ export default function SignupPage() {
       });
 
       if (signUpError) {
-        const copy = describeAuthError(signUpError, i18n);
-        if (copy.field) showFieldErrors({ [copy.field]: copy.message });
-        else setError(copy.message);
+        focusFirst(show(authErrorCopy(signUpError)));
         return;
       }
 
@@ -120,15 +115,15 @@ export default function SignupPage() {
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
-              setFieldErrors((current) => ({ ...current, email: undefined }));
+              clearField("email");
             }}
             placeholder={t("auth.emailPlaceholder")}
             className="mt-1"
-            error={Boolean(fieldErrors.email)}
-            aria-invalid={fieldErrors.email ? true : undefined}
-            aria-describedby={fieldErrors.email ? "signup-email-error" : undefined}
+            error={Boolean(errors.email)}
+            aria-invalid={errors.email ? true : undefined}
+            aria-describedby={errors.email ? "signup-email-error" : undefined}
           />
-          <FieldError id="signup-email-error" message={fieldErrors.email} />
+          <FieldError id="signup-email-error" message={errors.email} />
         </div>
 
         <div>
@@ -143,20 +138,20 @@ export default function SignupPage() {
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);
-              setFieldErrors((current) => ({ ...current, password: undefined }));
+              clearField("password");
             }}
             placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             wrapperClassName="mt-1"
-            error={Boolean(fieldErrors.password)}
-            aria-invalid={fieldErrors.password ? true : undefined}
-            aria-describedby={fieldErrors.password ? "signup-password-error" : undefined}
+            error={Boolean(errors.password)}
+            aria-invalid={errors.password ? true : undefined}
+            aria-describedby={errors.password ? "signup-password-error" : undefined}
           />
-          <FieldError id="signup-password-error" message={fieldErrors.password} />
+          <FieldError id="signup-password-error" message={errors.password} />
         </div>
 
-        {error && (
+        {errors.form && (
           <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-            {error}
+            {errors.form}
           </div>
         )}
 

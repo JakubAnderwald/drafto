@@ -40,4 +40,4 @@ Do this **on dev first**, check the emails, then repeat on prod only after expli
 3. Check on dev: sign up in English and in Polish, and ask for a password reset for each account. Every email should be in one language, the subject included.
 4. Once both projects have the change, add the `hosted-config-applied` label to the PR ([ADR 0065](../../../../../docs/adr/0065-factory-hosted-config-gate.md)).
 
-To undo a change, paste the previous version of the file from git.
+To undo a change, take the previous version of the template file and of its `subject` line in `supabase/config.toml` from git, and paste both into the dashboard, dev first. The body and the subject are saved separately.
