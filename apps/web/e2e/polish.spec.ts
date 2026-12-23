@@ -60,6 +60,24 @@ test.describe("signed out", () => {
     expect(errors).toEqual([]);
   });
 
+  test("switching the language keeps a pending password reset", async ({ page, context }) => {
+    // The cookie the emailed link needs. A real request would send an email.
+    const verifier = { name: "sb-e2e-auth-token-code-verifier", value: "pending", url: ORIGIN };
+    await context.addCookies([verifier]);
+    const authRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/auth/v1/")) authRequests.push(request.url());
+    });
+
+    await page.goto("/forgot-password");
+    await page.getByRole("button", { name: "Polski" }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "pl");
+
+    const names = (await context.cookies()).map((cookie) => cookie.name);
+    expect(names).toContain(verifier.name);
+    expect(authRequests).toEqual([]);
+  });
+
   test("a Polish page leads an English visitor to an English login page", async ({ page }) => {
     await page.goto("/pl");
     await page.getByRole("link", { name: "Zaloguj się" }).click();

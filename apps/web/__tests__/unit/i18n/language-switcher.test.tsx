@@ -12,7 +12,11 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh }),
 }));
 const updateUser = vi.fn();
-vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { updateUser } }) }));
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({
+    auth: { updateUser, getSession: async () => ({ data: { session: {} } }) },
+  }),
+}));
 vi.mock("@/lib/report-error", () => ({ reportError: vi.fn() }));
 
 function renderAt(path: string, locale: "en" | "pl" = "en") {
@@ -84,6 +88,22 @@ describe("LanguageSwitcher on a public page", () => {
     expect(assign).not.toHaveBeenCalled();
     finish({ error: null });
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/pl/pomoc"));
+  });
+
+  it("leaves after a moment even when saving hangs", async () => {
+    document.cookie = "sb-test-auth-token=session; Path=/";
+    updateUser.mockReturnValue(new Promise(() => {}));
+    renderAt("/support");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("link", { name: "Polski" }));
+      await vi.advanceTimersByTimeAsync(900);
+      expect(assign).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(assign).toHaveBeenCalledWith("/pl/pomoc");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves opening in a new tab to the browser", () => {

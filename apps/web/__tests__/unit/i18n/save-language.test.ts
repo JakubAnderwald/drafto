@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const updateUser = vi.fn();
-vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { updateUser } }) }));
+const getSession = vi.fn();
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({ auth: { getSession, updateUser } }),
+}));
 const reportError = vi.fn();
 vi.mock("@/lib/report-error", () => ({
   reportError: (...args: unknown[]) => reportError(...args),
@@ -14,6 +17,7 @@ describe("saveLanguage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     updateUser.mockResolvedValue({ error: null });
+    getSession.mockResolvedValue({ data: { session: { user: { id: "u1" } } } });
     document.cookie = "sb-test-auth-token=session; Path=/";
   });
   afterEach(() => {
@@ -36,6 +40,37 @@ describe("saveLanguage", () => {
     document.cookie = "sb-test-auth-token=; Max-Age=0; Path=/";
     await saveLanguage("pl");
     expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it("leaves a pending password reset alone", async () => {
+    // A failed updateUser() deletes this cookie, and the link in the email stops working.
+    document.cookie = "sb-test-auth-token=; Max-Age=0; Path=/";
+    document.cookie = "sb-test-auth-token-code-verifier=v; Path=/";
+    try {
+      await saveLanguage("pl");
+      expect(getSession).not.toHaveBeenCalled();
+      expect(updateUser).not.toHaveBeenCalled();
+    } finally {
+      document.cookie = "sb-test-auth-token-code-verifier=; Max-Age=0; Path=/";
+    }
+  });
+
+  it("does nothing when the cookie's session is over", async () => {
+    getSession.mockResolvedValue({ data: { session: null } });
+    await saveLanguage("pl");
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("recognises a session split into chunks", async () => {
+    document.cookie = "sb-test-auth-token=; Max-Age=0; Path=/";
+    document.cookie = "sb-test-auth-token.0=session; Path=/";
+    try {
+      await saveLanguage("pl");
+      expect(updateUser).toHaveBeenCalledOnce();
+    } finally {
+      document.cookie = "sb-test-auth-token.0=; Max-Age=0; Path=/";
+    }
   });
 
   it("reports a failure and never throws", async () => {

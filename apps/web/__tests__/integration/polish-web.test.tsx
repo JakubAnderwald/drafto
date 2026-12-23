@@ -21,6 +21,7 @@ const auth = {
   resetPasswordForEmail: vi.fn(),
   updateUser: vi.fn(),
   signOut: vi.fn(),
+  getSession: vi.fn(),
 };
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth }) }));
 
@@ -168,6 +169,7 @@ describe("settings in Polish", () => {
   it("saves the language on the account of a signed-in user", async () => {
     const user = userEvent.setup();
     auth.updateUser.mockResolvedValue({ error: null });
+    auth.getSession.mockResolvedValue({ data: { session: {} } });
     document.cookie = "sb-test-auth-token=session; Path=/";
     try {
       renderPolish(<LanguageSection />);

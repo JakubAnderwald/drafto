@@ -18,6 +18,9 @@ const OTHER_LOCALE: Record<Locale, Locale> = { en: "pl", pl: "en" };
 
 const switcherClassName = buttonClassName({ variant: "ghost", size: "sm", className: "gap-2" });
 
+// How long a click waits for the account to be saved. The page's language doesn't depend on it.
+const SAVE_WAIT_MS = 1000;
+
 // A click that opens the link somewhere else, so this page must stay.
 function opensElsewhere(event: MouseEvent): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
@@ -60,11 +63,12 @@ export function LanguageSwitcher() {
   function handleClick(event: MouseEvent) {
     storeLanguageCookie(other);
     if (!hasSessionCookie()) return;
-    // Signed in: save the choice on the account before leaving, or the request is cut off.
+    // Signed in: give the account a moment to be saved, because leaving cuts the request off.
     const saved = saveLanguage(other);
     if (opensElsewhere(event)) return;
     event.preventDefault();
-    void saved.then(() => window.location.assign(href));
+    const waited = new Promise<void>((resolve) => setTimeout(resolve, SAVE_WAIT_MS));
+    void Promise.race([saved, waited]).then(() => window.location.assign(href));
   }
 
   return (
