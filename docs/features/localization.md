@@ -55,7 +55,7 @@ The server resolves it once per request and passes it to `LanguageProvider`. Cli
 - Every other page has one address and follows the visitor's language.
 - Link to a public page with `publicPath(page, locale)`. From a public page, link to a page with one address with `<SingleAddressLink>`, which loads the document anew when the page is Polish. In-app navigation doesn't render the root layout again, so the language would stay.
 
-The decision is in [ADR-0126](../adr/0126-polish-public-urls-and-saved-language.md).
+The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md).
 
 ### Emails
 

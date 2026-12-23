@@ -120,7 +120,7 @@ function notFound(locale: Locale): NextResponse {
 // Sends a visitor who prefers Polish from a public page's English address to its Polish one, or
 // returns null when the request should be answered where it is. Temporary (307) and never cached,
 // because it depends on who asks. A request without `Accept-Language`, such as a crawler's, reads
-// as English. There is no redirect the other way, so a shared Polish link always works (ADR-0126).
+// as English. There is no redirect the other way, so a shared Polish link always works (ADR-0127).
 function polishRedirect(request: NextRequest): NextResponse | null {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const address = publicPageAt(request.nextUrl.pathname);

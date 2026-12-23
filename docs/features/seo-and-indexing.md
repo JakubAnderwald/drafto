@@ -32,7 +32,7 @@ The property is verified in Google Search Console as the domain property `drafto
 - **Indexed pages:**
   - `/`, `/signup`, `/privacy`, `/support` and `/account/delete`, and their Polish versions `/pl`, `/pl/rejestracja`, `/pl/polityka-prywatnosci`, `/pl/pomoc` and `/pl/usun-konto`. Each declares itself canonical. For `/` and `/pl`, the declaration is on the landing page.
   - They come from `PUBLIC_PAGES`. `INDEXED_PATHS` is derived from it and feeds the sitemap.
-- **Languages** ([ADR-0126](../adr/0126-polish-public-urls-and-saved-language.md)):
+- **Languages** ([ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md)):
   - Both versions of a page name each other with `hreflang` (`en`, `pl`, and `x-default`, which is English), in the page and in the sitemap.
   - Each page has Open Graph tags in its own language.
   - A visitor who prefers Polish gets a 307 from an English address to the Polish one. Googlebot sends no `Accept-Language`, so it gets both versions directly. Never redirect a Polish address.
@@ -84,7 +84,7 @@ The property is verified in Google Search Console as the domain property `drafto
 
 - [ADR-0050](../adr/0050-public-landing-page-via-middleware-rewrite.md): signed-out `/` serves a public landing page through a middleware rewrite.
 - [ADR-0059](../adr/0059-keep-login-page-out-of-search-index.md): `/login` is noindex and out of the sitemap.
-- [ADR-0126](../adr/0126-polish-public-urls-and-saved-language.md): the Polish addresses, and who is redirected to them.
+- [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md): the Polish addresses, and who is redirected to them.
 
 ## Cross-platform notes
 

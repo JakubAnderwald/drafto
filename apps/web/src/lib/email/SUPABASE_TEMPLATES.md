@@ -2,7 +2,7 @@
 
 The Supabase Auth emails are written in this repository, and applied to the two hosted projects by hand in the Supabase Dashboard. Merging a change to them doesn't apply it.
 
-See [ADR 0020 — Email Design Tokens](../../../../../docs/adr/0020-email-design-tokens.md) for the look and [ADR 0126](../../../../../docs/adr/0126-polish-public-urls-and-saved-language.md) for the languages.
+See [ADR 0020 — Email Design Tokens](../../../../../docs/adr/0020-email-design-tokens.md) for the look and [ADR 0127](../../../../../docs/adr/0127-polish-public-urls-and-saved-language.md) for the languages.
 
 ## The templates
 

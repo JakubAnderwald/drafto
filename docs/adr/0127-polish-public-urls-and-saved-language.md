@@ -1,4 +1,4 @@
-# 0126 — Polish Public Pages Have Their Own URLs, and the Account Remembers Its Language
+# 0127 — Polish Public Pages Have Their Own URLs, and the Account Remembers Its Language
 
 - **Status**: Accepted
 - **Date**: 2026-12-23

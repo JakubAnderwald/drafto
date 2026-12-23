@@ -1,6 +1,6 @@
 # 0125 — One Shared, Typed Message Catalogue for English and Polish
 
-- **Status**: Accepted (point 9 superseded by [0126](./0126-polish-public-urls-and-saved-language.md): Polish is on)
+- **Status**: Accepted (point 9 superseded by [0127](./0127-polish-public-urls-and-saved-language.md): Polish is on)
 - **Date**: 2026-12-22
 - **Authors**: Jakub Anderwald (with Claude Code)
 
