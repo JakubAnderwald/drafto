@@ -98,9 +98,8 @@ describe("an error already on screen follows the language", () => {
   it("on the new-password form", async () => {
     const user = userEvent.setup();
     const switchToPolish = renderSwitchable(ResetPasswordPage);
-    const [password, confirmation] = document.querySelectorAll("input");
-    await user.type(password, "secret-1");
-    await user.type(confirmation, "secret-2");
+    await user.type(screen.getByLabelText("New Password"), "secret-1");
+    await user.type(screen.getByLabelText("Confirm Password"), "secret-2");
     await user.click(screen.getByRole("button", { name: en["auth.resetPassword"] }));
 
     switchToPolish();

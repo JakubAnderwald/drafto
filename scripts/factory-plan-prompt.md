@@ -529,10 +529,11 @@ links it.
      of the platform that already works.
    - **Privacy check.** Does this change trigger the Privacy Policy
      Maintenance rule in CLAUDE.md? If so, the plan must include updating the
-     privacy page — list `apps/web/src/app/privacy/policy-{en,pl}.tsx` (modify) under
-     "Files to touch", say which section of the policy changes and why, and
-     bump its "Last updated" date (`policy-dates.ts` beside them). A new data-receiving dependency also needs
-     an entry in the guard test's processor map
+     privacy page — list `apps/web/src/app/privacy/policy-{en,pl}.tsx` and
+     `apps/web/src/app/privacy/policy-dates.ts` (its "Last updated" date), all
+     (modify), under "Files to touch", and say which section of the policy
+     changes and why. A new data-receiving dependency also needs an entry in the
+     guard test's processor map
      (`apps/web/__tests__/unit/privacy-policy-processors.test.tsx`). On an
      infra-only card (`parityOverride` is `"infra-only"`, e.g. a support-pipeline
      change under `scripts/`), the privacy page is app code that the infra-only

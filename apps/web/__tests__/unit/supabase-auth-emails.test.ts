@@ -9,7 +9,11 @@ import { SAVED_LANGUAGE_KEY } from "@/lib/i18n/saved-language";
 // the key the app saves, or a link or code missing in one language.
 const SUPABASE_DIR = path.resolve(__dirname, "../../../../supabase");
 const CONDITION = `eq (printf "%v" .Data.${SAVED_LANGUAGE_KEY}) "pl"`;
-const CHOICE = /\{\{ if (?:\$pl|eq [^}]*) \}\}([\s\S]*?)\{\{ else \}\}([\s\S]*?)\{\{ end \}\}/g;
+// Only these two conditions count as a choice. Any other one stays in the text and fails the tests.
+const CHOICE = new RegExp(
+  String.raw`\{\{ if (?:\$pl|${CONDITION.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}) \}\}([\s\S]*?)\{\{ else \}\}([\s\S]*?)\{\{ end \}\}`,
+  "g",
+);
 
 function render(template: string, language: "en" | "pl"): string {
   return template.replace(CHOICE, (_match, polish: string, english: string) =>
