@@ -28,6 +28,7 @@ The same emails showed a second problem. #1028 had added the full message to the
 
 - **Positive**: an escalation is closed from any mail client with one word; the email holds the whole message; merged support fixes go live on the next tick.
 - **Negative**: a checkout left on another branch or with uncommitted changes still runs old code, and only the log says so. Escalation emails sent before this change have no code and can't be closed by reply.
+- **Negative**: rolling this change back sends pending replies to Claude and drops the stored codes, so before a rollback label waiting replies `Resolved` or unload the launchd job.
 - **Neutral**: unanswered escalations still repeat daily. Closing uses labels, so the message stays in the Zoho Inbox folder.
 
 ## Alternatives Considered

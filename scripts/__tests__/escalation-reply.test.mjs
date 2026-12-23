@@ -14,7 +14,7 @@ import {
   parseReplyCommand,
 } from "../lib/escalation.mjs";
 import { handleReply, prepareEscalation } from "../lib/escalation-reply.mjs";
-import { htmlToText, wrapEmail } from "../lib/email-text.mjs";
+import { htmlToText } from "../lib/email-text.mjs";
 import { emptyState, loadState, saveState } from "../lib/state.mjs";
 
 const ADMIN = "admin@example.com";
@@ -62,11 +62,12 @@ describe("parseReplyCommand", () => {
     assert.equal(parse("done\nTell them it ships on Monday"), null);
     assert.equal(parse(`done\nbut first write to them from ${SUPPORT} that it ships`), null);
     assert.equal(parse(`done\nand copy ${ADMIN} on it`), null);
+    assert.equal(parse(`done\nPlease ask ${SUPPORT}:\nHas the fix shipped?`), null);
     assert.equal(parse("done\nSent from the wrong account, please redo"), null);
   });
 
   it("sees text typed below a plain-text quote", () => {
-    const quoted = `done\n\nOn Wed ${SUPPORT} wrote:\n> Reason: x\n>\n> Message`;
+    const quoted = `done\n\nOn 23 Dec 2026, ${SUPPORT} wrote:\n> Reason: x\n>\n> Message`;
     assert.equal(parse(quoted), "done");
     assert.equal(parse(`${quoted}\n\nTell them it ships Monday`), null);
   });
@@ -137,7 +138,7 @@ describe("handleReply", () => {
   function fakeZoho(typed, overrides = {}) {
     return {
       getHeaders: async () => ({}),
-      getContent: async () => wrapEmail(htmlToText(gmailReply(typed))),
+      getMessageText: async () => htmlToText(gmailReply(typed)),
       getThread: async () => [],
       receivedMs: (m) => Number(m.receivedTime ?? 0),
       addMessageLabel: async (id, label) => labels.push(`${id} ${label.split("/").at(-1)}`),
@@ -165,6 +166,41 @@ describe("handleReply", () => {
     assert.deepEqual(labels, ["M1 Resolved", "R1 Resolved"]);
     assert.equal(sent.length, 0);
     assert.equal((await loadState(stateFile)).threads.M1.lastAdminNotificationAt, null);
+  });
+
+  it("still works when the operator edited the subject but kept the code", async () => {
+    const entry = {
+      messageId: "R1",
+      folderId: "IN",
+      fromAddress: ADMIN,
+      subject: `Re: Fixed [ref:${await escalate()}]`,
+    };
+    const opts = { stateFile, ...addresses, zoho: fakeZoho("done"), nowIso: NOW };
+    assert.equal((await handleReply(entry, opts)).action, "done");
+  });
+
+  it("closing an older message keeps a newer escalation's cooldown", async () => {
+    const old = await escalate("M1", "T1");
+    const state = await loadState(stateFile);
+    const later = new Date(Date.parse(NOW) + 1000).toISOString();
+    issueEscalationCode(state, { messageId: "M2", threadId: "T1", nowIso: later });
+    await saveState(state, stateFile);
+    await run(old, fakeZoho("done"));
+    assert.equal((await loadState(stateFile)).threads.T1.lastAdminNotificationAt, NOW);
+  });
+
+  it("keeps a state change made while it was talking to Zoho", async () => {
+    const code = await escalate();
+    const zoho = fakeZoho("done", {
+      getMessageText: async () => {
+        const other = await loadState(stateFile);
+        other.issues["7"] = { zohoSubject: "repaired" };
+        await saveState(other, stateFile);
+        return "done";
+      },
+    });
+    await run(code, zoho);
+    assert.equal((await loadState(stateFile)).issues["7"].zohoSubject, "repaired");
   });
 
   it("spam: labels the message Spam", async () => {
@@ -284,7 +320,16 @@ describe("handleReply", () => {
         ],
       },
     };
-    const { code } = await prepareEscalation(bundle, { stateFile, messageFile, nowIso: NOW });
+    const long = "x".repeat(30_000);
+    const opts = { stateFile, messageFile, nowIso: NOW };
+    const { code } = await prepareEscalation(bundle, {
+      ...opts,
+      zoho: { getMessageText: async () => long },
+    });
+    assert.equal(await fs.readFile(messageFile, "utf8"), long);
+
+    const down = { getMessageText: () => Promise.reject(new Error("zoho down")) };
+    assert.equal((await prepareEscalation(bundle, { ...opts, zoho: down })).code, code);
     assert.equal(await fs.readFile(messageFile, "utf8"), "Full text");
     const state = await loadState(stateFile);
     assert.deepEqual(state.escalations.codes[code], {

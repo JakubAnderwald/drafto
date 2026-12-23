@@ -74,6 +74,7 @@ describe("fast_forward_checkout", () => {
     assert.deepEqual(update(), { status: 1, out: "checkout has uncommitted changes" });
     assert.equal(readFileSync(join(clone, "file.txt"), "utf8"), "my edit");
     git(clone, "checkout", "-q", "--", "file.txt");
+    writeFileSync(join(clone, "stray.txt"), "untracked");
 
     git(clone, "checkout", "-q", "-b", "feature");
     assert.deepEqual(update(), { status: 1, out: "checkout is on feature, not main" });

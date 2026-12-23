@@ -94,13 +94,13 @@ const TRAILER_RES = [
   /^(reply "done" to close this|a support thread has been escalated)/,
 ];
 
-// Every client's "On … wrote:" line names support@ and ends with a colon, or
-// is a "From:" header line.
+// A client's line above the quote: "On <date>, … <support@…> wrote:" in English
+// or Polish, or a "From:" header line. An address and a colon alone aren't
+// enough: "ask support@…:" is an instruction.
 function isAttribution(line, supportEmail) {
   const support = bareAddress(supportEmail);
-  return (
-    support !== "" && line.includes(support) && (line.endsWith(":") || /^(from|od):/.test(line))
-  );
+  if (support === "" || !line.includes(support)) return false;
+  return /^(from|od):/.test(line) || /\d.*(wrote|napisa).*:$|(wrote|napisa).*\d.*:$/u.test(line);
 }
 
 // The operator's signature has no `--` separator: it is one line with their own
@@ -204,8 +204,13 @@ export function takeUnknownCodeAnswer(state, nowIso = new Date().toISOString()) 
 }
 
 // The cooldown that spaces out reminders also delays new mail on the same
-// thread, so closing an escalation ends it.
-export function clearCooldown(state, { threadId, messageId }) {
+// thread, so closing an escalation ends it. Not when a newer message on the
+// thread was escalated since: the cooldown is that one's by then.
+export function clearCooldown(state, { threadId, messageId, issuedAt }) {
+  const superseded = Object.values(state.escalations?.codes ?? {}).some(
+    (v) =>
+      threadId && v.threadId === threadId && v.messageId !== messageId && v.issuedAt > issuedAt,
+  );
   const entry = state.threads?.[threadId ?? messageId];
-  if (entry) entry.lastAdminNotificationAt = null;
+  if (entry && !superseded) entry.lastAdminNotificationAt = null;
 }

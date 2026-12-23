@@ -776,7 +776,9 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
   # Handled in node and never passed to Claude, which could answer it or file
   # it as a public issue. On failure the reply stays pending for the next tick.
   # "not-a-reply" is a stranger's mail with that subject: it goes on to Claude.
-  if [[ "$AUTO_CLASSIFY" -eq 1 && "$SUBJECT" == *"[Drafto Support] NeedsHuman:"* ]]; then
+  # The code alone is enough to look: an edited subject may have lost the rest.
+  if [[ "$AUTO_CLASSIFY" -eq 1 ]] \
+      && [[ "$SUBJECT" == *"[Drafto Support] NeedsHuman:"* || "$SUBJECT" == *"[ref:"* ]]; then
     REPLY_ACTION=""
     if REPLY_RESULT=$(echo "$ENTRY" | node "$SCRIPT_DIR/lib/escalation-reply.mjs" handle \
         --state-file "$STATE_FILE" --admin-email "$ADMIN_EMAIL" \
@@ -1107,13 +1109,16 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
       --state-file "$STATE_FILE" --message-file "$ESCALATION_MESSAGE_FILE" 2>>"$LOG_FILE"); then
     ESCALATION_CODE=$(echo "$ESCALATION_JSON" | jq -r '.code // empty')
   else
-    log "WARNING: no reply code for $TRACK_ID; an escalation email can't be closed by reply"
-    ESCALATION_CODE=""
+    # Claude doesn't copy the message itself, so without the file an
+    # escalation email would arrive empty.
+    log "WARNING: could not prepare the escalation email for $TRACK_ID; next tick retries"
+    continue
   fi
 
   log "Invoking claude for $TRACK_ID (phase=$PHASE)"
   CLAUDE_OUTPUT_FILE=$(mktemp -t support-agent-out.XXXXXX)
   EXIT_CODE=0
+  DRAFTO_ESCALATION_TO="$ADMIN_EMAIL" \
   DRAFTO_ESCALATION_CODE="$ESCALATION_CODE" DRAFTO_ESCALATION_MESSAGE_FILE="$ESCALATION_MESSAGE_FILE" \
   node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --no-chrome --strict-mcp-config \
       >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?

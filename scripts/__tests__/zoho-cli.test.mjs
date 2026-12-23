@@ -376,6 +376,7 @@ describe("send: escalation emails", () => {
     await fs.writeFile(messageFile, "the whole message");
     process.env.DRAFTO_ESCALATION_CODE = "0123456789abcdef";
     process.env.DRAFTO_ESCALATION_MESSAGE_FILE = messageFile;
+    process.env.DRAFTO_ESCALATION_TO = "admin@example.com";
     try {
       cli._setFetchForTests(makeFetch([tokenHandler, sendHandler]));
       const to = "admin@example.com";
@@ -391,9 +392,21 @@ describe("send: escalation emails", () => {
       await cli.sendFresh({ to, subject: "Other notice", bodyFile: BODY_FILE });
       assert.equal(sentPayload().subject, "Other notice");
       assert.equal(sentPayload().content, "hello body");
+
+      calls = [];
+      await assert.rejects(
+        cli.sendFresh({
+          to: "customer@example.com",
+          subject: "[Drafto Support] NeedsHuman: Hi",
+          bodyFile: BODY_FILE,
+        }),
+        /only go to the configured admin/,
+      );
+      assert.equal(calls.length, 0);
     } finally {
       delete process.env.DRAFTO_ESCALATION_CODE;
       delete process.env.DRAFTO_ESCALATION_MESSAGE_FILE;
+      delete process.env.DRAFTO_ESCALATION_TO;
     }
   });
 });

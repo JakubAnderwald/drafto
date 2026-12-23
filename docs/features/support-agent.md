@@ -381,7 +381,7 @@ An escalation email repeats every 24 hours until the message is closed. To close
 
 A signature and the quoted email below the word are fine, but don't type anything under the quote: in an HTML reply it isn't read. Keep the `[ref:…]` code in the subject: without it the reply is refused, because a From address can be forged. If the customer writes again later, the agent handles that message as usual. See [ADR-0126](../adr/0126-reply-to-close-support-escalations.md).
 
-Without a code (emails sent before ADR-0126, or older than 90 days), move the message out of the Inbox in Zoho instead.
+A code expires 90 days after the last reminder that used it. Without a valid code (it expired, or the email predates ADR-0126), move the message out of the Inbox in Zoho instead.
 
 ### Updating the agent
 

@@ -25,6 +25,8 @@ fast_forward_checkout() {
     echo "checkout is on $branch, not main"
     return 1
   fi
+  # Untracked files don't count: a stray one would block updates for good, and
+  # git refuses a merge that would overwrite one.
   if ! err=$(git -C "$root" status --porcelain --untracked-files=no 2>&1); then
     echo "git status failed: $(echo "$err" | head -n 1)"
     return 1
@@ -42,6 +44,11 @@ fast_forward_checkout() {
       -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
       fetch --quiet origin main 2>&1); then
     echo "fetch failed: $(echo "$err" | head -n 1)"
+    return 1
+  fi
+  # Again, because a job may have started during the fetch.
+  if checkout_in_use; then
+    echo "a nightly job or release build is running"
     return 1
   fi
   before=$(git -C "$root" rev-parse HEAD)

@@ -31,7 +31,6 @@ import {
   parseReplyCommand,
   recordHandledReply,
   takeUnknownCodeAnswer,
-  unwrapEmail,
   wasReplyHandled,
 } from "./escalation.mjs";
 import { isMainModule } from "./is-main.mjs";
@@ -90,18 +89,27 @@ async function messagesToClose(zoho, { messageId, threadId }) {
   return [...ids];
 }
 
+// Change a fresh copy: the Zoho calls take seconds, and an operator's state-cli
+// command may have written the file meanwhile.
+async function updateState(stateFile, change) {
+  const state = await loadState(stateFile);
+  const result = change(state);
+  await saveState(state, stateFile);
+  return result;
+}
+
 export async function handleReply(
   entry,
   { stateFile, adminEmail, supportEmail, zoho = zohoCli, nowIso = new Date().toISOString() },
 ) {
-  if (!hasEscalationSubject(entry.subject)) return { action: "not-a-reply", closed: [] };
   const state = await loadState(stateFile);
   const escalation = findEscalation(state, codeFromSubject(entry.subject), nowIso);
   const fromAdmin = isFromAdmin(entry.fromAddress, adminEmail);
   // A valid code from another address is still a reply to our email, most
   // likely the operator's second account. It quotes the customer's message, so
   // it must not reach Claude either.
-  if (!fromAdmin && !escalation) return { action: "not-a-reply", closed: [] };
+  if (!escalation && !(fromAdmin && hasEscalationSubject(entry.subject)))
+    return { action: "not-a-reply", closed: [] };
 
   const messageId = entry.messageId ?? entry.id;
   if (!messageId || !entry.folderId) throw new Error("entry has no messageId or folderId");
@@ -115,16 +123,17 @@ export async function handleReply(
   const envelope = isAutoReplyableEnvelope(await zoho.getHeaders(entry.folderId, messageId));
   if (!envelope.ok) return finish("ignored-automatic");
 
-  const text = unwrapEmail(await zoho.getContent(entry.folderId, messageId));
+  const text = await zoho.getMessageText(entry.folderId, messageId);
   const command = parseReplyCommand(text, { supportEmail, adminEmail });
 
   if (escalation && fromAdmin && command) {
     const closed = await messagesToClose(zoho, escalation);
     try {
       for (const id of closed) await zoho.addMessageLabel(id, REPLY_LABELS[command]);
-      clearCooldown(state, escalation);
-      recordHandledReply(state, messageId, nowIso);
-      await saveState(state, stateFile);
+      await updateState(stateFile, (fresh) => {
+        clearCooldown(fresh, escalation);
+        recordHandledReply(fresh, messageId, nowIso);
+      });
       return await finish(command, closed);
     } catch (err) {
       // The runner's listing is older than this reply. It needs the ids even
@@ -134,7 +143,10 @@ export async function handleReply(
   }
 
   const reason = !escalation ? "unknown-code" : !fromAdmin ? "wrong-sender" : "unclear";
-  const answer = escalation !== null || takeUnknownCodeAnswer(state, nowIso);
+  // Counted before sending, so a crash in between can't lift the cap.
+  const answer =
+    escalation !== null ||
+    (await updateState(stateFile, (fresh) => takeUnknownCodeAnswer(fresh, nowIso)));
   if (answer) {
     // Always to the configured admin, never to the reply's own From address.
     await sendClarification(zoho, {
@@ -145,21 +157,31 @@ export async function handleReply(
     });
   }
   // Saved before labelling, so a failed label can't send the clarification twice.
-  recordHandledReply(state, messageId, nowIso);
-  await saveState(state, stateFile);
+  await updateState(stateFile, (fresh) => recordHandledReply(fresh, messageId, nowIso));
   return finish(answer ? `clarified-${reason}` : "unknown-code-capped");
 }
 
-export async function prepareEscalation(bundle, { stateFile, messageFile, nowIso }) {
+export async function prepareEscalation(
+  bundle,
+  { stateFile, messageFile, zoho = zohoCli, nowIso },
+) {
   const latest = latestCustomerMessage(bundle);
-  await fs.writeFile(messageFile, messageText(latest), { mode: 0o600 });
-  const state = await loadState(stateFile);
-  const code = issueEscalationCode(state, {
-    messageId: latest?.messageId ?? latest?.id,
-    threadId: bundle?.thread?.threadId,
-    nowIso,
-  });
-  await saveState(state, stateFile);
+  const messageId = latest?.messageId ?? latest?.id;
+  // Read again: the bundle's copy is capped for the model.
+  let text;
+  try {
+    text = await zoho.getMessageText(latest?.folderId, messageId);
+  } catch (err) {
+    process.stderr.write(`full message unavailable, using the bundle's: ${err.message}\n`);
+    text = messageText(latest);
+  }
+  await fs.writeFile(messageFile, text, { mode: 0o600 });
+  // No customer message on the thread: nothing for a reply to close.
+  if (!messageId) return { code: null };
+  const threadId = bundle?.thread?.threadId;
+  const code = await updateState(stateFile, (state) =>
+    issueEscalationCode(state, { messageId, threadId, nowIso }),
+  );
   return { code };
 }
 
