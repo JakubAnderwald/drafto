@@ -37,7 +37,7 @@ Do this **on dev first**, check the emails, then repeat on prod only after expli
    - **Development**: ref `huhzactreblzcogqkbsd` (`drafto-dev`)
    - **Production**: ref `tbmjbxxseonkciqovnpl` (`drafto.eu`)
 2. For each template that changed, paste the whole file as the body, and the text between the single quotes of `subject = '…'` as the subject. Save.
-3. Check on dev: sign up in English and in Polish, and ask for a password reset for each account. Every email should be in one language, the subject included.
+3. Check on dev. Dev has no SMTP of its own, so it delivers only to addresses of the Supabase organization's members, 2 emails an hour ([environments](../../../../../docs/architecture/environments.md)). With an account on such an address, ask for a password reset, change the language in Settings, and ask again. One email should be all English and the other all Polish, the subject included.
 4. Once both projects have the change, add the `hosted-config-applied` label to the PR ([ADR 0065](../../../../../docs/adr/0065-factory-hosted-config-gate.md)).
 
 To undo a change, take the previous version of the template file and of its `subject` line in `supabase/config.toml` from git, and paste both into the dashboard, dev first. The body and the subject are saved separately.

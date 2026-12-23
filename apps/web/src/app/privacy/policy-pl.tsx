@@ -153,11 +153,12 @@ export function PolicyPl() {
               później ustawisz je przez „Nie pamiętasz hasła?”. Otrzymujemy dane, które udostępnia
               nam dostawca logowania. Google udostępnia Twój adres e-mail i podstawowe dane profilu
               (imię i nazwisko oraz link do zdjęcia profilowego). Apple udostępnia Twój adres
-              e-mail, który może być prywatnym adresem przekierowującym, oraz imię i nazwisko, jeśli
-              zdecydujesz się je udostępnić (aplikacja na iOS odrzuca je i nie wysyła ich do nas).
-              Supabase przechowuje otrzymane dane razem z kontem; samo Drafto korzysta tylko z
-              adresu e-mail. Zalogowanie się przez Google lub Apple z adresem e-mail istniejącego
-              konta łączy oba sposoby logowania.
+              e-mail, który może być prywatnym adresem przekierowującym, a jeśli się na to zgodzisz,
+              także imię i nazwisko. Gdy logujesz się przez Apple w aplikacji na iOS, aplikacja nie
+              zapisuje Twojego imienia i nazwiska ani nam ich nie przesyła. Supabase przechowuje
+              otrzymane dane razem z kontem; samo Drafto korzysta tylko z adresu e-mail. Zalogowanie
+              się przez Google lub Apple z adresem e-mail istniejącego konta łączy oba sposoby
+              logowania.
             </li>
           </ul>
 
