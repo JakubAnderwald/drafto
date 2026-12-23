@@ -363,6 +363,54 @@ describe("send always sets sender to OAuth user", () => {
   });
 });
 
+describe("send: escalation emails", () => {
+  const sendHandler = {
+    match: (url, init) => url.endsWith("/messages") && init.method === "POST",
+    response: () => jsonResponse(200, { data: { messageId: "M-1" } }),
+  };
+  const sentPayload = () =>
+    JSON.parse(calls.find((c) => sendHandler.match(c.url, c.init)).init.body);
+
+  it("adds the runner's code and full message only to an escalation subject", async () => {
+    const messageFile = path.join(TMP_DIR, "message.txt");
+    await fs.writeFile(messageFile, "the whole message");
+    process.env.DRAFTO_ESCALATION_CODE = "0123456789abcdef";
+    process.env.DRAFTO_ESCALATION_MESSAGE_FILE = messageFile;
+    process.env.DRAFTO_ESCALATION_TO = "admin@example.com";
+    try {
+      cli._setFetchForTests(makeFetch([tokenHandler, sendHandler]));
+      const to = "admin@example.com";
+      await cli.sendFresh({
+        to,
+        subject: "[Drafto Support] NeedsHuman: Hi",
+        bodyFile: BODY_FILE,
+      });
+      assert.equal(sentPayload().subject, "[Drafto Support] NeedsHuman: Hi [ref:0123456789abcdef]");
+      assert.match(sentPayload().content, /hello body\n\nMessage:\nthe whole message\n$/);
+
+      calls = [];
+      await cli.sendFresh({ to, subject: "Other notice", bodyFile: BODY_FILE });
+      assert.equal(sentPayload().subject, "Other notice");
+      assert.equal(sentPayload().content, "hello body");
+
+      calls = [];
+      await assert.rejects(
+        cli.sendFresh({
+          to: "customer@example.com",
+          subject: "[Drafto Support] NeedsHuman: Hi",
+          bodyFile: BODY_FILE,
+        }),
+        /only go to the configured admin/,
+      );
+      assert.equal(calls.length, 0);
+    } finally {
+      delete process.env.DRAFTO_ESCALATION_CODE;
+      delete process.env.DRAFTO_ESCALATION_MESSAGE_FILE;
+      delete process.env.DRAFTO_ESCALATION_TO;
+    }
+  });
+});
+
 describe("OAuth refresh on 401", () => {
   it("retries exactly once after invalidating the token", async () => {
     let labelGetCalls = 0;

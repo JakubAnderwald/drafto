@@ -1,6 +1,6 @@
 # Support agent
 
-**Status:** shipped **Updated:** 2026-10-08
+**Status:** shipped **Updated:** 2026-12-23
 
 ## What it is
 
@@ -27,6 +27,9 @@ Shipped. The pipeline has been live since 2026-04-26; lifecycle sync (Phase G) m
 | GitHub sync helpers + Zoho route (`issue-route`)   | `scripts/lib/github-sync.mjs`          |
 | Issue-body footer parser (provenance, fallback)    | `scripts/lib/parse-issue-footer.mjs`   |
 | State-mutation CLI (cooldowns, cursors, route)     | `scripts/lib/state-cli.mjs`            |
+| Escalation emails: code, reply commands (rules)    | `scripts/lib/escalation.mjs`           |
+| Escalation emails: Zoho calls and state            | `scripts/lib/escalation-reply.mjs`     |
+| Self-update of the checkout the agent runs from    | `scripts/lib/checkout-update.sh`       |
 | Stage 2 (preserved, sender-gated via state)        | `scripts/nightly-support.sh`           |
 | Release-announcement walker (Fastlane post-hook)   | `scripts/comment-released-issues.mjs`  |
 | Unit tests (`cd scripts && npm test`)              | `scripts/__tests__/`                   |
@@ -73,6 +76,7 @@ Tools available to Claude (allow-listed only):
 | `Drafto/Support/Resolved` folder + `Drafto/Support/Replied`   | Agent answered (Phase E question). Out of poll set.                     |
 | `Drafto/Support/Resolved` folder + `Drafto/Support/Issue/<n>` | Filed as GitHub issue #n. Out of poll set.                              |
 | `Drafto/Support/Spam` folder                                  | Dropped. Agent never re-touches.                                        |
+| Inbox + `Drafto/Support/Resolved` or `Drafto/Support/Spam`    | Closed by an operator reply (`done` / `spam`). Out of poll set.         |
 
 A customer reply on a Resolved thread automatically re-routes to Inbox (Zoho threading), and the agent sees it on the next pass.
 
@@ -319,6 +323,8 @@ Stage 2 already authenticates `gh` on the Mac mini for the same user. No additio
   - `scripts/__tests__/policy.test.mjs` — loop headers, rate limits, sender allowlisting.
   - `scripts/__tests__/zoho-cli.test.mjs` — namespace gates, `add-label` / `move-to-folder` refusals, OAuth refresh-on-401 retries exactly once.
   - `scripts/__tests__/notification.test.mjs` — admin notification 24h cooldown; suppressed for allowlisted senders; suppressed when state.humanIntervened.
+  - `scripts/__tests__/escalation-reply.test.mjs` — reply parsing against the HTML Zoho returns for Gmail, codes, and what each reply does.
+  - `scripts/__tests__/checkout-update.test.mjs` — self-update never touches a dirty or diverged checkout, plus the runner's wiring.
   - `scripts/__tests__/state-cli.test.mjs` — counter bumps, atomic save, prior-state preservation.
   - `scripts/__tests__/state-cli-reporter-email.test.mjs` — `record-filed-issue` / `get-reporter-email` round-trip for the Stage 2 allowlist gate (ADR-0025), plus `--message-id` / `--subject` route persistence.
   - `scripts/__tests__/state-cli-set-issue-field.test.mjs` — the allowlisted route setter, including the `null` / `undefined` refusal.
@@ -328,6 +334,7 @@ Stage 2 already authenticates `gh` on the Mac mini for the same user. No additio
   - `scripts/__tests__/support-agent-routing.test.mjs` — `support-agent.sh` structure: both sync modes route through `issue-route`, no silent skip, deterministic no-route handling in state-sync, and route persistence at filing.
   - `scripts/__tests__/factory-support-forward-gate.test.mjs` — the factory's support-forward gate: allowlisted, stranger, markerless, quoted-forgery, malformed and reporter-mismatch forwards, the wiring at every trigger path, and step 4.5's template rendered through the real gate.
 - **Files that must change together:**
+  - Changing the escalation subject → `ESCALATION_SUBJECT_PREFIX` in `scripts/lib/escalation.mjs`, the prompt's "Admin notification" section, and the subject check in `support-agent.sh`.
   - Adding a new bundle kind → `build-bundle.mjs`, the prompt's "kinds" enum, `support-agent.sh`'s mode dispatch, and a new test fixture under `scripts/__fixtures__/support-emails/`.
   - Adding a new Zoho subcommand → `zoho-cli.mjs`, the prompt's "Tools" allowlist, and `zoho-cli.test.mjs`.
   - Renaming a label → `zoho-cli.mjs`'s namespace allowlist, the prompt's state-machine table, and the runbook's state-machine table above.
@@ -362,6 +369,24 @@ The `NeedsHuman` admin email quotes the customer's message under `Message:`, so 
 
 The agent reads the full body of the newest five messages in a thread, which `zoho-cli.mjs get-thread --with-content 1` (or `get-content` for a single message) fetches from Zoho's `/content` endpoint and converts to plain text (`scripts/lib/email-text.mjs`). Older messages keep only the ~100-character `summary` from the `/messages/view` listing. That limit keeps the Zoho calls per run and the bundle, which reaches `claude` as a command-line argument, small.
 
+### Closing an escalation
+
+An escalation email repeats every 24 hours until the message is closed. To close it, reply to any of its emails from `SUPPORT_ADMIN_EMAIL` with one word:
+
+| Reply         | Result                                                                                    |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| `done`        | The message, and older ones on its thread, get `Drafto/Support/Resolved`.                 |
+| `spam`        | The same, with `Drafto/Support/Spam`.                                                     |
+| anything else | Nothing changes, and you get an email saying so. Your text is never sent to the customer. |
+
+A signature and the quoted email below the word are fine, but don't type anything under the quote: in an HTML reply it isn't read. Keep the `[ref:…]` code in the subject: without it the reply is refused, because a From address can be forged. If the customer writes again later, the agent handles that message as usual. See [ADR-0126](../adr/0126-reply-to-close-support-escalations.md).
+
+A code expires 90 days after the last reminder that used it. Without a valid code (it expired, or the email predates ADR-0126), move the message out of the Inbox in Zoho instead.
+
+### Updating the agent
+
+Live runs fast-forward the primary checkout to `origin/main` before doing anything else, so a merged change is live on the next tick. They skip it, and log `Self-update skipped`, when the checkout isn't a clean `main` or a nightly job or release build is running. If a merged fix doesn't show up, look for that line in `logs/support/`.
+
 ### Taking over a thread manually
 
 Reply directly via Zoho webmail or the mobile app. The agent's "human-intervened" check (`policy.humanIntervened` — true when the most recent message in the thread was from the OAuth user themselves) labels the thread `Drafto/Support/NeedsHuman` and stops auto-replying. No admin notification fires (you already know).
@@ -395,6 +420,7 @@ Estimated rollback time: ~2 hours, dominated by DNS propagation.
 
 ## Related ADRs
 
+- [0126 — Close Support Escalations by Replying](../adr/0126-reply-to-close-support-escalations.md) — reply commands and the agent's self-update.
 - [0024 — Real-Time Support Agent](../adr/0024-realtime-support-agent.md) — this pipeline.
 - [0066 — Support Forwards Need an Allowlisted Marker](../adr/0066-support-forward-provenance-gate.md) — the step 4.5 provenance marker and the factory gate that reads it.
 - [0013 — Automated Support Pipeline](../adr/0013-automated-support-pipeline.md) — superseded for Stage 1 by 0024; Stages 2 and 3 still apply.
