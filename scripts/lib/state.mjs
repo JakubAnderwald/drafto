@@ -64,6 +64,12 @@
 //     },
 //     global: {
 //       autoRepliesByDay: { "YYYY-MM-DD": number }     // daily global cap
+//     },
+//     escalations: {                                   // escalation.mjs, ADR-0126
+//       codes: {                                       // kept 90 days
+//         "<16 hex>": { messageId, threadId: string | null, issuedAt: ISO-8601 }
+//       },
+//       handledReplies: { "<zohoMessageId>": ISO-8601 } // operator replies already acted on
 //     }
 //   }
 
@@ -81,7 +87,13 @@ export const DEFAULT_STATE_PATH = path.resolve(
 );
 
 export function emptyState() {
-  return { issues: {}, threads: {}, senders: {}, global: { autoRepliesByDay: {} } };
+  return {
+    issues: {},
+    threads: {},
+    senders: {},
+    global: { autoRepliesByDay: {} },
+    escalations: { codes: {}, handledReplies: {} },
+  };
 }
 
 export async function loadState(filePath = DEFAULT_STATE_PATH) {
@@ -121,5 +133,6 @@ function mergeWithDefaults(parsed) {
           ? parsed.global.autoRepliesByDay
           : base.global.autoRepliesByDay,
     },
+    escalations: { ...base.escalations, ...parsed.escalations },
   };
 }

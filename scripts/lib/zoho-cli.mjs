@@ -56,7 +56,12 @@
 //                                             with 404 JSON_PARSE_ERROR.
 //   send --to <addr> --subject <s>          → sends a fresh non-reply email; sender
 //        --body-file <path>                   always the OAuth user. Used for admin
-//                                             notifications.
+//                                             notifications. An escalation
+//                                             subject also gets the reply code
+//                                             and the customer's full message
+//                                             from DRAFTO_ESCALATION_CODE and
+//                                             DRAFTO_ESCALATION_MESSAGE_FILE,
+//                                             which the runner exports.
 //   add-label <threadId> <labelName>        → applies a label to a thread; refuses
 //                                             any name not under "Drafto/Support/".
 //                                             Creates the label lazily if it
@@ -85,6 +90,7 @@ import { loadConfig, getAccessToken, invalidateAccessToken, _resetForTests } fro
 import { parseFlags } from "./parse-flags.mjs";
 import { isMainModule } from "./is-main.mjs";
 import { emailContentFromHtml } from "./email-text.mjs";
+import { ESCALATION_SUBJECT_PREFIX, composeEscalationEmail } from "./escalation.mjs";
 
 const SUPPORT_NAMESPACE = "Drafto/Support/";
 
@@ -441,7 +447,7 @@ export async function getContent(folderId, messageId) {
 // macOS's 1 MiB argument limit. Older messages keep their `summary`.
 export const CONTENT_MESSAGE_LIMIT = 5;
 
-function receivedMs(msg) {
+export function receivedMs(msg) {
   const raw = msg?.receivedTime ?? msg?.sentDateInGMT;
   if (raw === undefined || raw === null || raw === "") return 0;
   const n = Number(raw);
@@ -652,17 +658,35 @@ export async function replyToMessage(messageId, bodyFile, { to, subject } = {}) 
   return res.data ?? res;
 }
 
+// Set by support-agent.sh for the thread being handled. An unreadable message
+// file costs the email its message text, never the email itself.
+async function escalationContext(env = process.env) {
+  const file = env.DRAFTO_ESCALATION_MESSAGE_FILE;
+  let message = "";
+  if (file) {
+    try {
+      message = await fs.readFile(file, "utf8");
+    } catch (err) {
+      process.stderr.write(`escalation message file unreadable: ${err.message}\n`);
+    }
+  }
+  return { code: env.DRAFTO_ESCALATION_CODE, message };
+}
+
 export async function sendFresh({ to, subject, bodyFile }) {
   if (!to) throw new Error("--to required");
   if (!subject) throw new Error("--subject required");
   if (!bodyFile) throw new Error("--body-file required");
-  const body = await fs.readFile(bodyFile, "utf8");
+  const draft = { subject, body: await fs.readFile(bodyFile, "utf8") };
+  const email = subject.startsWith(ESCALATION_SUBJECT_PREFIX)
+    ? composeEscalationEmail({ ...draft, ...(await escalationContext()) })
+    : draft;
   const cfg = await loadConfig();
   const payload = {
     fromAddress: cfg.primaryEmail,
     toAddress: to,
-    subject,
-    content: body,
+    subject: email.subject,
+    content: email.body,
     mailFormat: "plaintext",
     askReceipt: "no",
   };

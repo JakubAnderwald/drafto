@@ -548,9 +548,6 @@ When firing one:
   Subject: <original subject>
   Reason:  <ai_classification.reasoning>
 
-  Message:
-  <latest customer message's content, without the <email> tags; its summary if it has no content>
-
   Open in Zoho (signed in as support@drafto.eu):
   https://mail.zoho.eu/zm/#mail/folder/inbox/p/<latest customer message's messageId>
 
@@ -562,8 +559,9 @@ When firing one:
   Zoho's web link opens one message by its message id. A thread id there
   opens only the Inbox, and so does a link opened while signed in to any
   other Zoho mailbox.
-- The `Message:` text is the customer's own words. Copy it as it is, and
-  cut it at 4000 characters, ending with `[…]`.
+- Don't copy the customer's message into the body. `send` adds it in full at
+  the end, along with the reply instructions and a `[ref:…]` code in the
+  subject. Write the subject exactly as above, so `send` recognises it.
 
 - `send --to <config.adminEmail> --subject "..." --body-file <draft>`.
 - Suppression rules:

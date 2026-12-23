@@ -99,6 +99,7 @@ export DRAFTO_UNATTENDED=1
 export CLAUDE_CALL_TIMEOUT_SEC="${CLAUDE_CALL_TIMEOUT_SEC:-180}"
 
 # ── Args ────────────────────────────────────────────────────────────────────
+ORIG_ARGS=("$@")
 DRY_RUN=0
 LABEL_ONLY=0
 AUTO_CLASSIFY=0
@@ -279,6 +280,30 @@ EOF
   fi
 }
 trap cleanup EXIT
+
+# ── Self-update ─────────────────────────────────────────────────────────────
+# Live runs first fast-forward this checkout, so a merged fix is live on the
+# next tick (ADR-0126). Inside the lock: two modes can't change the files under
+# each other. After an update the script starts again, because this bash is
+# still reading the old file. A failed update is logged and the run goes on.
+# SUPPORT_AUTOPULL=0 turns it off.
+if [[ "$DRY_RUN" -eq 0 && "${SUPPORT_AUTOPULL:-1}" == "1" \
+    && "${SUPPORT_AGENT_REEXECED:-0}" != "1" && -f "$SCRIPT_DIR/lib/checkout-update.sh" ]]; then
+  # shellcheck source=lib/checkout-update.sh
+  source "$SCRIPT_DIR/lib/checkout-update.sh"
+  UPDATE_RC=0
+  UPDATE_MSG=$(fast_forward_checkout "$REPO_ROOT") || UPDATE_RC=$?
+  if [[ "$UPDATE_RC" -eq 10 ]]; then
+    log "Self-update: $UPDATE_MSG; restarting"
+    # exec keeps this PID and skips the EXIT trap, so release both by hand.
+    rm -f "$LOCK_FILE"
+    rm -rf "$ATTACHMENTS_TMP_DIR"
+    export SUPPORT_AGENT_REEXECED=1
+    exec /bin/bash "$SCRIPT_DIR/support-agent.sh" "${ORIG_ARGS[@]}"
+  elif [[ "$UPDATE_RC" -ne 0 ]]; then
+    log "WARNING: Self-update skipped, running the checked-out code: $UPDATE_MSG"
+  fi
+fi
 
 # ── OAuth precondition + identity ───────────────────────────────────────────
 OAUTH_FILE="$HOME/drafto-secrets/zoho-oauth.json"
@@ -731,6 +756,7 @@ entry_with_content() {
 # we treat those as 1-message threads keyed off messageId for tracking, and
 # label them via add-message-label instead of add-label.
 LABEL_FAILURES=0
+CLOSED_IDS=" "
 for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
   ENTRY=$(echo "$PENDING" | jq ".[${THREAD_INDEX}]")
   THREAD_ID=$(echo "$ENTRY" | jq -r '.threadId // empty')
@@ -743,6 +769,32 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
   TRACK_ID="${THREAD_ID:-$MSG_ID}"
   if [[ -z "$TRACK_ID" ]]; then
     log "WARNING: pending entry $THREAD_INDEX has no threadId/messageId — skipping"
+    continue
+  fi
+
+  # The operator's reply to an escalation email ("done" / "spam", ADR-0126).
+  # Handled in node and never passed to Claude, which could answer it or file
+  # it as a public issue. On failure the reply stays pending for the next tick.
+  # "not-a-reply" is someone else's mail with that subject: it goes on to Claude.
+  if [[ "$AUTO_CLASSIFY" -eq 1 && "$SUBJECT" == *"[Drafto Support] NeedsHuman:"* ]]; then
+    REPLY_ACTION=""
+    if REPLY_RESULT=$(echo "$ENTRY" | node "$SCRIPT_DIR/lib/escalation-reply.mjs" handle \
+        --state-file "$STATE_FILE" --admin-email "$ADMIN_EMAIL" \
+        --support-email "$OAUTH_USER_EMAIL" 2>>"$LOG_FILE"); then
+      REPLY_ACTION=$(echo "$REPLY_RESULT" | jq -r '.action')
+      CLOSED_IDS="$CLOSED_IDS$(echo "$REPLY_RESULT" | jq -r '[.closed[] + " "] | add // ""')"
+      log "Escalation reply $MSG_ID: $REPLY_ACTION"
+    else
+      log "WARNING: escalation reply $MSG_ID failed; next tick retries"
+    fi
+    if [[ "$REPLY_ACTION" != "not-a-reply" ]]; then
+      continue
+    fi
+  fi
+  # $PENDING was listed before any reply was handled, so a message one of them
+  # just closed is still in it.
+  if [[ -n "$MSG_ID" && "$CLOSED_IDS" == *" $MSG_ID "* ]]; then
+    log "Skipping $TRACK_ID: closed by an escalation reply"
     continue
   fi
 
@@ -1047,9 +1099,22 @@ for THREAD_INDEX in $(seq 0 $((PENDING_COUNT - 1))); do
   CLAUDE_INPUT=$(printf '%s\n\n## Context bundle for this run\n\n```json\n%s\n```\n' \
     "$PROMPT_TEXT" "$BUNDLE")
 
+  # Reply code and full message text for the escalation email, in case Claude
+  # sends one. `zoho-cli send` adds both; Claude never handles the code.
+  ESCALATION_MESSAGE_FILE="$ATTACHMENTS_TMP_DIR/escalation-message.txt"
+  rm -f "$ESCALATION_MESSAGE_FILE"
+  if ESCALATION_JSON=$(echo "$BUNDLE" | node "$SCRIPT_DIR/lib/escalation-reply.mjs" prepare \
+      --state-file "$STATE_FILE" --message-file "$ESCALATION_MESSAGE_FILE" 2>>"$LOG_FILE"); then
+    ESCALATION_CODE=$(echo "$ESCALATION_JSON" | jq -r '.code // empty')
+  else
+    log "WARNING: no reply code for $TRACK_ID; an escalation email can't be closed by reply"
+    ESCALATION_CODE=""
+  fi
+
   log "Invoking claude for $TRACK_ID (phase=$PHASE)"
   CLAUDE_OUTPUT_FILE=$(mktemp -t support-agent-out.XXXXXX)
   EXIT_CODE=0
+  DRAFTO_ESCALATION_CODE="$ESCALATION_CODE" DRAFTO_ESCALATION_MESSAGE_FILE="$ESCALATION_MESSAGE_FILE" \
   node "$SCRIPT_DIR/lib/run-claude.mjs" -p "$CLAUDE_INPUT" --dangerously-skip-permissions --no-chrome --strict-mcp-config \
       >"$CLAUDE_OUTPUT_FILE" 2>>"$LOG_FILE" || EXIT_CODE=$?
   if [[ $EXIT_CODE -eq 124 ]]; then
