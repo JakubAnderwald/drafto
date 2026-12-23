@@ -62,6 +62,34 @@ describe("saveLanguage", () => {
     expect(reportError).not.toHaveBeenCalled();
   });
 
+  it("reports a session it could not read, and changes nothing", async () => {
+    const unreadable = { message: "refresh failed" };
+    getSession.mockResolvedValue({ data: { session: null }, error: unreadable });
+    await saveLanguage("pl");
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(reportError.mock.calls).toEqual([
+      [unreadable, "i18n:save-language", { level: "warning" }],
+    ]);
+  });
+
+  it("saves quick choices one at a time, in order, also after a failure", async () => {
+    let failFirst: (reason: Error) => void = () => {};
+    updateUser.mockReturnValueOnce(new Promise((_resolve, reject) => (failFirst = reject)));
+    const first = saveLanguage("pl");
+    const second = saveLanguage("en");
+    await vi.waitFor(() => expect(updateUser).toHaveBeenCalledOnce());
+    // Long enough for the second save to start, if nothing held it back.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(updateUser).toHaveBeenCalledOnce();
+
+    failFirst(new Error("offline"));
+    await Promise.all([first, second]);
+    expect(updateUser.mock.calls.map(([attributes]) => attributes.data.drafto_lang)).toEqual([
+      "pl",
+      "en",
+    ]);
+  });
+
   it("recognises a session split into chunks", async () => {
     document.cookie = "sb-test-auth-token=; Max-Age=0; Path=/";
     document.cookie = "sb-test-auth-token.0=session; Path=/";

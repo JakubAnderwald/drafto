@@ -50,11 +50,12 @@ describe("an error already on screen follows the language", () => {
     const switchToPolish = renderSwitchable(LoginPage);
     await user.click(screen.getByRole("button", { name: "Log in" }));
     expect(screen.getByText("Please enter your password.")).toBeInTheDocument();
+    expect(screen.getByText(en["auth.emailRequired"])).toBeInTheDocument();
     await user.type(screen.getByLabelText("Email"), "a@example.com");
 
     switchToPolish();
     expect(screen.getByText("Podaj hasło.")).toBeInTheDocument();
-    expect(screen.queryByText("Podaj swój adres e-mail.")).not.toBeInTheDocument();
+    expect(screen.queryByText(pl["auth.emailRequired"])).not.toBeInTheDocument();
     expect(screen.getByLabelText("E-mail")).toHaveValue("a@example.com");
   });
 
