@@ -76,8 +76,8 @@ test.describe("signed out", () => {
     await page.getByRole("button", { name: "Polski" }).click();
     await expect(page.locator("html")).toHaveAttribute("lang", "pl");
 
-    const names = (await context.cookies()).map((cookie) => cookie.name);
-    expect(names).toContain(verifier.name);
+    const kept = (await context.cookies()).find((cookie) => cookie.name === verifier.name);
+    expect(kept?.value).toBe(verifier.value);
     expect(authRequests).toEqual([]);
   });
 
