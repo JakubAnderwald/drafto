@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 
 /*
  * Drawn here because Windows shows a flag emoji as two letters. The colours are the flags' own,
- * the same in both themes.
+ * the same in both themes, so the outline has to set the white half of the Polish one apart.
  */
 
 const FLAGS: Record<Locale, ReactNode> = {
@@ -37,7 +37,7 @@ export function FlagIcon({ locale, className }: Readonly<FlagIconProps>) {
       viewBox="0 0 60 40"
       aria-hidden="true"
       data-testid={`flag-${locale}`}
-      className={cn("border-border h-3.5 w-5 shrink-0 rounded-sm border", className)}
+      className={cn("border-fg-subtle h-3.5 w-5 shrink-0 rounded-sm border", className)}
     >
       {FLAGS[locale]}
     </svg>
