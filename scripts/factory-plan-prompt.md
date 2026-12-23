@@ -531,7 +531,7 @@ links it.
      Maintenance rule in CLAUDE.md? If so, the plan must include updating the
      privacy page — list `apps/web/src/app/privacy/policy-{en,pl}.tsx` (modify) under
      "Files to touch", say which section of the policy changes and why, and
-     bump its "Last updated" date. A new data-receiving dependency also needs
+     bump its "Last updated" date (`policy-dates.ts` beside them). A new data-receiving dependency also needs
      an entry in the guard test's processor map
      (`apps/web/__tests__/unit/privacy-policy-processors.test.tsx`). On an
      infra-only card (`parityOverride` is `"infra-only"`, e.g. a support-pipeline

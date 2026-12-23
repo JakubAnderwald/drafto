@@ -92,7 +92,7 @@ describe("planner prompt — privacy policy check (#648)", () => {
   });
 
   it("names the privacy page and its Last updated date so the plan lists them", () => {
-    assert.match(flat, /`apps\/web\/src\/app\/privacy\/page\.tsx` \(modify\)/);
+    assert.match(flat, /`apps\/web\/src\/app\/privacy\/policy-\{en,pl\}\.tsx` \(modify\)/);
     assert.match(flat, /"Last updated" date/);
   });
 

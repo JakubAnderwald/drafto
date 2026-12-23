@@ -73,7 +73,7 @@ describe("implementer prompt — privacy policy check (#648)", () => {
   it("requires the privacy page update in the same PR and records an unplanned one as drift", () => {
     assert.match(
       flat,
-      /update `apps\/web\/src\/app\/privacy\/page\.tsx` and its "Last updated" date in this same PR/,
+      /update `apps\/web\/src\/app\/privacy\/policy-\{en,pl\}\.tsx` and its "Last updated" date in this same PR/,
     );
     assert.match(flat, /record it under "Drift vs\. approved plan"/);
   });
