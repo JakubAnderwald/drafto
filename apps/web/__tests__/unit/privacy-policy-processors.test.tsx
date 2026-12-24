@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import type { ComponentType } from "react";
 import { describe, expect, it } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import PrivacyPolicyPage from "@/app/privacy/page";
+import { PolicyEn } from "@/app/privacy/policy-en";
+import { PolicyPl } from "@/app/privacy/policy-pl";
 
 /**
  * Keeps the privacy policy in step with the code (docs/features/privacy-policy.md).
@@ -146,8 +148,8 @@ function telemetry(dependencies: string[]): string[] {
   );
 }
 
-function renderedPolicy(): RenderedPolicy {
-  render(<PrivacyPolicyPage />);
+function renderedPolicy(Policy: ComponentType = PolicyEn): RenderedPolicy {
+  render(<Policy />);
   const table = screen.getByRole("table");
   return {
     text: document.body.textContent ?? "",
@@ -160,13 +162,16 @@ function renderedPolicy(): RenderedPolicy {
 
 const allDependencies = [...new Set(PACKAGES.flatMap(dependenciesOf))];
 
-describe("privacy policy sharing table", () => {
+describe.each([
+  ["English", PolicyEn],
+  ["Polish", PolicyPl],
+])("%s privacy policy sharing table", (_language, Policy) => {
   it("lists every processor", () => {
-    expect(renderedPolicy().tableServices).toEqual(expect.arrayContaining(EXPECTED_ROWS));
+    expect(renderedPolicy(Policy).tableServices).toEqual(expect.arrayContaining(EXPECTED_ROWS));
   });
 
   it("has no row for services that receive no user data", () => {
-    const services = renderedPolicy().tableServices;
+    const services = renderedPolicy(Policy).tableServices;
     // Builds are local Fastlane and OTA updates are off, so Expo receives nothing.
     expect(services.some((service) => /Expo/.test(service))).toBe(false);
     // No PostHog key is configured, so nothing reaches PostHog (named in the text instead).
@@ -184,6 +189,10 @@ describe("privacy policy dependency guard", () => {
     // Fix: add a row for the processor to the sharing table on /privacy (and bump "Last
     // updated"). A processor that receives nothing yet goes in NAMED_IN_TEXT_ONLY instead.
     expect(undisclosed(allDependencies, renderedPolicy())).toEqual([]);
+  });
+
+  it("gives them a row in the Polish policy too", () => {
+    expect(undisclosed(allDependencies, renderedPolicy(PolicyPl))).toEqual([]);
   });
 
   it("has a policy decision for every dependency with a data-processing name", () => {

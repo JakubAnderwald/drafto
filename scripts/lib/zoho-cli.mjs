@@ -56,7 +56,12 @@
 //                                             with 404 JSON_PARSE_ERROR.
 //   send --to <addr> --subject <s>          → sends a fresh non-reply email; sender
 //        --body-file <path>                   always the OAuth user. Used for admin
-//                                             notifications.
+//                                             notifications. An escalation
+//                                             subject also gets the reply code
+//                                             and the customer's full message
+//                                             from DRAFTO_ESCALATION_CODE and
+//                                             DRAFTO_ESCALATION_MESSAGE_FILE,
+//                                             which the runner exports.
 //   add-label <threadId> <labelName>        → applies a label to a thread; refuses
 //                                             any name not under "Drafto/Support/".
 //                                             Creates the label lazily if it
@@ -84,7 +89,8 @@ import path from "node:path";
 import { loadConfig, getAccessToken, invalidateAccessToken, _resetForTests } from "./zoho-auth.mjs";
 import { parseFlags } from "./parse-flags.mjs";
 import { isMainModule } from "./is-main.mjs";
-import { emailContentFromHtml } from "./email-text.mjs";
+import { htmlToText, wrapEmail } from "./email-text.mjs";
+import { ESCALATION_SUBJECT_PREFIX, composeEscalationEmail } from "./escalation.mjs";
 
 const SUPPORT_NAMESPACE = "Drafto/Support/";
 
@@ -422,8 +428,8 @@ export async function getThread(threadId) {
   return res.data ?? res.messages ?? [];
 }
 
-// Full body of one message as plain text in an <email> envelope.
-export async function getContent(folderId, messageId) {
+// Full body of one message as plain text, uncapped.
+export async function getMessageText(folderId, messageId) {
   if (!folderId) throw new Error("folderId required");
   if (!messageId) throw new Error("messageId required");
   const cfg = await loadConfig();
@@ -432,7 +438,12 @@ export async function getContent(folderId, messageId) {
     ZOHO_API_PATHS.messageContent(cfg.accountId, folderId, messageId),
   );
   const html = res.data?.content ?? res.content ?? "";
-  return emailContentFromHtml(typeof html === "string" ? html : "");
+  return htmlToText(html);
+}
+
+// The same text as the agent gets it: capped, in an <email> envelope.
+export async function getContent(folderId, messageId) {
+  return wrapEmail(await getMessageText(folderId, messageId));
 }
 
 // Full bodies are fetched for only the newest messages of a thread: one API
@@ -441,7 +452,7 @@ export async function getContent(folderId, messageId) {
 // macOS's 1 MiB argument limit. Older messages keep their `summary`.
 export const CONTENT_MESSAGE_LIMIT = 5;
 
-function receivedMs(msg) {
+export function receivedMs(msg) {
   const raw = msg?.receivedTime ?? msg?.sentDateInGMT;
   if (raw === undefined || raw === null || raw === "") return 0;
   const n = Number(raw);
@@ -652,17 +663,41 @@ export async function replyToMessage(messageId, bodyFile, { to, subject } = {}) 
   return res.data ?? res;
 }
 
+// Set by support-agent.sh for the thread being handled. An unreadable message
+// file costs the email its message text, never the email itself. The recipient
+// comes from the model, so it is checked here: the code and the customer's
+// message go only to the admin address the runner names.
+async function escalationContext(to, env = process.env) {
+  const admin = env.DRAFTO_ESCALATION_TO;
+  if (env.DRAFTO_ESCALATION_CODE && to.trim().toLowerCase() !== admin?.trim().toLowerCase()) {
+    throw new Error("an escalation email may only go to the configured admin address");
+  }
+  const file = env.DRAFTO_ESCALATION_MESSAGE_FILE;
+  let message = "";
+  if (file) {
+    try {
+      message = await fs.readFile(file, "utf8");
+    } catch (err) {
+      process.stderr.write(`escalation message file unreadable: ${err.message}\n`);
+    }
+  }
+  return { code: env.DRAFTO_ESCALATION_CODE, message };
+}
+
 export async function sendFresh({ to, subject, bodyFile }) {
   if (!to) throw new Error("--to required");
   if (!subject) throw new Error("--subject required");
   if (!bodyFile) throw new Error("--body-file required");
-  const body = await fs.readFile(bodyFile, "utf8");
+  const draft = { subject, body: await fs.readFile(bodyFile, "utf8") };
+  const email = subject.startsWith(ESCALATION_SUBJECT_PREFIX)
+    ? composeEscalationEmail({ ...draft, ...(await escalationContext(to)) })
+    : draft;
   const cfg = await loadConfig();
   const payload = {
     fromAddress: cfg.primaryEmail,
     toAddress: to,
-    subject,
-    content: body,
+    subject: email.subject,
+    content: email.body,
     mailFormat: "plaintext",
     askReceipt: "no",
   };

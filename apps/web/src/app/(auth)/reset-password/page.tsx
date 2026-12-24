@@ -1,25 +1,29 @@
 "use client";
 
 import { useState } from "react";
+import { MIN_PASSWORD_LENGTH } from "@drafto/shared";
 import { createClient } from "@/lib/supabase/client";
 import { enterApp } from "@/lib/auth/enter-app";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
+import { authErrorText, useAuthFormErrors } from "@/hooks/use-auth-form-errors";
+import { useTranslation } from "@/hooks/use-translation";
 
 export default function ResetPasswordPage() {
+  const { t } = useTranslation();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const { errors, show, clear } = useAuthFormErrors();
   const [loading, setLoading] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    clear();
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+      show((lang) => ({ form: lang.t("auth.passwordsDontMatch") }));
       return;
     }
 
@@ -31,7 +35,7 @@ export default function ResetPasswordPage() {
     });
 
     if (updateError) {
-      setError(updateError.message);
+      show(authErrorText(updateError));
       setLoading(false);
       return;
     }
@@ -41,46 +45,46 @@ export default function ResetPasswordPage() {
 
   return (
     <>
-      <h1 className="text-fg mb-6 text-center text-2xl font-bold">Reset Password</h1>
+      <h1 className="text-fg mb-6 text-center text-2xl font-bold">{t("auth.resetTitle")}</h1>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <Label htmlFor="password">New Password</Label>
+          <Label htmlFor="password">{t("auth.newPassword")}</Label>
           <PasswordInput
             id="password"
             name="password"
             autoComplete="new-password"
             required
-            minLength={6}
+            minLength={MIN_PASSWORD_LENGTH}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Min. 6 characters"
+            placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             wrapperClassName="mt-1"
           />
         </div>
 
         <div>
-          <Label htmlFor="confirmPassword">Confirm Password</Label>
+          <Label htmlFor="confirmPassword">{t("auth.confirmPassword")}</Label>
           <PasswordInput
             id="confirmPassword"
             name="confirmPassword"
             autoComplete="new-password"
             required
-            minLength={6}
+            minLength={MIN_PASSWORD_LENGTH}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             wrapperClassName="mt-1"
           />
         </div>
 
-        {error && (
+        {errors.form && (
           <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-            {error}
+            {errors.form}
           </div>
         )}
 
         <Button type="submit" loading={loading} className="w-full">
-          {loading ? "Resetting..." : "Reset password"}
+          {loading ? t("auth.resetting") : t("auth.resetPassword")}
         </Button>
       </form>
 
@@ -89,7 +93,7 @@ export default function ResetPasswordPage() {
           href="/login"
           className="ui-link transition-colors duration-[var(--transition-fast)] hover:underline"
         >
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </p>
     </>

@@ -1,3 +1,4 @@
+import { ImportError } from "@/lib/import/import-error";
 import type { TickTickGroup, TickTickItem } from "@/lib/import/ticktick-types";
 
 const REQUIRED_COLUMNS = ["List Name", "Title"] as const;
@@ -5,12 +6,12 @@ const REQUIRED_COLUMNS = ["List Name", "Title"] as const;
 export function parseTickTickCsv(csv: string): TickTickGroup[] {
   const rows = parseCsvRows(csv);
   if (rows.length === 0) {
-    throw new Error("Invalid TickTick export: file is empty");
+    throw new ImportError(({ t }) => t("import.tickTickEmpty"));
   }
 
   const headerIndex = rows.findIndex(isHeaderRow);
   if (headerIndex === -1) {
-    throw new Error("Invalid TickTick export: header row not found");
+    throw new ImportError(({ t }) => t("import.tickTickNoHeader"));
   }
 
   const header = rows[headerIndex];
@@ -19,7 +20,7 @@ export function parseTickTickCsv(csv: string): TickTickGroup[] {
 
   for (const required of REQUIRED_COLUMNS) {
     if (!columnIndex.has(required)) {
-      throw new Error(`Invalid TickTick export: missing "${required}" column`);
+      throw new ImportError(({ t }) => t("import.tickTickMissingColumn", { column: required }));
     }
   }
 

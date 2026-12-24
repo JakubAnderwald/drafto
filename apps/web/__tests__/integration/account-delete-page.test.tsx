@@ -1,14 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
-import DeleteAccountInfoPage, { metadata } from "@/app/account/delete/page";
+import { DeleteAccountEn } from "@/app/account/delete/delete-en";
+import { generateMetadata } from "@/app/account/delete/page";
+
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 describe("Account deletion page (/account/delete)", () => {
-  it("has a descriptive page title", () => {
-    expect(metadata.title).toBe("Delete your account — Drafto");
+  it("has a descriptive page title", async () => {
+    expect((await generateMetadata()).title).toBe("Delete your account — Drafto");
   });
 
   it("renders the page heading and every section", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Delete your account");
     for (const name of [
@@ -23,7 +26,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("explains the in-app steps for every platform", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     for (const name of ["Web (drafto.eu)", "iPhone, iPad and Android", "Mac"]) {
       const heading = screen.getByRole("heading", { level: 3, name });
@@ -42,7 +45,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("lists everything that is deleted", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     const list = screen.getByRole("heading", { level: 2, name: "What is deleted" })
       .nextElementSibling as HTMLElement;
@@ -61,7 +64,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("states what may be kept, per the privacy policy", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     const kept = screen.getByRole("heading", { level: 2, name: "What may be kept" })
       .nextElementSibling as HTMLElement;
@@ -82,7 +85,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("explains Apple revocation on every platform, the Mac controls and the manual fallback", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     const section = screen
       .getByRole("heading", { level: 2, name: "If you use Sign in with Apple" })
@@ -113,7 +116,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("offers the support@drafto.eu email fallback", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     expect(screen.getByRole("link", { name: "support@drafto.eu" })).toHaveAttribute(
       "href",
@@ -124,7 +127,7 @@ describe("Account deletion page (/account/delete)", () => {
   });
 
   it("links to the privacy policy and support page in the footer", () => {
-    render(<DeleteAccountInfoPage />);
+    render(<DeleteAccountEn />);
 
     const footer = screen.getByRole("contentinfo");
     expect(within(footer).getByRole("link", { name: "Privacy Policy" })).toHaveAttribute(

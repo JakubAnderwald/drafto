@@ -1,3 +1,6 @@
+import { en } from "../i18n/messages/en";
+import { englishTranslator, type Translator } from "../i18n/translator";
+
 /**
  * Client-side email checks shared by every sign-up, log-in and forgot-password form
  * (PrimeTestLab 11035 M-02). A malformed address is caught before any request, so the user
@@ -5,9 +8,9 @@
  */
 
 /** Shown under an empty email field. 06-forgot-password.yaml asserts this exact text. */
-export const EMAIL_REQUIRED_MESSAGE = "Please enter your email address.";
+export const EMAIL_REQUIRED_MESSAGE = en["auth.emailRequired"];
 /** Shown under an email field whose value is not an address, and for Supabase's own refusal. */
-export const INVALID_EMAIL_MESSAGE = "Enter a valid email address, like name@example.com.";
+export const INVALID_EMAIL_MESSAGE = en["auth.emailInvalid"];
 
 const MAX_LOCAL_PART_LENGTH = 64;
 const MAX_DOMAIN_LENGTH = 253;
@@ -65,8 +68,11 @@ export function isValidEmail(email: string): boolean {
 }
 
 /** The inline error for an email field's value, or `undefined` when it is fine. */
-export function validateEmailField(email: string): string | undefined {
-  if (!email.trim()) return EMAIL_REQUIRED_MESSAGE;
-  if (!isValidEmail(email)) return INVALID_EMAIL_MESSAGE;
+export function validateEmailField(
+  email: string,
+  i18n: Translator = englishTranslator,
+): string | undefined {
+  if (!email.trim()) return i18n.t("auth.emailRequired");
+  if (!isValidEmail(email)) return i18n.t("auth.emailInvalid");
   return undefined;
 }

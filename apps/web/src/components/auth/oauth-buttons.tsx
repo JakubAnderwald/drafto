@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { oauthQueryParams } from "@drafto/shared";
+import { authErrorText, useAuthFormErrors } from "@/hooks/use-auth-form-errors";
+import { useTranslation } from "@/hooks/use-translation";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/cn";
 
@@ -43,11 +45,12 @@ interface OAuthButtonsProps {
 }
 
 export function OAuthButtons({ className }: OAuthButtonsProps) {
+  const { t } = useTranslation();
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { errors, show, clear } = useAuthFormErrors();
 
   async function handleOAuthSignIn(provider: OAuthProvider) {
-    setError(null);
+    clear();
     setLoadingProvider(provider);
 
     try {
@@ -64,11 +67,11 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
       });
 
       if (oauthError) {
-        setError(oauthError.message);
+        show(authErrorText(oauthError));
         setLoadingProvider(null);
       }
     } catch {
-      setError("Something went wrong. Please try again.");
+      show((lang) => ({ form: lang.t("errors.generic") }));
       setLoadingProvider(null);
     }
   }
@@ -80,7 +83,7 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
           <div className="border-border w-full border-t" />
         </div>
         <div className="relative flex justify-center text-sm">
-          <span className="bg-bg text-fg-muted px-2">or continue with</span>
+          <span className="bg-bg text-fg-muted px-2">{t("auth.orContinueWith")}</span>
         </div>
       </div>
 
@@ -95,7 +98,7 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
         )}
       >
         <GoogleIcon className="h-5 w-5" />
-        {loadingProvider === "google" ? "Redirecting..." : "Google"}
+        {loadingProvider === "google" ? t("auth.redirecting") : "Google"}
       </button>
 
       <button
@@ -109,12 +112,12 @@ export function OAuthButtons({ className }: OAuthButtonsProps) {
         )}
       >
         <AppleIcon className="h-5 w-5" />
-        {loadingProvider === "apple" ? "Redirecting..." : "Apple"}
+        {loadingProvider === "apple" ? t("auth.redirecting") : "Apple"}
       </button>
 
-      {error && (
+      {errors.form && (
         <div role="alert" className="text-error bg-error-bg rounded-md p-3 text-sm">
-          {error}
+          {errors.form}
         </div>
       )}
     </div>

@@ -23,7 +23,24 @@ describe("sitemap.xml", () => {
       "https://drafto.eu/privacy",
       "https://drafto.eu/support",
       "https://drafto.eu/account/delete",
+      "https://drafto.eu/pl",
+      "https://drafto.eu/pl/rejestracja",
+      "https://drafto.eu/pl/polityka-prywatnosci",
+      "https://drafto.eu/pl/pomoc",
+      "https://drafto.eu/pl/usun-konto",
     ]);
+  });
+
+  it("names both languages of a page in each of its entries", () => {
+    // Search engines ignore hreflang unless both versions name each other.
+    for (const url of ["https://drafto.eu/support", "https://drafto.eu/pl/pomoc"]) {
+      const entry = sitemap().find((candidate) => candidate.url === url);
+      expect(entry?.alternates?.languages).toEqual({
+        en: "https://drafto.eu/support",
+        pl: "https://drafto.eu/pl/pomoc",
+        "x-default": "https://drafto.eu/support",
+      });
+    }
   });
 
   it("never lists the landing page's internal route, which redirects to /", () => {

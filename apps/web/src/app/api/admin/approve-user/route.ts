@@ -5,6 +5,8 @@ import { getAuthenticatedUserFast, errorResponse, isUuid } from "@/lib/api/utils
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendEmail } from "@/lib/email/client";
 import { accountActiveEmail } from "@/lib/email/templates";
+import { savedLanguage } from "@/lib/i18n/saved-language";
+import { translatorFor } from "@/lib/i18n/server";
 import { env } from "@/env";
 
 /**
@@ -93,10 +95,10 @@ export async function POST(request: NextRequest) {
         extra: { where: "approve-user:getUserById", userId },
       });
     } else if (activatedUser.user?.email) {
-      const content = accountActiveEmail({
-        displayName: updatedProfile.display_name,
-        loginUrl: `${env.APP_URL}/login`,
-      });
+      const content = accountActiveEmail(
+        { displayName: updatedProfile.display_name, loginUrl: `${env.APP_URL}/login` },
+        translatorFor(savedLanguage(activatedUser.user.user_metadata)),
+      );
       await sendEmail({
         to: activatedUser.user.email,
         subject: content.subject,

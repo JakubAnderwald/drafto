@@ -1,6 +1,10 @@
+"use client";
+
 import Link from "next/link";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { LEGAL_PAGES } from "@/components/legal/legal-pages";
+import { useTranslation } from "@/hooks/use-translation";
+import { publicPath } from "@/lib/i18n/public-pages";
 
 export interface AboutSectionProps {
   // Short commit SHA of the running build; the build line is left out when it's unknown.
@@ -15,17 +19,22 @@ export interface AboutSectionProps {
  * mobile links drafto.eu (`PRIVACY_POLICY_URL`, `SUPPORT_URL`).
  */
 export function AboutSection({ buildCommit, className }: Readonly<AboutSectionProps>) {
+  const { t, locale } = useTranslation();
   return (
     <Card className={className} data-testid="about-section">
       <CardHeader>
-        <h2 className="text-fg text-lg font-semibold">About</h2>
+        <h2 className="text-fg text-lg font-semibold">{t("settings.about")}</h2>
       </CardHeader>
       <CardBody>
         <ul className="flex flex-col gap-2 text-sm">
-          {LEGAL_PAGES.map((page) => (
-            <li key={page.key}>
-              <Link href={page.href} className="doc-link" data-testid={`about-${page.key}`}>
-                {page.label}
+          {LEGAL_PAGES.map(({ page, labelKey }) => (
+            <li key={page}>
+              <Link
+                href={publicPath(page, locale)}
+                className="doc-link"
+                data-testid={`about-${page}`}
+              >
+                {t(labelKey)}
               </Link>
             </li>
           ))}
@@ -33,7 +42,7 @@ export function AboutSection({ buildCommit, className }: Readonly<AboutSectionPr
         {/* Which deployment is running, so a preview tester can match it to the commit under test */}
         {buildCommit && (
           <p data-testid="build-commit" className="text-fg-muted mt-4 font-mono text-xs">
-            Build {buildCommit}
+            {t("settings.build", { commit: buildCommit })}
           </p>
         )}
       </CardBody>

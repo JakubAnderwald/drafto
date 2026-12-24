@@ -1,6 +1,11 @@
 import * as Sentry from "@sentry/nextjs";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { contentQuotaErrorFromResponse } from "@drafto/shared";
+import {
+  contentFullMessage,
+  contentQuotaErrorFromResponse,
+  type ContentQuotaError,
+} from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import { registerPendingSaveFlusher } from "@/lib/pending-saves";
 
@@ -114,6 +119,7 @@ function fieldsStillLatest(data: SaveData, latest: SaveData): SaveData {
 }
 
 export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
+  const i18n = useTranslation();
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   // The title the server stored with that save. A PATCH returns the whole row, so this
@@ -124,8 +130,9 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
   // whether the editor holds unflushed local edits (refs alone never re-render).
   const [hasPendingChanges, setHasPendingChanges] = useState(false);
   // Why the last save failed, when it is something the user can act on: the content
-  // quota (ADR 0090). Null for other failures and after the next successful save.
-  const [saveError, setSaveError] = useState<string | null>(null);
+  // quota (ADR 0090). Null for other failures and after the next successful save. Kept as the
+  // error and worded on render, so the save callbacks don't depend on the language.
+  const [quotaError, setQuotaError] = useState<ContentQuotaError | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingData = useRef<SaveData | null>(null);
   const savingRef = useRef(false);
@@ -217,7 +224,7 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
       data: SaveData,
       cancelGen: number,
       failure: SaveFailure | null,
-      quotaMessage: string | null,
+      refusal: ContentQuotaError | null,
     ) => {
       if (cancelGen !== cancelGenRef.current) {
         // The edit was discarded while in flight, so nothing is restored, but the badge
@@ -234,7 +241,7 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
         return;
       }
       setSaveStatus("error");
-      setSaveError(quotaMessage);
+      setQuotaError(refusal);
       // Keep the edit queued, under anything typed meanwhile, so the next edit, the
       // unmount flush or a page-hide flush sends it again.
       if (failure) handleFailure(data, failure, "autosave");
@@ -281,18 +288,13 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
             if (res.ok) {
               failureReportedRef.current = false;
               setSaveStatus("saved");
-              setSaveError(null);
+              setQuotaError(null);
               // The save landed even if its response can't be read.
               recordSaved(await readJson(res));
             } else {
               const body: unknown = await readJson(res);
-              const quotaError = contentQuotaErrorFromResponse(res.status, body);
-              settleDrainFailure(
-                sent,
-                cancelGen,
-                quotaError ? null : { status: res.status },
-                quotaError?.message ?? null,
-              );
+              const refusal = contentQuotaErrorFromResponse(res.status, body);
+              settleDrainFailure(sent, cancelGen, refusal ? null : { status: res.status }, refusal);
               // Stop draining: an immediate retry would most likely fail too.
               break;
             }
@@ -355,7 +357,7 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
           if (activeNoteIdRef.current === noteId) {
             failureReportedRef.current = false;
             setSaveStatus("saved");
-            setSaveError(null);
+            setQuotaError(null);
             recordSaved(await readJson(res));
           }
           return;
@@ -364,11 +366,11 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
         // Discarded by `cancelPendingSave` while in flight, or while its body was read: let
         // it go.
         if (cancelGen !== cancelGenRef.current) return;
-        const quotaError = contentQuotaErrorFromResponse(res.status, body);
-        if (quotaError) {
+        const refusal = contentQuotaErrorFromResponse(res.status, body);
+        if (refusal) {
           if (restorePending(data)) {
             setSaveStatus("error");
-            setSaveError(quotaError.message);
+            setQuotaError(refusal);
           }
           return;
         }
@@ -381,7 +383,7 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
       // When a newer save carries every field, nothing is unsaved: leave the status to it.
       if (handleFailure(data, failure, where)) {
         setSaveStatus("error");
-        setSaveError(null);
+        setQuotaError(null);
       }
     },
     [noteId, expireSession, recordSaved, handleFailure, restorePending],
@@ -519,7 +521,9 @@ export function useAutoSave({ noteId, debounceMs = 500 }: UseAutoSaveOptions) {
 
   return {
     saveStatus,
-    saveError,
+    saveError: quotaError
+      ? contentFullMessage(quotaError.usage?.usedBytes, quotaError.usage?.quotaBytes, i18n)
+      : null,
     debouncedSave,
     lastSavedAt,
     lastSavedTitle,

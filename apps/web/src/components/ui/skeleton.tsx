@@ -1,4 +1,7 @@
+"use client";
+
 import { type HTMLAttributes } from "react";
+import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 
 export interface SkeletonProps extends HTMLAttributes<HTMLDivElement> {
@@ -22,10 +25,11 @@ export function Skeleton({
   style,
   ...props
 }: SkeletonProps) {
+  const { t } = useTranslation();
   return (
     <div
       role="status"
-      aria-label="Loading"
+      aria-label={t("common.loading")}
       className={cn("bg-bg-muted animate-pulse", roundedStyles[rounded], className)}
       style={{ width, height, ...style }}
       {...props}

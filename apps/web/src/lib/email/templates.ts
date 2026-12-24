@@ -1,3 +1,4 @@
+import { englishTranslator, type Translator } from "@drafto/shared";
 import { EMAIL_COLORS, escapeHtml, renderEmailLayout, type EmailContent } from "@/lib/email/layout";
 
 interface NewSignupAdminEmailInput {
@@ -100,39 +101,39 @@ export function newSignupAdminEmail(input: NewSignupAdminEmailInput): EmailConte
 
 /**
  * Sent when an admin activates an account: a signup still pending from before open signup
- * (ADR 0094), or a suspended account being reactivated.
+ * (ADR 0094), or a suspended account being reactivated. Written in the language of `i18n`.
  */
-export function accountActiveEmail(input: AccountActiveEmailInput): EmailContent {
+export function accountActiveEmail(
+  input: AccountActiveEmailInput,
+  i18n: Translator = englishTranslator,
+): EmailContent {
   const { displayName, loginUrl } = input;
+  const { t, locale } = i18n;
   const plainName = displayName ? sanitizePlaintext(displayName) : null;
-  const greetingName = plainName ? escapeHtml(plainName) : "there";
+  const greeting = plainName ? t("email.greeting", { name: plainName }) : t("email.greetingNoName");
 
   const bodyHtml = `
-      <p style="margin:0 0 16px;">Hi ${greetingName},</p>
+      <p style="margin:0 0 16px;">${escapeHtml(greeting)}</p>
       <p style="margin:0 0 16px;">
-        Your Drafto account is active. You can sign in now and pick up your notes.
+        ${t("email.accountActiveBody")}
       </p>
       <p style="margin:24px 0;">
-        <a href="${loginUrl}" style="${primaryButtonStyles}">Open Drafto</a>
+        <a href="${loginUrl}" style="${primaryButtonStyles}">${t("email.openDrafto")}</a>
       </p>
       <p style="margin:32px 0 0;color:${EMAIL_COLORS.fgSubtle};font-size:12px;">
-        Drafto runs on the web (drafto.eu), iOS, Android, and macOS. Download the app from the App Store or Google Play with the same account.
+        ${t("email.accountActiveApps")}
       </p>`;
 
-  const html = renderEmailLayout({ title: "You&rsquo;re in 🎉", bodyHtml });
+  const html = renderEmailLayout({ title: t("email.accountActiveTitle"), bodyHtml, locale });
 
   const text = [
-    `Hi ${plainName ?? "there"},`,
+    greeting,
     "",
-    "Your Drafto account is active. Sign in and pick up your notes:",
+    t("email.accountActiveTextBody"),
     loginUrl,
     "",
-    "Drafto runs on the web, iOS, Android, and macOS — sign in with the same account from any platform.",
+    t("email.accountActiveTextApps"),
   ].join("\n");
 
-  return {
-    subject: "Your Drafto account is active",
-    html,
-    text,
-  };
+  return { subject: t("email.accountActiveSubject"), html, text };
 }

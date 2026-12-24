@@ -320,3 +320,33 @@ export {
   cssString,
 } from "./editor/attachment-link-css";
 export type { AttachmentSizeInfo } from "./editor/attachment-link-css";
+
+// Translations (docs/features/localization.md). The Polish messages have their own entry point,
+// `@drafto/shared/i18n/messages/pl/index`, so a client bundle carries them only when it asks to.
+export {
+  DEFAULT_LOCALE,
+  LANGUAGE_PREFERENCES,
+  LOCALES,
+  createTranslator,
+  dateLocale,
+  englishTranslator,
+  isLanguagePreference,
+  isLocale,
+  localeFromAcceptLanguage,
+  localeFromTag,
+  localeFromTags,
+  localizeDecimal,
+  pluralCategory,
+} from "./i18n";
+export type {
+  LanguagePreference,
+  Locale,
+  MessageKey,
+  MessageParam,
+  MessageParams,
+  Messages,
+  PlainMessageKey,
+  PluralCategory,
+  PluralMessage,
+  Translator,
+} from "./i18n";

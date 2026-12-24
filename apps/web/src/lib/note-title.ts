@@ -1,7 +1,10 @@
+import { englishTranslator, type Translator } from "@drafto/shared";
+
 /**
  * The title a note has until someone names it. New notes are inserted with it and
  * it is the `notes.title` column default, so other platforms and MCP clients see a
- * readable title even for a note nobody has touched.
+ * readable title even for a note nobody has touched. Always English in the database;
+ * `displayNoteTitle` translates it on screen.
  */
 export const DEFAULT_NOTE_TITLE = "Untitled";
 
@@ -24,7 +27,10 @@ export function toStoredTitle(input: string): string {
   return input === "" ? DEFAULT_NOTE_TITLE : input;
 }
 
-/** The title to show in a list for a stored title, falling back for a blank one. */
-export function displayNoteTitle(title: string | null | undefined): string {
-  return title || DEFAULT_NOTE_TITLE;
+/** The title to show in a list for a stored title. A blank or default one is translated. */
+export function displayNoteTitle(
+  title: string | null | undefined,
+  i18n: Translator = englishTranslator,
+): string {
+  return !title || title === DEFAULT_NOTE_TITLE ? i18n.t("notes.untitled") : title;
 }

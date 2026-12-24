@@ -6,7 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { createClient } from "@/lib/supabase/client";
+import { Message } from "@/components/i18n/message";
+import { useTranslation } from "@/hooks/use-translation";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
+import { displayNoteTitle } from "@/lib/note-title";
 import { parseEnexStream } from "@/lib/import/enex-stream-parser";
+import { ImportError, describeImportError } from "@/lib/import/import-error";
 import { handleAuthError } from "@/lib/handle-auth-error";
 import {
   BUCKET_NAME,
@@ -17,6 +22,8 @@ import {
   contentQuotaErrorFromResponse,
   storageQuotaErrorFromResponse,
   toAttachmentUrl,
+  type PlainMessageKey,
+  type Translator,
 } from "@drafto/shared";
 import type {
   EnexNote,
@@ -74,8 +81,6 @@ interface RunResult {
   storageFull: QuotaStop | null;
 }
 
-const REMAINING_NOT_IMPORTED = "The remaining notes weren't imported.";
-
 /** Thrown when the session is unauthenticated; aborts the whole import. */
 class AuthAbortError extends Error {}
 
@@ -83,9 +88,9 @@ class AuthAbortError extends Error {}
  * Thrown when a single note fails; carries the created noteId and the attachments
  * already uploaded to it, so a retry can resume the row without uploading them again.
  */
-class NoteImportError extends Error {
+class NoteImportError extends ImportError {
   constructor(
-    message: string,
+    describe: (i18n: Translator) => string,
     readonly noteId?: string,
     // Set when the note hit a quota (storage on an attachment, or content on its
     // finalize) and its text was never written: the note goes on the retry list and
@@ -93,12 +98,8 @@ class NoteImportError extends Error {
     readonly storageFull: QuotaStop | null = null,
     readonly uploaded?: UploadedRefs,
   ) {
-    super(message);
+    super(describe);
   }
-}
-
-function errorMessageOf(err: unknown): string {
-  return err instanceof Error ? err.message : "Unknown error";
 }
 
 function base64ToBytes(data: string): Uint8Array<ArrayBuffer> {
@@ -123,10 +124,10 @@ async function uploadAttachment(
 ): Promise<ImportAttachmentRef> {
   const bytes = base64ToBytes(resource.data);
   if (bytes.length === 0) {
-    throw new Error("attachment is empty");
+    throw new ImportError(({ t }) => t("import.attachmentEmpty"));
   }
   if (bytes.length > MAX_FILE_SIZE) {
-    throw new Error(`exceeds ${MAX_FILE_SIZE_MB}MB limit`);
+    throw new ImportError(({ t }) => t("import.attachmentTooLarge", { limit: MAX_FILE_SIZE_MB }));
   }
 
   const hash = md5(bytes); // lowercase hex, matches <en-media hash>
@@ -144,7 +145,9 @@ async function uploadAttachment(
     const body = await urlRes.json().catch(() => null);
     throw (
       storageQuotaErrorFromResponse(urlRes.status, body) ??
-      new Error(body?.error || `upload-url failed (${urlRes.status})`)
+      new ImportError((i18n) =>
+        describeApiError(body, i18n.t("import.uploadUrlFailed", { status: urlRes.status }), i18n),
+      )
     );
   }
   const { token, filePath } = await urlRes.json();
@@ -155,7 +158,11 @@ async function uploadAttachment(
       contentType: resource.mime,
     });
   if (uploadError) {
-    throw new Error(`upload failed: ${uploadError.message}`);
+    // Supabase's reason has no translation, so only English readers see it.
+    const error = `upload failed: ${uploadError.message}`;
+    throw new ImportError((i18n) =>
+      describeApiError({ error }, i18n.t("import.uploadFailed"), i18n),
+    );
   }
 
   const confirmRes = await fetch(`/api/notes/${noteId}/attachments/confirm`, {
@@ -167,12 +174,14 @@ async function uploadAttachment(
     const body = await confirmRes.json().catch(() => null);
     throw (
       storageQuotaErrorFromResponse(confirmRes.status, body) ??
-      new Error(body?.error || `confirm failed (${confirmRes.status})`)
+      new ImportError((i18n) =>
+        describeApiError(body, i18n.t("import.confirmFailed", { status: confirmRes.status }), i18n),
+      )
     );
   }
   const data = await confirmRes.json();
   if (typeof data.file_path !== "string" || data.file_path.length === 0) {
-    throw new Error("confirm returned no file path");
+    throw new ImportError(({ t }) => t("import.confirmNoPath"));
   }
 
   return { md5: hash, url: toAttachmentUrl(data.file_path), name: resource.fileName };
@@ -182,6 +191,7 @@ interface ImportContext {
   notebookId?: string;
   notebookName: string;
   supabase: WebSupabaseClient;
+  i18n: Translator;
   onSkippedAttachment: (skip: SkippedAttachment) => void;
 }
 
@@ -229,7 +239,13 @@ async function importSingleNote(
       // No row was created, so there is nothing to retry: the run just stops.
       throw (
         contentQuotaErrorFromResponse(noteRes.status, body) ??
-        new NoteImportError(body?.error || `Failed to create note (${noteRes.status})`)
+        new NoteImportError((i18n) =>
+          describeApiError(
+            body,
+            i18n.t("import.createNoteFailed", { status: noteRes.status }),
+            i18n,
+          ),
+        )
       );
     }
     const result: ImportNoteResult = await noteRes.json();
@@ -259,9 +275,9 @@ async function importSingleNote(
       }
       // A failed attachment must not lose the note's text — record and skip.
       ctx.onSkippedAttachment({
-        noteTitle: note.title || "Untitled",
+        noteTitle: displayNoteTitle(note.title, ctx.i18n),
         fileName: resource.fileName,
-        reason: errorMessageOf(err),
+        reason: describeImportError(err, ctx.i18n.t("import.unknownError"), ctx.i18n),
       });
     }
   }
@@ -275,13 +291,23 @@ async function importSingleNote(
     });
   } catch (err) {
     // A network failure leaves the row and its uploads just as resumable.
-    throw new NoteImportError(errorMessageOf(err), noteId, storageFull, uploaded);
+    throw new NoteImportError(
+      (i18n) => describeImportError(err, i18n.t("transfer.networkError"), i18n),
+      noteId,
+      storageFull,
+      uploaded,
+    );
   }
   if (!finalizeRes.ok) {
     const body = await finalizeRes.json().catch(() => null);
     const contentFull = contentQuotaErrorFromResponse(finalizeRes.status, body);
     throw new NoteImportError(
-      contentFull?.message ?? (body?.error || `Failed to finalize note (${finalizeRes.status})`),
+      (i18n) => {
+        const failed = i18n.t("import.finalizeNoteFailed", { status: finalizeRes.status });
+        return contentFull
+          ? describeImportError(contentFull, failed, i18n)
+          : describeApiError(body, failed, i18n);
+      },
       noteId,
       contentFull ?? storageFull,
       uploaded,
@@ -298,6 +324,8 @@ async function* streamItems(file: File): AsyncGenerator<ImportItem> {
 }
 
 export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDialogProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [status, setStatus] = useState<ImportStatus>("idle");
   const [notebookName, setNotebookName] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -308,7 +336,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
   const [errorMessage, setErrorMessage] = useState("");
   // A quota stopped the last run; its message stays up until the user closes.
   const [stoppedByQuota, setStoppedByQuota] = useState(false);
-  const [quotaBadge, setQuotaBadge] = useState("Storage full");
+  const [quotaBadge, setQuotaBadge] = useState<PlainMessageKey>("import.storageFullBadge");
   // Persisted across the run and any retry so the count and notebook survive
   // re-renders without forcing runImport to re-create on every imported note.
   const notebookIdRef = useRef<string | undefined>(undefined);
@@ -345,12 +373,13 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
         notebookId: notebookIdRef.current,
         notebookName,
         supabase,
+        i18n,
         onSkippedAttachment: (skip) => skipped.push(skip),
       };
 
       for await (const item of items) {
         processed += 1;
-        setCurrentTitle(item.note.title || "Untitled");
+        setCurrentTitle(displayNoteTitle(item.note.title, i18n));
         try {
           storageFull = await importSingleNote(item, ctx);
           importedCountRef.current += 1;
@@ -365,7 +394,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
               note: item.note,
               noteId: resume?.noteId ?? item.noteId,
               uploaded: resume?.uploaded ?? item.uploaded,
-              reason: errorMessageOf(err),
+              reason: describeImportError(err, i18n.t("import.unknownError"), i18n),
             });
             // Quota stop plus a failed finalize: keep the note retryable, still stop.
             if (err instanceof NoteImportError && err.storageFull) storageFull = err.storageFull;
@@ -382,7 +411,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
       }
       return { processed, failed, storageFull };
     },
-    [notebookName],
+    [notebookName, i18n],
   );
 
   /** Show a finished run's outcome; hand the notebook over unless there's a quota message to read. */
@@ -394,16 +423,22 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
         // onComplete closes the dialog, so it waits for the user's Close (handleClose).
         setStoppedByQuota(true);
         setQuotaBadge(
-          result.storageFull instanceof ContentQuotaError ? "Notes full" : "Storage full",
+          result.storageFull instanceof ContentQuotaError
+            ? "import.notesFullBadge"
+            : "import.storageFullBadge",
         );
-        setErrorMessage(`${result.storageFull.message} ${REMAINING_NOT_IMPORTED}`);
+        setErrorMessage(
+          t("import.remainingNotImported", {
+            reason: describeImportError(result.storageFull, t("import.unknownError"), i18n),
+          }),
+        );
         return;
       }
       if (notebookIdRef.current) {
         onComplete(notebookIdRef.current);
       }
     },
-    [onComplete],
+    [onComplete, i18n, t],
   );
 
   const handleImport = useCallback(async () => {
@@ -424,18 +459,18 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
     } catch (err) {
       if (err instanceof AuthAbortError) return; // handleAuthError already redirected
       setStatus("error");
-      setErrorMessage(errorMessageOf(err) || "Failed to read .enex file");
+      setErrorMessage(describeImportError(err, t("import.enexReadFailed"), i18n));
       return;
     }
 
     if (result.processed === 0) {
       setStatus("error");
-      setErrorMessage("No notes found in the .enex file");
+      setErrorMessage(t("import.enexNoNotes"));
       return;
     }
 
     finishRun(result);
-  }, [selectedFile, runImport, finishRun]);
+  }, [selectedFile, runImport, finishRun, i18n, t]);
 
   const handleRetry = useCallback(async () => {
     const toRetry = failedNotes;
@@ -452,7 +487,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
     } catch (err) {
       if (err instanceof AuthAbortError) return;
       setStatus("error");
-      setErrorMessage(errorMessageOf(err));
+      setErrorMessage(describeImportError(err, t("import.unknownError"), i18n));
       return;
     }
 
@@ -461,7 +496,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
     // they stay on the retry list.
     const untried = result.storageFull ? toRetry.slice(result.processed) : [];
     finishRun(untried.length > 0 ? { ...result, failed: [...result.failed, ...untried] } : result);
-  }, [failedNotes, runImport, finishRun]);
+  }, [failedNotes, runImport, finishRun, i18n, t]);
 
   const handleClose = useCallback(() => {
     // A run the quota stopped still imported notes; open their notebook on close.
@@ -478,19 +513,19 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
     switch (status) {
       case "importing":
         return currentTitle
-          ? `Importing "${currentTitle}"… (${importedCount} done)`
-          : "Reading file…";
+          ? t("import.importingNote", { title: currentTitle, count: importedCount })
+          : t("import.readingFile");
       case "done":
         if (stoppedByQuota) {
           return failedNotes.length > 0
-            ? `Stopped: ${importedCount} imported, ${failedNotes.length} failed`
-            : `Stopped: ${importedCount} imported`;
+            ? t("import.stoppedSome", { imported: importedCount, failed: failedNotes.length })
+            : t("import.stopped", { imported: importedCount });
         }
         return failedNotes.length > 0
-          ? `Done: ${importedCount} imported, ${failedNotes.length} failed`
-          : `Done: ${importedCount} notes imported`;
+          ? t("import.doneSome", { imported: importedCount, failed: failedNotes.length })
+          : t("import.doneAll", { count: importedCount });
       case "error":
-        return "Import failed";
+        return t("import.failed");
       default:
         return null;
     }
@@ -502,22 +537,26 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
       data-testid="import-dialog"
     >
       <div className="bg-bg mx-4 w-full max-w-md rounded-xl p-6 shadow-lg">
-        <h2 className="text-fg mb-4 text-lg font-semibold">Import from Evernote</h2>
+        <h2 className="text-fg mb-4 text-lg font-semibold">{t("import.evernoteTitle")}</h2>
 
         <div className="space-y-4">
           <div>
-            <label className="text-fg-muted mb-1 block text-sm font-medium">Notebook name</label>
+            <label className="text-fg-muted mb-1 block text-sm font-medium">
+              {t("import.notebookName")}
+            </label>
             <Input
               value={notebookName}
               onChange={(e) => setNotebookName(e.target.value)}
-              placeholder="My Evernote Notes"
+              placeholder={t("import.notebookNamePlaceholder")}
               disabled={isProcessing}
               data-testid="notebook-name-input"
             />
           </div>
 
           <div>
-            <label className="text-fg-muted mb-1 block text-sm font-medium">.enex file</label>
+            <label className="text-fg-muted mb-1 block text-sm font-medium">
+              {t("import.enexFile")}
+            </label>
             <input
               ref={fileInputRef}
               type="file"
@@ -554,11 +593,15 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
               )}
               <span className="text-fg-muted text-sm">{statusText}</span>
               {status === "done" && failedNotes.length > 0 && (
-                <Badge variant="warning">{failedNotes.length} failed</Badge>
+                <Badge variant="warning">
+                  {t("import.failedCount", { count: failedNotes.length })}
+                </Badge>
               )}
-              {status === "done" && stoppedByQuota && <Badge variant="error">{quotaBadge}</Badge>}
+              {status === "done" && stoppedByQuota && (
+                <Badge variant="error">{t(quotaBadge)}</Badge>
+              )}
               {status === "done" && !stoppedByQuota && failedNotes.length === 0 && (
-                <Badge variant="success">Complete</Badge>
+                <Badge variant="success">{t("transfer.complete")}</Badge>
               )}
             </div>
           )}
@@ -568,11 +611,12 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
               className="border-border max-h-32 overflow-y-auto rounded-md border p-2"
               data-testid="import-failed-list"
             >
-              <p className="text-fg mb-1 text-sm font-medium">Failed notes</p>
+              <p className="text-fg mb-1 text-sm font-medium">{t("import.failedNotes")}</p>
               <ul className="text-fg-muted space-y-0.5 text-xs">
                 {failedNotes.map((f, i) => (
                   <li key={i}>
-                    <span className="text-fg">{f.note.title || "Untitled"}</span> — {f.reason}
+                    <span className="text-fg">{displayNoteTitle(f.note.title, i18n)}</span> —{" "}
+                    {f.reason}
                   </li>
                 ))}
               </ul>
@@ -585,12 +629,19 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
               data-testid="import-skipped-list"
             >
               <p className="text-fg mb-1 text-sm font-medium">
-                Skipped attachments ({skippedAttachments.length})
+                {t("import.skippedAttachments", { count: skippedAttachments.length })}
               </p>
               <ul className="text-fg-muted space-y-0.5 text-xs">
                 {skippedAttachments.map((s, i) => (
                   <li key={i}>
-                    <span className="text-fg">{s.fileName}</span> in “{s.noteTitle}” — {s.reason}
+                    <Message
+                      id="import.skippedAttachment"
+                      values={{
+                        file: <span className="text-fg">{s.fileName}</span>,
+                        note: s.noteTitle,
+                        reason: s.reason,
+                      }}
+                    />
                   </li>
                 ))}
               </ul>
@@ -606,11 +657,11 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
 
         <div className="mt-6 flex justify-end gap-2">
           <Button variant="secondary" onClick={handleClose} disabled={isProcessing}>
-            {status === "done" ? "Close" : "Cancel"}
+            {status === "done" ? t("common.close") : t("common.cancel")}
           </Button>
           {status === "done" && failedNotes.length > 0 && (
             <Button onClick={handleRetry} data-testid="retry-failed-button">
-              Retry failed
+              {t("import.retryFailed")}
             </Button>
           )}
           {status !== "done" && (
@@ -620,7 +671,7 @@ export function ImportEvernoteDialog({ onClose, onComplete }: ImportEvernoteDial
               disabled={!selectedFile || isProcessing}
               data-testid="start-import-button"
             >
-              Import
+              {t("import.start")}
             </Button>
           )}
         </div>

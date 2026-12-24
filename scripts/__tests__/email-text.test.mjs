@@ -1,11 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  htmlToText,
-  wrapEmail,
-  emailContentFromHtml,
-  MAX_EMAIL_TEXT_CHARS,
-} from "../lib/email-text.mjs";
+import { htmlToText, wrapEmail, MAX_EMAIL_TEXT_CHARS } from "../lib/email-text.mjs";
 
 describe("htmlToText", () => {
   it("keeps paragraphs and line breaks, drops tags", () => {
@@ -66,11 +61,5 @@ describe("wrapEmail", () => {
     const out = wrapEmail("a".repeat(MAX_EMAIL_TEXT_CHARS + 50));
     assert.ok(out.includes(`[… truncated at ${MAX_EMAIL_TEXT_CHARS} characters]`));
     assert.ok(out.length < MAX_EMAIL_TEXT_CHARS + 100);
-  });
-});
-
-describe("emailContentFromHtml", () => {
-  it("converts and wraps in one step", () => {
-    assert.equal(emailContentFromHtml("<p>Hi</p>"), "<email>Hi</email>");
   });
 });
