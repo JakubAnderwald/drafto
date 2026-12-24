@@ -1,6 +1,6 @@
 # 0115 — Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path
 
-- **Status**: Accepted
+- **Status**: Accepted. Extended by [0124](./0124-stable-claude-copy-is-a-whole-app-bundle.md): an app-bundle build is copied whole, and macOS keeps its grant per bundle ID.
 - **Date**: 2026-12-05
 - **Authors**: Jakub Anderwald, with Claude Code
 

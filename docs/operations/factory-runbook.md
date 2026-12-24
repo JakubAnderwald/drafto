@@ -1877,14 +1877,14 @@ rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 
 `/Volumes/DraftoFactory` is an external volume. Until someone answers such a prompt, every new access to it waits, so the factory, the watchdog's node check and the nightly run all stall. Click **Allow (Pozwól)**, and the tick carries on within seconds ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)).
 
-**Why it kept happening.** macOS keeps this grant per binary path, and Claude Code installs every release at a new path (`~/.local/share/claude/versions/<n>`). So after each update, the first unattended claude that touched an external volume asked again, and the prompt was named after the version ("2.1.337"). On 27 Nov, 1 Dec and 2–5 Dec 2026 that was the Useme scan (`pl.anderwald.useme-skan`), and the factory froze as a bystander, for 59 h the last time.
+**Why it kept happening.** For a bare executable macOS keeps this grant per path, and Claude Code installed every release as one at a new path (`~/.local/share/claude/versions/<n>`). So after each update, the first unattended claude that touched an external volume asked again, and the prompt was named after the version ("2.1.337"). On 27 Nov, 1 Dec and 2–5 Dec 2026 that was the Useme scan (`pl.anderwald.useme-skan`), and the factory froze as a bystander, for 59 h the last time.
 
 **The fix: one stable copy.**
 
-- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. It copies only a binary that `codesign --verify --strict` accepts against a fixed requirement (identifier `com.anthropic.claude-code`, Apple anchor, team `Q6L2SF6YDW`), never against the requirement the binary declares about itself. It checks the source on every run, before deciding the copy is already current, and replaces the file atomically.
+- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. Releases since 2.1.347 are app bundles, so it copies the whole `claude.app` into `~/.local/share/claude-stable/bundles/` and makes `bin/claude` a symlink into that copy ([ADR-0124](../adr/0124-stable-claude-copy-is-a-whole-app-bundle.md)). Superseded copies are removed after seven days. It copies only a build that `codesign --verify --strict` accepts against a fixed requirement (identifier `com.anthropic.claude-code`, Apple anchor, team `Q6L2SF6YDW`), never against the requirement the build declares about itself. It checks the source on every run, before deciding the copy is already current, and replaces `bin/claude` atomically.
 - `scripts/lib/claude-stable.sh` puts that dir first on PATH for the factory, support and nightly scripts, and sets `DISABLE_AUTOUPDATER=1`.
 - The Useme scan gets the same dir through its plist's PATH.
-- The grant for the stable path is clicked once. It is expected to hold across updates, because every Anthropic build meets the code requirement macOS stored with it. The first update after rollout confirms it (see "After rollout").
+- The grant is clicked once and holds across updates. macOS keeps it per bundle ID (`com.anthropic.claude-code`) for an app bundle, and per path for a bare executable, where every Anthropic build meets the code requirement stored with it.
 
 **Install the sync job.** It runs from the primary checkout, so pull `main` there first. Then write `~/Library/LaunchAgents/eu.drafto.claude-stable-sync.plist`:
 
@@ -1925,13 +1925,13 @@ tail -n 3 /Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log   # "sync
 
 **Jobs outside this repo.** Any other launchd job on the Mac mini that runs claude should put `/Users/jakub/.local/share/claude-stable/bin` first in its `PATH` and set `DISABLE_AUTOUPDATER=1`. Set it where the PATH is finally built. A script that runs `export PATH="$HOME/.local/bin:…"` itself overrides the plist's PATH, as `useme/tools/skan/skan.sh` did, and its first scan after the plist change still ran the versioned build. Today this means `pl.anderwald.useme-skan`, where both the plist and `skan.sh` are changed. To see which build a job runs, list it while it runs: `ps -axo pid,comm | grep -E 'claude-stable|claude/versions'`. Don't rely on the process name in the unified log: the copy is byte-identical to the installer's build, and the log labels both with the version number (`2.1.337`). The prompt's name is a reliable signal: "claude" is the stable copy, and a version number is an installer build.
 
-**After rollout.** The first unattended claude from the stable path prompts once, this time naming "claude". Allow it. To check what macOS has granted, run this and look for `type=Create … identifier=/Users/jakub/.local/share/claude-stable/bin/claude`:
+**Checking the grant.** On a Mac without the grant, the first unattended claude prompts once. Allow it. To check what macOS has granted, run this soon afterwards and look for `type=Create` with `identifier=com.anthropic.claude-code` (an app bundle) or `identifier=/Users/jakub/.local/share/claude-stable/bin/claude` (a bare executable):
 
 ```bash
 /usr/bin/log show --last 1d --predicate 'process == "tccd" AND eventMessage CONTAINS "Publishing <TCCDEvent" AND eventMessage CONTAINS "RemovableVolumes"' --style compact
 ```
 
-After the next Claude Code release, the sync log shows a new `synced` line, and no prompt should follow. If one does, macOS didn't keep the grant across the file replacement. Then fall back to pinning: unload the sync job and update the copy by hand (`bash scripts/claude-stable-sync.sh`) at a moment when someone can click.
+After each Claude Code release, the sync log shows a new `synced` line, and no prompt should follow. If one does, macOS didn't keep the grant. Then fall back to pinning: unload the sync job and update the copy by hand (`bash scripts/claude-stable-sync.sh`) at a moment when someone can click. A repeating `REFUSED` line means unattended jobs are stuck on the last good copy: compare how the new release is packaged with what the script copies.
 
 ### Red or cancelled CI on a factory PR (self-healing)
 

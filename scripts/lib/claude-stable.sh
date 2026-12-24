@@ -2,15 +2,15 @@
 # Sourced by every launchd entry script that runs claude. It puts the Mac
 # mini's stable-path copy of Claude Code first on PATH (ADR-0115).
 #
-# Why: macOS records the "access files on a removable volume" grant against
-# the binary's path. Claude Code's installer puts every release at a new path
-# (~/.local/share/claude/versions/<version>), so after each update the first
-# unattended claude to touch an external volume raises a new prompt. While it
-# waits, every other new access to the volume waits too, and the factory on
+# Why: a claude without macOS's "access files on a removable volume" grant
+# raises a prompt when it touches an external volume. While that waits, every
+# other new access to the volume waits too, and the factory on
 # /Volumes/DraftoFactory freezes until someone clicks Allow (59 h, 2-5 Dec 2026).
+# The grant is kept per bundle ID for an app-bundle build, and per path for a
+# bare executable (ADR-0124).
 #
-# scripts/claude-stable-sync.sh keeps a copy of the current, Anthropic-signed
-# build at one fixed path. The grant for that path is clicked once.
+# scripts/claude-stable-sync.sh keeps the current, Anthropic-signed build
+# behind one fixed path, so the grant is clicked once for either kind.
 #
 # Fail-open: with no copy yet, PATH is left alone and claude resolves to
 # ~/.local/bin/claude as before.
