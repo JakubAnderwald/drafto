@@ -87,10 +87,20 @@ live_copy="${current%/*.app/"$IN_BUNDLE"}"      # its bundles/<copy> directory
 # doesn't wait for the next release, and the space is free before a new copy.
 # A failed cleanup never holds back the sync.
 if [[ -d "$BUNDLES_DIR" ]]; then
-  # -mmin, not -mtime: BSD and GNU find round days differently.
-  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -path "$live_copy" -mmin +10080 \
+  # -mmin, not -mtime: BSD and GNU find round days differently. The live copy is
+  # excluded by its own name (digits and a dot), not by -path: find reads that
+  # as a pattern, so a [ or * in $HOME would stop it matching.
+  find "$BUNDLES_DIR" -mindepth 1 -maxdepth 1 -type d ! -name "${live_copy##*/}" -mmin +10080 \
     -exec rm -rf {} + || log "could not remove every expired copy in $BUNDLES_DIR; continuing"
 fi
+
+# Are bundles <a> and <b> identical? A symlink standing in for a file counts as
+# a difference: it would tie the copy to the installer's build. So does any
+# message, because Apple's diff exits 0 past a directory it cannot read.
+same_bundle() {
+  local out
+  out=$(diff -rq --no-dereference "$1" "$2" 2>&1) && [[ -z "$out" ]]
+}
 
 # Points $dest at the verified $tmp.
 activate() {
@@ -108,7 +118,7 @@ if [[ "$src" == *.app/"$IN_BUNDLE" ]]; then
   src_app="${src%/"$IN_BUNDLE"}"
   # The whole bundle, not just the executable: a damaged copy is replaced too.
   # -x is what prefer_stable_claude tests before it uses the copy.
-  if [[ -n "$current" && -x "$dest" ]] && diff -rq "$src_app" "${current%/"$IN_BUNDLE"}" >/dev/null 2>&1; then
+  if [[ -n "$current" && -x "$dest" ]] && same_bundle "$src_app" "${current%/"$IN_BUNDLE"}"; then
     exit 0 # already current: the common case, kept silent
   fi
   mkdir -p "$DEST_DIR" "$BUNDLES_DIR"

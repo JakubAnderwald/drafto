@@ -433,6 +433,53 @@ describe("claude-stable-sync.sh with an app-bundle build", () => {
     assert.equal(statSync(dest).mode & 0o111, 0o111);
   });
 
+  it("never removes the live copy when the path has glob characters", () => {
+    home = join(dir, "home[1]");
+    destDir = join(home, ".local", "share", "claude-stable", "bin");
+    dest = join(destDir, "claude");
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    install("2.1.354");
+    syncOk();
+    const superseded = currentCopy();
+    install("2.1.355");
+    syncOk();
+    const live = currentCopy();
+    age(superseded, 8);
+    age(live, 8);
+    assert.equal(syncOk().stdout, "");
+    assert.equal(currentCopy(), live);
+    assert.ok(existsSync(live), "the live copy stays");
+    assert.ok(!existsSync(superseded), "the expired one goes");
+  });
+
+  it("makes a fresh copy when the current one's executable became a symlink", () => {
+    const app = install("2.1.355");
+    syncOk();
+    const linked = readlinkSync(dest);
+    rmSync(linked);
+    symlinkSync(join(app, "Contents", "MacOS", "claude"), linked);
+    assert.match(syncOk().stdout, /synced/);
+    assert.notEqual(readlinkSync(dest), linked);
+    assert.ok(!lstatSync(readlinkSync(dest)).isSymbolicLink(), "a file of its own");
+  });
+
+  it(
+    "makes a fresh copy when part of the current one can't be read",
+    { skip: process.getuid?.() === 0 && "root reads everything" },
+    () => {
+      install("2.1.355");
+      syncOk();
+      const damaged = currentCopy();
+      const seal = join(damaged, "claude.app", "Contents", "_CodeSignature");
+      chmodSync(seal, 0o000);
+      const r = run();
+      chmodSync(seal, 0o755);
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(r.stdout, /synced/);
+      assert.notEqual(currentCopy(), damaged);
+    },
+  );
+
   it("links to an absolute path when CLAUDE_STABLE_DIR is relative (to $HOME)", () => {
     install("2.1.355");
     const r = run({ CLAUDE_STABLE_DIR: "stable/bin" });
