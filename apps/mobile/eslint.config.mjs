@@ -3,8 +3,10 @@ import prettier from "eslint-config-prettier";
 
 // Design system guardrails for React Native (mobile).
 // Forbid hardcoded typography scale (fontSize: <number>) and hex color string
-// literals assigned to color/backgroundColor/borderColor props — forces code
-// through the shared tokens in apps/mobile/src/theme/tokens.ts.
+// literals assigned to color/backgroundColor/borderColor props, or to the
+// custom color keys bg/bgPressed/text that components build styles from (such
+// as the Button's variant colors) — forces code through the shared tokens in
+// apps/mobile/src/theme/tokens.ts.
 // To suppress for a legitimate exception (e.g. an emoji glyph sized as a
 // visual, not typography), add:
 //   // eslint-disable-next-line no-restricted-syntax -- <reason>
@@ -24,7 +26,7 @@ const designSystemRestrictedSyntax = [
     // intensity via `shadowOpacity`/`shadowRadius`, so there is no semantic
     // shadow-color token to swap in.
     selector:
-      "Property[key.name=/^(backgroundColor|color|borderColor|borderTopColor|borderBottomColor|borderLeftColor|borderRightColor|tintColor)$/] > Literal[value=/^#[0-9a-fA-F]{3,8}$/]",
+      "Property[key.name=/^(backgroundColor|color|borderColor|borderTopColor|borderBottomColor|borderLeftColor|borderRightColor|tintColor|bg|bgPressed|text)$/] > Literal[value=/^#[0-9a-fA-F]{3,8}$/]",
     message:
       "Use semantic or palette tokens from @/theme/tokens (semantic.fg, colors.primary[500], ...) instead of raw hex color values. See docs/features/design-system.md.",
   },
