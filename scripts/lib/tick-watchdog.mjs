@@ -14,7 +14,9 @@
 // This check runs from its own launchd job (eu.drafto.factory-watchdog, every
 // 10 min, through scripts/factory-watchdog.sh). It reads the loop's lock and,
 // when the tick holding it has run for longer than --stuck-min minutes
-// (default 120), emails the operator what the tick is doing: the stage the loop
+// (default 120), or longer than --dialog-stuck-min minutes (default 20) with a
+// macOS dialog process that started during the tick still running (ADR-0129),
+// emails the operator what the tick is doing: the stage the loop
 // last wrote to <lock>/stage, the tick's process tree with the probable blocker
 // (its deepest descendant, the oldest on a tie), whether a macOS dialog process
 // started while the tick was running, and the last timestamped lines of the
@@ -31,7 +33,8 @@
 // email is recorded only after it was sent (recordSuccess), so a failed send is
 // retried on the next run. One email per stuck tick (signature = pid + lock
 // start, so a reused pid is a new tick), a reminder every 24 h while it stays
-// stuck, and one "recovered" email once that tick is gone. Its state lives in
+// stuck (and one at --stuck-min if the first came on the shorter dialog limit),
+// and one "recovered" email once that tick is gone. Its state lives in
 // its own file, never factory-state.json: this check runs outside the loop's
 // mutex, and factory-state.json's writers must be serialized by it (see the
 // note in factory-state.mjs). The state is saved after decide() and again after
@@ -45,8 +48,9 @@
 //
 // CLI:
 //   node tick-watchdog.mjs check [--lock-dir <dir>] [--stuck-min <n>]
-//        [--state-file <f>] [--fallback-state-file <f>] [--log-file <f>]
-//        [--stdout-log <f>] [--to <email>] [--zoho-cli <path>] [--dry-run]
+//        [--dialog-stuck-min <n>] [--state-file <f>] [--fallback-state-file <f>]
+//        [--log-file <f>] [--stdout-log <f>] [--to <email>] [--zoho-cli <path>]
+//        [--dry-run]
 //
 //   Exit 0 — no tick is stuck. Exit 3 — a tick is stuck. Exit 1 — the check
 //   itself failed. Prints one JSON line: {stuck, lock, blocker, dialogs, actions}.
@@ -75,6 +79,14 @@ import { redactForLog } from "./verify-guard.mjs";
 export { REMINDER_MS };
 export const DEFAULT_LOCK_DIR = "/tmp/drafto-factory-agent.lock";
 export const DEFAULT_STUCK_MIN = 120;
+// The limit for a tick with a macOS dialog process that started during it:
+// that tick is most likely waiting for a person, so it isn't given the two
+// hours a slow but healthy tick gets (ADR-0129).
+export const DEFAULT_DIALOG_STUCK_MIN = 20;
+// How long the dialog process itself must have been up before that shorter
+// limit applies. These agents also start for reasons that need no answer, or
+// for a prompt someone at the screen is answering right now.
+export const DIALOG_MIN_AGE_SEC = 5 * 60;
 export const DIALOG_PROCESS_NAMES = Object.freeze([
   "UserNotificationCenter",
   "SecurityAgent",
@@ -389,8 +401,21 @@ export function signatureOf(lock) {
   return `${lock.pid}@${lock.lockStart ?? "unknown"}`;
 }
 
-export function isStuck(lock, stuckMin = DEFAULT_STUCK_MIN) {
+function pastStuckMin(lock, stuckMin = DEFAULT_STUCK_MIN) {
   return Boolean(lock?.alive) && (lock.elapsedSec ?? 0) > stuckMin * 60;
+}
+
+// Two limits (ADR-0129): stuckMin for any tick, and the shorter
+// dialogStuckMin once a dialog process that started during the tick (obs.dialogs,
+// from splitDialogs; an older agent never counts) has been up for
+// DIALOG_MIN_AGE_SEC.
+export function isStuck(
+  obs,
+  { stuckMin = DEFAULT_STUCK_MIN, dialogStuckMin = DEFAULT_DIALOG_STUCK_MIN } = {},
+) {
+  if (pastStuckMin(obs.lock, stuckMin)) return true;
+  if (!pastStuckMin(obs.lock, dialogStuckMin)) return false;
+  return (obs.dialogs ?? []).some((d) => d.elapsedSec >= DIALOG_MIN_AGE_SEC);
 }
 
 function incidentFrom(lock, obs, now, prev) {
@@ -404,6 +429,8 @@ function incidentFrom(lock, obs, now, prev) {
     blocker: obs.blocker ? redactCommand(obs.blocker.command, 120) : null,
     dialogs: (obs.dialogs ?? []).map((d) => d.name),
     lastEmailAt: prev?.lastEmailAt ?? null,
+    // The last email went out on the dialog limit, before stuckMin.
+    emailedEarly: prev?.emailedEarly ?? false,
   };
 }
 
@@ -413,15 +440,16 @@ function incidentFrom(lock, obs, now, prev) {
 export function decide(
   state,
   obs,
-  { now = new Date().toISOString(), stuckMin = DEFAULT_STUCK_MIN } = {},
+  { now = new Date().toISOString(), stuckMin, dialogStuckMin } = {},
 ) {
   const actions = [];
   // Couldn't tell whether the lock's pid is alive: change nothing this run.
   if (obs.lock?.unknown) return actions;
   const prev = state.incident ?? null;
-  const stuck = isStuck(obs.lock, stuckMin);
-  // Which tick holds the lock, whatever the threshold: raising --stuck-min
-  // while a reported tick still runs must not read as its recovery.
+  const stuck = isStuck(obs, { stuckMin, dialogStuckMin });
+  // Which tick holds the lock, whatever the threshold: raising --stuck-min, or
+  // the dialog being answered before stuckMin, while a reported tick still runs
+  // must not read as its recovery.
   const sig = obs.lock?.alive ? signatureOf(obs.lock) : null;
   if (!Array.isArray(state.pendingRecoveries)) state.pendingRecoveries = [];
 
@@ -447,10 +475,16 @@ export function decide(
   const incident = incidentFrom(obs.lock, obs, now, prev && prev.signature === sig ? prev : null);
   state.incident = incident;
   actions.push({ type: "log-tree", signature: sig });
+  const early = !pastStuckMin(obs.lock, stuckMin);
   if (!incident.lastEmailAt) {
-    actions.push({ type: "email", kind: "stuck", signature: sig });
-  } else if (Date.parse(now) - Date.parse(incident.lastEmailAt) >= REMINDER_MS) {
-    actions.push({ type: "email", kind: "reminder", signature: sig });
+    actions.push({ type: "email", kind: "stuck", signature: sig, early });
+  } else if (
+    // A tick reported early is reported once more at stuckMin: its dialog may
+    // have been answered since, and the tick be hung on something else.
+    (incident.emailedEarly && !early) ||
+    Date.parse(now) - Date.parse(incident.lastEmailAt) >= REMINDER_MS
+  ) {
+    actions.push({ type: "email", kind: "reminder", signature: sig, early });
   }
   return actions;
 }
@@ -464,6 +498,7 @@ export function recordSuccess(state, action, { now = new Date().toISOString() } 
     );
   } else if (state.incident && state.incident.signature === action.signature) {
     state.incident.lastEmailAt = now;
+    state.incident.emailedEarly = Boolean(action.early);
   }
 }
 
@@ -760,11 +795,21 @@ function positiveNumber(value, name) {
   return n;
 }
 
-/** Read the lock, and the ps snapshot and log tail only when the tick is stuck. */
-export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync }) {
+/**
+ * Read the lock; the ps snapshot once the tick is past the shorter limit, to
+ * look for a dialog; the tree and log tail only when the tick is stuck.
+ */
+export function observe({
+  lockDir,
+  stuckMin = DEFAULT_STUCK_MIN,
+  dialogStuckMin = DEFAULT_DIALOG_STUCK_MIN,
+  stdoutLog,
+  spawn = spawnSync,
+}) {
   const lock = observeLock(lockDir, { spawn });
   const obs = { lock, tree: [], blocker: null, dialogs: [], olderDialogs: [], logTail: [] };
-  if (!isStuck(lock, stuckMin)) return obs;
+  const firstLimitSec = Math.min(stuckMin, dialogStuckMin) * 60;
+  if (!lock.alive || (lock.elapsedSec ?? 0) <= firstLimitSec) return obs;
   const ps = runPs(["-ax", "-ww", "-o", "pid,ppid,pgid,etime,stat,command"], spawn);
   const rows = ps.ok ? parsePs(ps.stdout) : [];
   // The holder exited between the two ps calls: a snapshot that ran and
@@ -773,13 +818,14 @@ export function observe({ lockDir, stuckMin, stdoutLog, spawn = spawnSync }) {
     obs.lock = { ...lock, alive: false };
     return obs;
   }
-  obs.tree = buildTree(rows, lock.pid);
-  obs.blocker = pickBlocker(obs.tree);
   // The tick's age from the same snapshot as the dialogs' ages.
-  const tickAge = obs.tree[0]?.elapsedSec ?? lock.elapsedSec ?? null;
+  const tickAge = rows.find((r) => r.pid === lock.pid)?.elapsedSec ?? lock.elapsedSec ?? null;
   const { fresh, older } = splitDialogs(findDialogs(rows), tickAge);
   obs.dialogs = fresh;
   obs.olderDialogs = older;
+  if (!isStuck(obs, { stuckMin, dialogStuckMin })) return obs;
+  obs.tree = buildTree(rows, lock.pid);
+  obs.blocker = pickBlocker(obs.tree);
   obs.logTail = tailTimestamped(stdoutLog);
   return obs;
 }
@@ -793,6 +839,10 @@ export async function check(
   const stuckMin = positiveNumber(
     flags["stuck-min"] ?? env.FACTORY_WATCHDOG_STUCK_MIN ?? DEFAULT_STUCK_MIN,
     "--stuck-min",
+  );
+  const dialogStuckMin = positiveNumber(
+    flags["dialog-stuck-min"] ?? env.FACTORY_WATCHDOG_DIALOG_STUCK_MIN ?? DEFAULT_DIALOG_STUCK_MIN,
+    "--dialog-stuck-min",
   );
   const stateFile = flags["state-file"] ?? DEFAULT_STATE_FILE;
   // Without --fallback-state-file, only the default state file gets the default
@@ -810,9 +860,9 @@ export async function check(
   const zohoCli = flags["zoho-cli"] ?? DEFAULT_ZOHO_CLI;
   const dryRun = Boolean(flags["dry-run"]);
 
-  const obs = observe({ lockDir, stuckMin, stdoutLog, spawn });
+  const obs = observe({ lockDir, stuckMin, dialogStuckMin, stdoutLog, spawn });
   const state = loadState(stateFile, fallbackFile);
-  const actions = decide(state, obs, { now, stuckMin });
+  const actions = decide(state, obs, { now, stuckMin, dialogStuckMin });
 
   let results = actions.map(({ incident, ...rest }) => rest);
   let saved = null;
@@ -832,7 +882,7 @@ export async function check(
   }
 
   return {
-    stuck: isStuck(obs.lock, stuckMin),
+    stuck: isStuck(obs, { stuckMin, dialogStuckMin }),
     lock: {
       present: obs.lock.present,
       pid: obs.lock.pid,
@@ -855,7 +905,7 @@ async function main(argv) {
   const [cmd, ...rest] = argv;
   if (cmd !== "check") {
     process.stdout.write(
-      "Usage: tick-watchdog.mjs check [--lock-dir <dir>] [--stuck-min <n>] [--state-file <f>] " +
+      "Usage: tick-watchdog.mjs check [--lock-dir <dir>] [--stuck-min <n>] [--dialog-stuck-min <n>] [--state-file <f>] " +
         "[--fallback-state-file <f>] [--log-file <f>] [--stdout-log <f>] [--to <email>] [--zoho-cli <path>] [--dry-run]\n",
     );
     process.exit(cmd ? 2 : 0);

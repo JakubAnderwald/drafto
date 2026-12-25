@@ -31,6 +31,7 @@ import {
   emptyWatchdogState,
   findDialogs,
   formatTree,
+  isStuck,
   loadState,
   observeLock,
   parseEtime,
@@ -322,6 +323,43 @@ describe("decide", () => {
     ]);
   });
 
+  it("a dialog started during the tick lowers the limit from 120 to 20 min", () => {
+    const at = (min, dialogs) => ({
+      ...stuckObs({ elapsedSec: min * 60 }),
+      dialogs,
+      olderDialogs: [{ pid: 2001, name: "CoreServicesUIAgent", elapsedSec: 15 * 86_400 }],
+    });
+    const fresh = [{ pid: 63449, name: "SecurityAgent", elapsedSec: 19 * 60 }];
+    assert.equal(isStuck(at(20, fresh)), false, "the limit itself is not past it");
+    assert.equal(isStuck(at(21, fresh)), true);
+    assert.equal(isStuck(at(21, [])), false, "an agent older than the tick doesn't count");
+    assert.equal(isStuck(at(120, [])), false);
+    assert.equal(isStuck(at(121, [])), true, "without a dialog the 2 h limit still applies");
+    assert.equal(isStuck(at(31, fresh), { dialogStuckMin: 45 }), false);
+    assert.equal(isStuck({ ...at(300, fresh), lock: deadPid.lock }), false);
+    const justUp = [{ ...fresh[0], elapsedSec: 5 }];
+    assert.equal(isStuck(at(30, justUp)), false, "a prompt that only just appeared doesn't count");
+    assert.equal(isStuck(at(121, justUp)), true);
+
+    const s = emptyWatchdogState();
+    assert.deepEqual(kinds(tick(s, at(21, fresh), T0)), ["log-tree", "email:stuck"]);
+    assert.deepEqual(s.incident.dialogs, ["SecurityAgent"]);
+  });
+
+  it("answering the dialog of an early-reported tick is a recovery only once the tick ends", () => {
+    const s = emptyWatchdogState();
+    tick(s, stuckObs({ elapsedSec: 25 * 60 }), T0);
+    const answered = { ...stuckObs({ elapsedSec: 35 * 60 }), dialogs: [] };
+    assert.deepEqual(tick(s, answered, T1), [], "the same tick still runs");
+    assert.equal(s.incident.signature, "1000@1795000000");
+    // Past 2 h the tick may be hung on something else: one more email, once.
+    const slow = { ...stuckObs({ elapsedSec: 130 * 60 }), dialogs: [] };
+    assert.deepEqual(kinds(decide(s, slow, { now: T1 })), ["log-tree", "email:reminder"]);
+    assert.deepEqual(kinds(tick(s, slow, T1)), ["log-tree", "email:reminder"], "unsent: retried");
+    assert.deepEqual(kinds(tick(s, slow, T1)), ["log-tree"]);
+    assert.deepEqual(kinds(tick(s, noLock, T1)), ["email:recovered"]);
+  });
+
   it("alerts once for a stuck tick, then only logs its tree", () => {
     const s = emptyWatchdogState();
     assert.deepEqual(kinds(tick(s, stuckObs(), T0)), ["log-tree", "email:stuck"]);
@@ -413,8 +451,10 @@ describe("decide", () => {
   it("raising stuckMin while a reported tick still runs is not a recovery", () => {
     const s = emptyWatchdogState();
     tick(s, stuckObs(), T0); // reported at 3 h with the default 120 min
-    // The operator raises the threshold to 4 h; the same tick holds the lock.
-    assert.deepEqual(decide(s, stuckObs(), { now: T1, stuckMin: 240 }), []);
+    // The operator raises the threshold to 4 h; the same tick holds the lock,
+    // with no dialog up (one would keep it past the shorter limit, ADR-0129).
+    const noDialog = { ...stuckObs(), dialogs: [] };
+    assert.deepEqual(decide(s, noDialog, { now: T1, stuckMin: 240 }), []);
     assert.equal(s.incident.signature, "1000@1795000000");
     assert.deepEqual(s.pendingRecoveries, []);
     // Past 4 h it is still the same incident: no second stuck alert.
@@ -1017,6 +1057,40 @@ describe("tick-watchdog CLI end to end (PATH-stubbed ps / zoho)", () => {
     );
   });
 
+  // The 2026-12-25 hang: Xcode's first-launch prompt, 25 min into the tick.
+  const EARLY_ROWS = [
+    "  PID  PPID  PGID     ELAPSED STAT COMMAND",
+    " 1000     1  1000       25:00 S    /bin/bash /x/scripts/factory-agent-loop.sh",
+    " 1001  1000  1000       24:40 S    node /x/scripts/lib/device-lane.mjs housekeeping",
+    " 2001     1  2001    04:00:00 S    /System/Library/CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent",
+  ];
+  const SECURITY_AGENT =
+    " 3000     1  3000       24:39 S    /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent";
+
+  it("a 25 min tick with a dialog that started during it emails; without one it doesn't", () => {
+    const fixture = join(dir, "ps-fixture.txt");
+    writeFileSync(etimeFile, "25:00\n");
+    writeFileSync(fixture, EARLY_ROWS.join("\n") + "\n");
+    let r = run();
+    assert.equal(r.status, 0, r.stderr);
+    let out = JSON.parse(r.stdout);
+    assert.equal(out.stuck, false);
+    assert.equal(out.blocker, null);
+    assert.deepEqual(out.olderDialogs, ["CoreServicesUIAgent"]);
+    assert.equal(existsSync(logFile), false);
+    assert.equal(logged().filter((l) => l.startsWith("zoho")).length, 0);
+
+    writeFileSync(fixture, [...EARLY_ROWS, SECURITY_AGENT].join("\n") + "\n");
+    r = run();
+    assert.equal(r.status, 3, r.stderr);
+    out = JSON.parse(r.stdout);
+    assert.equal(out.blocker.pid, 1001);
+    assert.deepEqual(out.dialogs, ["SecurityAgent"]);
+    const mails = logged().filter((l) => l.startsWith("zoho send"));
+    assert.equal(mails.length, 1);
+    assert.match(mails[0], /started during the tick: SecurityAgent \(pid 3000, up 24m\)/);
+  });
+
   it("a failed email is retried on the next run", () => {
     writeFileSync(etimeFile, "1-10:00:05\n");
     const realZoho = readFileSync(zoho, "utf8");
@@ -1058,6 +1132,28 @@ describe("tick-watchdog CLI end to end (PATH-stubbed ps / zoho)", () => {
     r = run(["--stuck-min", "5", "--dry-run"]);
     assert.equal(r.status, 3, r.stderr);
     r = run(["--stuck-min", "nope"]);
+    assert.equal(r.status, 1);
+  });
+
+  it("honours FACTORY_WATCHDOG_DIALOG_STUCK_MIN and --dialog-stuck-min", () => {
+    // PS_FIXTURE has dialog processes that started during the tick.
+    writeFileSync(etimeFile, "10:00\n");
+    assert.equal(run(["--dry-run"]).status, 0);
+    let r = spawnSync(
+      process.execPath,
+      [cli, "check", "--lock-dir", lock, "--state-file", stateFile, "--dry-run"],
+      {
+        encoding: "utf8",
+        env: hermeticEnv({
+          PATH: `${bin}:${process.env.PATH}`,
+          FACTORY_WATCHDOG_DIALOG_STUCK_MIN: "5",
+        }),
+      },
+    );
+    assert.equal(r.status, 3, r.stderr);
+    r = run(["--dialog-stuck-min", "5", "--dry-run"]);
+    assert.equal(r.status, 3, r.stderr);
+    r = run(["--dialog-stuck-min", "0"]);
     assert.equal(r.status, 1);
   });
 });
