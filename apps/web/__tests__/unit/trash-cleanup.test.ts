@@ -269,6 +269,28 @@ describe("POST /api/cron/cleanup-trash", () => {
     expect(mockAdminRpc).not.toHaveBeenCalled();
   });
 
+  it("falls through to the session check with a wrong cron secret", async () => {
+    mockEnv.CRON_SECRET = "cron-secret";
+    signedOut();
+
+    const response = await POST(createRequest("POST", { authorization: "Bearer wrong" }));
+    expect(response.status).toBe(401);
+    expect(mockGetUser).toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
+  });
+
+  it("runs for a signed-in admin even with a wrong cron secret", async () => {
+    mockEnv.CRON_SECRET = "cron-secret";
+    authenticateAs("admin-1");
+    mockAdminCheck(true);
+    mockAdminRpc.mockResolvedValue({ data: 4, error: null });
+
+    const response = await POST(createRequest("POST", { authorization: "Bearer wrong-secret" }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deleted: 4, removedFiles: 0 });
+    expect(mockGetUser).toHaveBeenCalled();
+  });
+
   it("runs with the cron secret and no session", async () => {
     mockEnv.CRON_SECRET = "cron-secret";
     signedOut();
@@ -292,10 +314,20 @@ describe("GET /api/cron/cleanup-trash (Vercel Cron)", () => {
     expect(await response.json()).toEqual({ deleted: 1, removedFiles: 3 });
   });
 
-  it("returns 401 with a wrong secret", async () => {
+  it("returns 401 with a wrong secret of a different length", async () => {
     mockEnv.CRON_SECRET = "cron-secret";
 
     const response = await GET(createRequest("GET", { authorization: "Bearer wrong" }));
+    expect(response.status).toBe(401);
+    expect(mockCreateAdminClient).not.toHaveBeenCalled();
+    expect(mockAdminRpc).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 with a wrong secret of the same length", async () => {
+    mockEnv.CRON_SECRET = "cron-secret";
+    const sameLength = "x".repeat("cron-secret".length);
+
+    const response = await GET(createRequest("GET", { authorization: `Bearer ${sameLength}` }));
     expect(response.status).toBe(401);
     expect(mockCreateAdminClient).not.toHaveBeenCalled();
     expect(mockAdminRpc).not.toHaveBeenCalled();

@@ -35,6 +35,7 @@ Below the account list, `/admin` has a **Storage quotas** table of every user (`
 | Resend client wrapper                   | `apps/web/src/lib/email/client.ts`                                       |
 | Email templates (signup notice, active) | `apps/web/src/lib/email/templates.ts`                                    |
 | Supabase-triggered signup webhook       | `apps/web/src/app/api/webhooks/new-signup/route.ts`                      |
+| Constant-time shared-secret check       | `apps/web/src/lib/api/secure-compare.ts`                                 |
 | Activate (reactivate) API               | `apps/web/src/app/api/admin/approve-user/route.ts`                       |
 | Suspend API                             | `apps/web/src/app/api/admin/suspend-user/route.ts`                       |
 | Delete-inactive-user API                | `apps/web/src/app/api/admin/delete-user/route.ts`                        |
@@ -69,13 +70,14 @@ Below the account list, `/admin` has a **Storage quotas** table of every user (`
 ## Modifying safely
 
 - **Invariants:**
-  - The webhook route at `/api/webhooks/new-signup` must remain public in the middleware allowlist (`apps/web/src/lib/supabase/middleware.ts` → `PUBLIC_ROUTES` includes `/api/webhooks`). Authenticity is enforced by `WEBHOOK_SECRET`, not by Supabase session.
+  - The webhook route at `/api/webhooks/new-signup` must remain public in the middleware allowlist (`apps/web/src/lib/supabase/middleware.ts` → `PUBLIC_ROUTES` includes `/api/webhooks`). Authenticity is enforced by `WEBHOOK_SECRET`, not by Supabase session: the route compares the `x-webhook-secret` header with it in constant time through `secureCompare()` (`apps/web/src/lib/api/secure-compare.ts`), the same helper behind the cron routes' bearer check.
   - A new profile must start active: `profiles.is_approved` defaults to `true` (`20261121000003_open_signup_approved_by_default.sql`) and `handle_new_user()` inserts only `(id)`. If either changes, signup silently goes back to waiting for an admin.
   - Suspend must never touch an admin row: `/api/admin/suspend-user` filters on `is_admin = false` in the update itself.
   - Only an admin or a privileged server-side role can change `profiles.is_approved`, `profiles.is_admin` or `profiles.storage_quota_bytes`. RLS alone does not enforce this: the "Users can update own profile" policy checks row ownership only. The `guard_profile_privilege_columns` trigger (`supabase/migrations/20260922000001_guard_profile_privilege_columns.sql`; `20261113000001_per_user_storage_quota.sql` redefines the function to guard `storage_quota_bytes` too) rejects a change to `is_approved`, `is_admin` or `storage_quota_bytes` from the `authenticated` / `anon` API roles with `42501` (HTTP 403) unless `public.is_admin()` is true. `service_role` and `postgres` are not gated, so the admin bootstrap keeps working; the activate and suspend routes use the admin's own session, which the guard lets through. The trigger function must stay `SECURITY INVOKER`, or `current_user` becomes the owner and the guard lets everyone through.
   - When there are zero admins in `profiles`, the webhook falls back to `EMAIL_ADMIN_FALLBACK`. Do not remove this fallback without first proving an admin exists in every environment.
 - **Tests that will catch regressions:**
   - `apps/web/__tests__/unit/new-signup-webhook.test.ts` — secret check, admin discovery, fallback behavior, and that the notice links to `/admin` with no token.
+  - `apps/web/__tests__/unit/secure-compare.test.ts` — the constant-time secret check: equal, same-length and different-length values, multi-byte input, and `null` / `undefined` / empty values refused without throwing.
   - `apps/web/__tests__/unit/admin-approve-user.test.ts` — activate: admin auth, the state change and the "account is active" email.
   - `apps/web/__tests__/unit/admin-suspend-user.test.ts` — suspend: admin-only, body validation, refuses self and other admins (409), 404 and 500.
   - `apps/web/__tests__/unit/admin-delete-user.test.ts` — admin-only deletion of inactive accounts that own nothing; active users are refused (409) and no email is sent.
@@ -100,7 +102,7 @@ Below the account list, `/admin` has a **Storage quotas** table of every user (`
 cd apps/web && pnpm test
 
 # Targeted unit tests for this feature
-cd apps/web && pnpm test -- new-signup-webhook admin-approve-user admin-delete-user admin-storage-quota admin-storage-list admin-page-storage admin-suspend-user admin-user-list email-client email-templates
+cd apps/web && pnpm test -- new-signup-webhook secure-compare admin-approve-user admin-delete-user admin-storage-quota admin-storage-list admin-page-storage admin-suspend-user admin-user-list email-client email-templates
 
 # Guard on is_approved / is_admin: static check, then the live check against the DEV project.
 # Interactive sessions only. The runner reads the service-role key from
