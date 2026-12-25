@@ -140,8 +140,8 @@ export function emptyTrain({ id = null, issue, itemId = null, openedAt, dryRun =
     hostedConfig: false,
     // A hash of supabase/config.toml at the cut, when the train changes it.
     hostedConfigHash: null,
-    // The PRs whose own hosted-config-applied label covers that file
-    // (configVouchers): [] = none do, null = not checked yet.
+    // The PRs whose own hosted-config-applied label covers this cut
+    // (configVouchers): [] = they don't, null = not checked yet.
     hostedConfigPrs: null,
     // Gate label → {covers, at}: what prod-migrated / hosted-config-applied
     // vouched for when the train first saw it (release-train.mjs syncGateLabels).

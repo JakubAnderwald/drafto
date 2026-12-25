@@ -32,6 +32,10 @@ export const HOSTED_PROJECTS = [
   { name: "prod", ref: "tbmjbxxseonkciqovnpl" },
 ];
 export const CONFIG_PATH = "supabase/config.toml";
+// The auth email bodies config.toml points at (content_path), applied by hand
+// in the same dashboard.
+export const TEMPLATES_PATH = "supabase/templates";
+export const isHostedConfigFile = (f) => f === CONFIG_PATH || f.startsWith(`${TEMPLATES_PATH}/`);
 export const APPLIED_LABEL = "hosted-config-applied";
 // Never allowlisted, so /verify must send it to the project's Site URL.
 export const CONTROL_REJECTED = "drafto://factory-probe-not-allowlisted";

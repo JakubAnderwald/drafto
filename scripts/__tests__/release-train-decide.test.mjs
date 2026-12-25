@@ -1151,15 +1151,23 @@ describe("gate labels", () => {
     assert.equal(gateCoverage(fullTrain({ migrationsHash: "stale" }))["prod-migrated"], null);
   });
 
-  it("take the PRs' own hosted-config-applied, only when every one has it and the file matches", () => {
-    const pr = (number, labels = ["hosted-config-applied"]) => ({ pr: { number, labels } });
-    const same = { headHash: "h", cutHash: "h" };
-    assert.deepEqual(configVouchers({ changes: [pr(42), pr(41), pr(42)], ...same }), [41, 42]);
-    assert.deepEqual(configVouchers({ changes: [pr(42), pr(41, [])], ...same }), []);
-    assert.deepEqual(configVouchers({ changes: [pr(42), { pr: null }], ...same }), []);
-    assert.deepEqual(configVouchers({ changes: [pr(42)], headHash: "h", cutHash: "i" }), []);
-    assert.deepEqual(configVouchers({ changes: [pr(42)], headHash: null, cutHash: null }), []);
-    assert.deepEqual(configVouchers({ changes: [], ...same }), []);
+  it("take the PRs' own hosted-config-applied, only when each is current and the cut matches", () => {
+    const pr = (number, o = {}) => ({
+      number,
+      labels: ["hosted-config-applied"],
+      labelledAt: 2,
+      changedAt: 1,
+      ...o,
+    });
+    const vouch = (...prs) => configVouchers({ prs, cutMatches: true });
+    assert.deepEqual(vouch(pr(42), pr(41), pr(42)), [41, 42]);
+    assert.deepEqual(vouch(pr(42), pr(41, { labels: [] })), []);
+    assert.deepEqual(vouch(pr(42), null), []);
+    assert.deepEqual(vouch(pr(42, { changedAt: 3 })), [], "labelled before the last change");
+    assert.deepEqual(vouch(pr(42, { labelledAt: null })), []);
+    assert.deepEqual(vouch(pr(42, { changedAt: null })), []);
+    assert.deepEqual(vouch(), []);
+    assert.deepEqual(configVouchers({ prs: [pr(42)], cutMatches: false }), []);
   });
 
   it("don't ask for hosted-config-applied again once the PRs vouch for the cut", () => {

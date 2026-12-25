@@ -127,7 +127,7 @@ Release issue:                         On Beta: collecting → bumping → build
 7. **You approve: drag the Release issue to Approved.** That one drag approves production for every platform in the train. Only the board drag counts, never a comment or an email reply. The factory then checks the gates:
    - every candidate is ready;
    - the train adds migrations: `prod-migrated` on the Release issue, which you add once you have pushed them (step 6);
-   - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue. It isn't needed there when every PR in the train that changed the file already has it and the cut has the file from the last of those PRs ([ADR-0128](../adr/0128-train-accepts-pr-hosted-config-label.md)).
+   - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue. It isn't needed there when every PR behind the change already has it, added after its last change to the config ([ADR-0128](../adr/0128-train-accepts-pr-hosted-config-label.md)).
 
    An open gate gets one "⏸️ **Approved, but not released yet**" comment, and the factory checks again every tick. Leave the issue in Approved.
 

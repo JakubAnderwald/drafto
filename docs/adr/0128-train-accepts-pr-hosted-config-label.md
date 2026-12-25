@@ -12,12 +12,13 @@ The train never looked at the PRs. Train #1042 carried PR #1045, whose email tem
 
 ## Decision
 
-At the cut, the train finds every commit in it that touched `supabase/config.toml`, and the PR that merged each one. The gate is open without a label on the Release issue when both hold (`configVouchers` in `scripts/lib/release-train-decide.mjs`):
+When a train changes `supabase/config.toml`, it finds every commit in it that touched that file or `supabase/templates/` (the email bodies the file points at), and the PR that merged each one. The gate is open without a label on the Release issue when all of these hold (`configVouchers` in `scripts/lib/release-train-decide.mjs`):
 
 - every one of those commits was merged into `main` by a PR that carries `hosted-config-applied`;
-- `config.toml` at the cut is the same as at the head of the newest of those PRs. A PR merged while behind `main` can land a combination nobody confirmed.
+- each label went on after the PR's last commit to those files, so a label for an earlier version doesn't count. A rebase after the label re-dates the commits, and the train then asks;
+- the cut has those files as at the head of the newest of those PRs. A PR merged while behind `main` can land a combination nobody confirmed.
 
-The train records the PR numbers in `hostedConfigPrs`, and the Release issue names them under **Gates**. A re-cut checks again. In every other case the train asks for the label on the Release issue, which still works: a commit with no PR, a PR without the label, a file that differs, or a deleted file. When GitHub can't be read, the gate stays closed and the next tick tries again.
+The train checks at the cut, records the PR numbers in `hostedConfigPrs`, and names them on the Release issue under **Gates**. It checks again at the drag, so taking the label off a PR closes the gate. In every other case it asks for the label on the Release issue, which still works. When GitHub can't be read, the gate stays closed and the next tick tries again.
 
 The drag to **Approved** is still the production approval. `prod-migrated` is unchanged: `migration-approved` on a PR approves the SQL and doesn't say that production has it.
 
@@ -25,6 +26,7 @@ The drag to **Approved** is still the production approval. `prod-migrated` is un
 
 - **Positive**: the operator confirms a hosted config change once, on the PR.
 - **Negative**: the train trusts the PR label as much as the merge did. A setting undone in the dashboard between the merge and the release isn't noticed. The Release issue's label didn't catch that either, unless the operator looked again.
+- **Neutral**: a train that changes only the templates, not `config.toml`, has no config gate.
 - **Neutral**: a PR that changed only Redirect URLs passes its own gate by probe, without a label, so its train still asks.
 
 ## Alternatives Considered

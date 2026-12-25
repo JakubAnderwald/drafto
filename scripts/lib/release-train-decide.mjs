@@ -521,16 +521,20 @@ export function gateCoverage(train) {
 }
 
 // The PRs whose own hosted-config-applied label (ADR-0065) vouches for this
-// cut's supabase/config.toml, so the Release issue needs no second one: their
-// numbers, or [] when the operator still has to say so. <changes> is every
-// commit in the train that touched the file, newest first, each with the PR it
-// merged ({number, labels}, null for none). Every one must carry the label, and
-// the file at the newest PR's head must be the cut's: a PR merged while behind
-// main can land a combination nobody vouched for.
-export function configVouchers({ changes = [], headHash = null, cutHash = null }) {
-  if (!changes.length || !headHash || headHash !== cutHash) return [];
-  if (!changes.every((c) => c.pr?.labels?.includes(HOSTED_CONFIG_LABEL))) return [];
-  return [...new Set(changes.map((c) => c.pr.number))].sort((a, b) => a - b);
+// cut's hosted config (config.toml and the email templates), so the Release
+// issue needs no second one: their numbers, or [] when the operator still has
+// to say so (ADR-0128). <prs> has one entry per commit in the train that touched
+// those files: the PR it merged, or null. Each needs the label now, added
+// (labelledAt) after the PR's last change to those files (changedAt), both in
+// ms. <cutMatches>: the cut has those files as at the newest PR's head; a PR
+// merged while behind main can land a combination nobody vouched for.
+export function configVouchers({ prs = [], cutMatches = false }) {
+  const vouches = (pr) =>
+    Boolean(pr?.labels?.includes(HOSTED_CONFIG_LABEL)) &&
+    Number.isFinite(pr.changedAt) &&
+    pr.labelledAt > pr.changedAt;
+  if (!prs.length || !cutMatches || !prs.every(vouches)) return [];
+  return [...new Set(prs.map((pr) => pr.number))].sort((a, b) => a - b);
 }
 
 const configPrsOf = (train) => (train?.hostedConfig ? (train.hostedConfigPrs ?? []) : []);
