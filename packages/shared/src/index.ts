@@ -114,6 +114,7 @@ export {
 } from "./editor/format-converter";
 export { extractTextFromContent } from "./editor/extract-text";
 export { normalizeBlocks } from "./editor/normalize-blocks";
+export { blocksToJson, jsonToBlocks } from "./editor/json-blocks";
 export { blockNoteToMarkdown, markdownToBlockNote } from "./editor/markdown-converter";
 export { blocksToEnml, escapeXml, escapeAttr } from "./editor/blocknote-to-enml";
 export type { EnmlMediaEntry, MediaIndex } from "./editor/blocknote-to-enml";
