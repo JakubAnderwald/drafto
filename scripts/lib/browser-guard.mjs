@@ -64,7 +64,10 @@
 //   8. every other tab tool needs an owned tab that is still on the allowed
 //      origin (or on a blank/new-tab page). An owned tab that drifted away is
 //      quarantined: only tabs_close_mcp, or a navigate back to the allowed
-//      origin, works on it;
+//      origin, works on it. A tab tool whose response has no Tab Context makes
+//      the tab unknown, i.e. quarantined, except resize_window
+//      (WINDOW_ONLY_TOOLS): it changes the window, not the page, and reports
+//      no page, so it keeps the tab's last recorded URL;
 //   9. computer is limited to actions that act on the page. navigate is not
 //      the only way to load a URL: cmd+l / ctrl+l / alt+d / F6 focus the
 //      omnibox, after which `type` and Return would load any URL in the
@@ -93,7 +96,10 @@
 //
 // Residual risk the guard cannot close: the Tab Context in a click's response
 // can be captured before the navigation it started has committed, so ONE more
-// call can land on the new page before the next response reveals it. The
+// call can land on the new page before the next response reveals it. A
+// resize_window keeps the URL recorded before it, so a navigation that commits
+// late, or one the page starts on a resize event, still shows up only in the
+// next tab tool's Tab Context; the resize itself acts on no page. The
 // runner has no tools besides these and its only output is stdout, which
 // bash scans for secrets before posting anything. That one call can be a
 // screenshot, so each copy is logged with onOrigin, from its own response's
@@ -295,6 +301,13 @@ const TAB_TOOLS = new Set(
       ].includes(t),
   ),
 );
+
+// Tab tools that change the browser window, not the page, and whose response
+// carries no Tab Context. resize_window loads no URL, and pre refuses it on a
+// quarantined tab, so after one the tab is still on the page the guard last
+// recorded. Every other tab tool's response reports the tab's page, and one
+// that doesn't makes the tab unknown.
+const WINDOW_ONLY_TOOLS = new Set(["resize_window"]);
 
 // computer actions, from the tool's schema. Click-type actions are the ones a
 // modifier turns into "open in a new tab/window".
@@ -1170,6 +1183,40 @@ function normaliseBlocks(response) {
   return [];
 }
 
+// "Tab" and "Context" in any case with anything but a letter or digit between
+// them, so a header spelled in a way parseTabContextBlock rejects
+// ("Tab\tContext:", "TAB  CONTEXT:", "Tab-Context:", "TabContext:") still
+// counts as a mention. Over-matching only makes a tab unknown.
+const TAB_CONTEXT_MENTION_RE = /tab[^a-z0-9]*context/i;
+
+/**
+ * Whether any string in a response, key or value, at any depth, mentions a
+ * Tab Context. Strings are tested one by one, not as serialised JSON, where
+ * a tab or newline between the two words is an escape sequence.
+ */
+function mentionsTabContext(response) {
+  let found = false;
+  JSON.stringify(response, (key, value) => {
+    if (TAB_CONTEXT_MENTION_RE.test(key)) found = true;
+    if (typeof value === "string" && TAB_CONTEXT_MENTION_RE.test(value)) found = true;
+    return value;
+  });
+  return found;
+}
+
+/**
+ * Whether a response is in a shape normaliseBlocks reads and mentions no Tab
+ * Context anywhere, in any block. Only then may a window-only tool keep the
+ * tab's recorded URL: anything else moves toward less access.
+ */
+function reportsNoTabContext(response) {
+  const readable =
+    typeof response === "string" ||
+    Array.isArray(response) ||
+    (isPlainObject(response) && Array.isArray(response.content));
+  return readable && !mentionsTabContext(response);
+}
+
 function recordUrl(map, id, url) {
   if (map.has(id) && map.get(id) !== url) map.set(id, AMBIGUOUS_URL);
   else if (!map.has(id)) map.set(id, url);
@@ -1352,10 +1399,19 @@ export function applyPost({
       }
     }
   } else if (TAB_TOOLS.has(name) && isTabId(args.tabId) && owns(next, args.tabId)) {
-    // A successful tab tool always reports the tab's page. When it did not,
-    // the guard no longer knows where the tab is.
-    next.tabs[String(args.tabId)] = UNKNOWN_URL;
-    events.push({ unknown: args.tabId });
+    if (WINDOW_ONLY_TOOLS.has(name) && reportsNoTabContext(responseBlocks)) {
+      // A resize reports no page because it loads none: the tab is still on
+      // the URL recorded before it. A Tab Context block the parser rejected
+      // (a format change, or one in an unexpected place) or a response shape
+      // the guard can't read is not this case, and makes the tab unknown
+      // below like any other tool's.
+      events.push({ kept: args.tabId });
+    } else {
+      // A successful tab tool always reports the tab's page. When it did not,
+      // the guard no longer knows where the tab is.
+      next.tabs[String(args.tabId)] = UNKNOWN_URL;
+      events.push({ unknown: args.tabId });
+    }
   }
 
   if (name === "tabs_close_mcp" && isTabId(args.tabId)) {
