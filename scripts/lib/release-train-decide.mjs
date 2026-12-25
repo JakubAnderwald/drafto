@@ -520,6 +520,22 @@ export function gateCoverage(train) {
   };
 }
 
+// The PRs whose own hosted-config-applied label (ADR-0065) vouches for this
+// cut's supabase/config.toml, so the Release issue needs no second one: their
+// numbers, or [] when the operator still has to say so. <changes> is every
+// commit in the train that touched the file, newest first, each with the PR it
+// merged ({number, labels}, null for none). Every one must carry the label, and
+// the file at the newest PR's head must be the cut's: a PR merged while behind
+// main can land a combination nobody vouched for.
+export function configVouchers({ changes = [], headHash = null, cutHash = null }) {
+  if (!changes.length || !headHash || headHash !== cutHash) return [];
+  if (!changes.every((c) => c.pr?.labels?.includes(HOSTED_CONFIG_LABEL))) return [];
+  return [...new Set(changes.map((c) => c.pr.number))].sort((a, b) => a - b);
+}
+
+const configPrsOf = (train) => (train?.hostedConfig ? (train.hostedConfigPrs ?? []) : []);
+const prList = (prs) => prs.map((n) => `#${n}`).join(", ");
+
 // What still blocks a drag to Approved: [{key, text}], empty when it can ship.
 export function unmetGates({ train, labels = [] }) {
   const have = new Set(labels.map((l) => String(l)));
@@ -533,7 +549,7 @@ export function unmetGates({ train, labels = [] }) {
       text: `this train has ${train.migrations.length} migration(s): push them to production, then add the \`${PROD_MIGRATED_LABEL}\` label`,
     });
   }
-  if (train?.hostedConfig && !have.has(HOSTED_CONFIG_LABEL)) {
+  if (train?.hostedConfig && !have.has(HOSTED_CONFIG_LABEL) && !configPrsOf(train).length) {
     unmet.push({
       key: "hosted-config",
       text: `\`supabase/config.toml\` changed: apply it to both hosted Supabase projects, then add the \`${HOSTED_CONFIG_LABEL}\` label`,
@@ -1145,7 +1161,9 @@ export function renderIssueBody(
       ? "- No `supabase/config.toml` change."
       : approved
         ? "- `supabase/config.toml` changed (applied to both hosted projects before approval)."
-        : `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`,
+        : configPrsOf(t).length
+          ? `- \`supabase/config.toml\` changed, and is already applied to both hosted projects (\`${HOSTED_CONFIG_LABEL}\` on ${prList(configPrsOf(t))}).`
+          : `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`,
   );
 
   if (!approved) {
@@ -1285,7 +1303,11 @@ export function staleGateComment(label, train) {
       `Push the ones production doesn't have yet (an edited migration that production already recorded needs a new migration, since \`supabase db push\` won't re-apply it), then add \`${label}\` again.`,
     ].join("\n");
   }
-  return `🏷️ **Removed \`${label}\`.** It covers \`supabase/config.toml\` as it was at the cut when the label was added, and this cut's file is different (or the label went on before the cut). Apply it to both hosted Supabase projects, then add \`${label}\` again.`;
+  return `🏷️ **Removed \`${label}\`.** It covers \`supabase/config.toml\` as it was at the cut when the label was added, and this cut's file is different (or the label went on before the cut). ${
+    configPrsOf(train).length
+      ? `Nothing to do: \`${label}\` on ${prList(configPrsOf(train))} covers this cut's file.`
+      : `Apply it to both hosted Supabase projects, then add \`${label}\` again.`
+  }`;
 }
 
 // The Release issue sat in Approved before its candidates were posted.

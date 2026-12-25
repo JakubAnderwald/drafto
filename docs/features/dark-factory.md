@@ -127,7 +127,7 @@ Release issue:                         On Beta: collecting → bumping → build
 7. **You approve: drag the Release issue to Approved.** That one drag approves production for every platform in the train. Only the board drag counts, never a comment or an email reply. The factory then checks the gates:
    - every candidate is ready;
    - the train adds migrations: `prod-migrated` on the Release issue, which you add once you have pushed them (step 6);
-   - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue.
+   - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue. It isn't needed there when every PR in the train that changed the file already has it and the cut has the file from the last of those PRs ([ADR-0128](../adr/0128-train-accepts-pr-hosted-config-label.md)).
 
    An open gate gets one "⏸️ **Approved, but not released yet**" comment, and the factory checks again every tick. Leave the issue in Approved.
 
@@ -379,7 +379,7 @@ The runner logs why on every tick in `logs/release-train-<date>.log` (factory ch
 
 ### "I dragged the Release issue to Approved and nothing shipped"
 
-Look for the "⏸️ **Approved, but not released yet**" comment: it lists each open gate and what it needs. For `prod-migrated`, push the train's migrations to prod first ([migrations.md](../operations/migrations.md#migrations-and-the-release-train)). For `hosted-config-applied`, apply `supabase/config.toml` to both hosted projects first. Only then add the label; the next tick releases. "The candidate builds aren't all ready yet" needs no label: wait for the "Release candidates are ready" comment. Either way, leave the issue in Approved. A "🏷️ **Removed**" comment means a re-cut changed the migrations or `config.toml` the label covered: apply the new ones and add it again. An issue that went back to On Beta was re-cut, because `main` changed an app after the cut, or was dragged to Approved before its candidates were posted ("↩️ **Moved back to On Beta**"). Wait for the "Release candidates are ready" comment and drag it again.
+Look for the "⏸️ **Approved, but not released yet**" comment: it lists each open gate and what it needs. For `prod-migrated`, push the train's migrations to prod first ([migrations.md](../operations/migrations.md#migrations-and-the-release-train)). For `hosted-config-applied`, apply `supabase/config.toml` to both hosted projects first. The train asks for it only when the PRs' own labels don't cover the cut ([ADR-0128](../adr/0128-train-accepts-pr-hosted-config-label.md)). Only then add the label; the next tick releases. "The candidate builds aren't all ready yet" needs no label: wait for the "Release candidates are ready" comment. Either way, leave the issue in Approved. A "🏷️ **Removed**" comment means a re-cut changed the migrations or `config.toml` the label covered: apply the new ones and add it again. An issue that went back to On Beta was re-cut, because `main` changed an app after the cut, or was dragged to Approved before its candidates were posted ("↩️ **Moved back to On Beta**"). Wait for the "Release candidates are ready" comment and drag it again.
 
 ### "drafto.eu still serves the old version"
 

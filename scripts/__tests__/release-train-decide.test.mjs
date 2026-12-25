@@ -31,6 +31,7 @@ import {
   unmetGates,
   GATE_LABELS,
   gateCoverage,
+  configVouchers,
   staleGateComment,
   earlyApprovalComment,
   haltFailedComment,
@@ -1148,6 +1149,25 @@ describe("gate labels", () => {
       gateCoverage(fullTrain({ migrations: names, migrationsHash: null }))["prod-migrated"],
     );
     assert.equal(gateCoverage(fullTrain({ migrationsHash: "stale" }))["prod-migrated"], null);
+  });
+
+  it("take the PRs' own hosted-config-applied, only when every one has it and the file matches", () => {
+    const pr = (number, labels = ["hosted-config-applied"]) => ({ pr: { number, labels } });
+    const same = { headHash: "h", cutHash: "h" };
+    assert.deepEqual(configVouchers({ changes: [pr(42), pr(41), pr(42)], ...same }), [41, 42]);
+    assert.deepEqual(configVouchers({ changes: [pr(42), pr(41, [])], ...same }), []);
+    assert.deepEqual(configVouchers({ changes: [pr(42), { pr: null }], ...same }), []);
+    assert.deepEqual(configVouchers({ changes: [pr(42)], headHash: "h", cutHash: "i" }), []);
+    assert.deepEqual(configVouchers({ changes: [pr(42)], headHash: null, cutHash: null }), []);
+    assert.deepEqual(configVouchers({ changes: [], ...same }), []);
+  });
+
+  it("don't ask for hosted-config-applied again once the PRs vouch for the cut", () => {
+    const t = fullTrain({ hostedConfig: true, hostedConfigPrs: [41] });
+    assert.deepEqual(unmetGates({ train: t, labels: [] }), []);
+    assert.equal(unmetGates({ train: { ...t, hostedConfigPrs: [] }, labels: [] }).length, 1);
+    assert.equal(unmetGates({ train: { ...t, hostedConfigPrs: null }, labels: [] }).length, 1);
+    assert.match(staleGateComment("hosted-config-applied", t), /Nothing to do: .* on #41/);
   });
 
   it("explain a label the train took off, and an issue moved back from Approved", () => {

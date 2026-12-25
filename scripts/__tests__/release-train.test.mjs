@@ -117,6 +117,12 @@ function makeWorld() {
     // fails like a git error (showFile).
     deletedFiles: new Set(),
     showFileThrows: new Set(),
+    // Commit → the PR that merged it ({number, headSha, labels}), and a PR
+    // head → its supabase/config.toml.
+    prs: new Map(),
+    headFiles: new Map(),
+    prReads: 0,
+    prThrows: 0,
   };
   w.commit = (c = {}) => {
     const sha = c.sha ?? hex(w.history.length + 1);
@@ -299,6 +305,19 @@ function depsFor(w) {
         w.labelsRemoved.push([n, label]);
       },
       supportIssues: async () => w.support,
+      mergedPr: async (sha) => {
+        w.prReads++;
+        // w.prThrows: that many reads fail first (a GitHub API error).
+        if (w.prThrows > 0) {
+          w.prThrows--;
+          throw new Error("HTTP 502 reading a commit's PRs");
+        }
+        return w.prs.get(sha) ?? null;
+      },
+      fileAt: async (ref) => {
+        if (!w.headFiles.has(ref)) throw new Error(`HTTP 404: no file at ${ref}`);
+        return w.headFiles.get(ref);
+      },
     },
     board: {
       itemsInStatus: async (status) =>
@@ -1406,6 +1425,87 @@ describe("next: ready and the approval gates", () => {
     w.issues.get(900).labels.push("hosted-config-applied");
     await step(w, state);
     assert.equal(state.train.state, "releasing");
+  });
+
+  // A merged PR that sets config.toml to <text>; its head has <head>.
+  function configPr(w, number, text, { labels = ["hosted-config-applied"], head = text } = {}) {
+    const file = "supabase/config.toml";
+    const sha = w.commit({ files: [file], contents: { [file]: text } });
+    w.prs.set(sha, { number, headSha: `head${number}`, labels });
+    w.headFiles.set(`head${number}`, head);
+    return sha;
+  }
+  const askedForConfig = (w) =>
+    w.posted.filter((p) => /config\.toml` changed: apply it/.test(p.body)).length;
+
+  it("releases without a second label when every config.toml PR already has hosted-config-applied", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, "v1");
+    configPr(w, 42, "v2");
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41, 42]);
+    assert.equal(w.prReads, 2, "checked once per cut");
+    assert.match(w.issues.get(900).body, /already applied to both hosted projects .*#41, #42/);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action.did, "approved");
+    assert.equal(askedForConfig(w), 0);
+  });
+
+  for (const [name, setup] of [
+    [
+      "one of the PRs lacks the label",
+      (w) => {
+        configPr(w, 41, "v1", { labels: [] });
+        configPr(w, 42, "v2");
+      },
+    ],
+    ["the cut's file isn't the PR head's", (w) => configPr(w, 41, "v2", { head: "v1" })],
+    [
+      "a commit has no PR",
+      (w) => {
+        configPr(w, 41, "v1");
+        w.commit({ files: ["supabase/config.toml"] });
+      },
+    ],
+  ]) {
+    it(`still asks for hosted-config-applied when ${name}`, async () => {
+      const w = shippingWorld();
+      setup(w);
+      const state = bootState(w);
+      await toReady(w, state);
+      assert.deepEqual(state.train.hostedConfigPrs, []);
+      w.drag(900, "Approved");
+      assert.equal((await step(w, state)).action, null);
+      assert.equal(state.train.state, "ready");
+      assert.ok(askedForConfig(w) > 0);
+    });
+  }
+
+  it("holds while the config.toml PRs can't be read, and releases once they can", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, "v1");
+    w.prThrows = Infinity;
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.equal(state.train.hostedConfigPrs, null);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    w.prThrows = 0;
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("checks the PRs again after a re-cut", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, "v1");
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    configPr(w, 42, "v2", { labels: [] });
+    assert.equal((await step(w, state)).action.did, "re-cut");
+    assert.equal(state.train.hostedConfigPrs, null);
+    await settle(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, []);
   });
 
   it("re-cuts a ready train when main moves on, and the stale approval doesn't carry over", async () => {
@@ -4905,6 +5005,53 @@ describe("createGithub (gh calls, exec injected)", () => {
         "--remove-label",
         "status:approved",
       ]);
+    } finally {
+      _setExecFileForTests(null);
+    }
+  });
+
+  it("finds the PR a commit on main was merged by, and reads a file at a PR head", async () => {
+    const calls = [];
+    const pr = (o) => ({
+      number: 41,
+      merged_at: "x",
+      merge_commit_sha: "abc",
+      base: { ref: "main" },
+      head: { sha: "def" },
+      labels: [{ name: "hosted-config-applied" }],
+      ...o,
+    });
+    let list = [];
+    _setExecFileForTests(async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: args[1].endsWith("/pulls") ? JSON.stringify(list) : "a = 1\n" };
+    });
+    try {
+      const gh = createGithub();
+      for (const other of [
+        { merged_at: null },
+        { merge_commit_sha: "zzz" },
+        { base: { ref: "feat/x" } },
+      ]) {
+        list = [pr(other)];
+        assert.equal(await gh.mergedPr("abc"), null, JSON.stringify(other));
+      }
+      list = [pr({ number: 40, merge_commit_sha: "zzz" }), pr()];
+      assert.deepEqual(await gh.mergedPr("abc"), {
+        number: 41,
+        headSha: "def",
+        labels: ["hosted-config-applied"],
+      });
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "api",
+        "repos/JakubAnderwald/drafto/commits/abc/pulls",
+      ]);
+      assert.equal(await gh.fileAt("def", "supabase/config.toml"), "a = 1\n");
+      assert.equal(
+        calls.at(-1)[2],
+        "repos/JakubAnderwald/drafto/contents/supabase/config.toml?ref=def",
+      );
     } finally {
       _setExecFileForTests(null);
     }
