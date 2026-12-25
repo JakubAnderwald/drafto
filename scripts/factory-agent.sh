@@ -6972,6 +6972,45 @@ browser_admin_link() {
   return 0
 }
 
+# browser_guard_warnings <verify-json> <session-uuid>
+# Logs the WARNINGs that the guard's verify counts for a session call for
+# (ADR-0122). Neither changes the run's result, and counts that aren't a JSON
+# object log nothing.
+#   - Tabs the runner may have left in Chrome: the tabs the guard still owned
+#     when the session ended (openTabs) plus the tabs that left the runner's
+#     tab group without the runner closing them (droppedTabs). The guard
+#     can't see Chrome after the run, and a dropped tab may have been closed
+#     outside the run (by a person, say), so the warning says "may have left".
+#     Nothing else closes them but a person.
+#   - The guard couldn't bring the runner's tab to the front after a
+#     resize_window (frontFailed, with the first failure's reason). The runner
+#     then does that step in a new tab. automation-denied means macOS hasn't
+#     given the factory's process Automation access to Google Chrome.
+browser_guard_warnings() {
+  local counts="$1" uuid="$2" fields="" left=0 failed=0 reason=""
+  fields=$(printf '%s' "$counts" | jq -r '
+    def count: if type == "number" and . > 0 then floor else 0 end;
+    select(type == "object")
+    | [((.openTabs | count) + (.droppedTabs | count)), (.frontFailed | count),
+       (.frontFailedReason | if type == "string" then . else "" end)]
+    | @tsv' 2>/dev/null) || return 0
+  IFS=$'\t' read -r left failed reason <<<"$fields" || return 0
+  [[ "$left" =~ ^[0-9]{1,6}$ ]] || left=0
+  [[ "$failed" =~ ^[0-9]{1,6}$ ]] || failed=0
+  [[ "$reason" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || reason="unknown"
+  if [[ "$left" -gt 0 ]]; then
+    log "WARNING: the browser runner may have left $left tab(s) open in Chrome (session $uuid); close any still open by hand"
+  fi
+  if [[ "$failed" -gt 0 ]]; then
+    if [[ "$reason" == automation-denied ]]; then
+      log "WARNING: the browser guard couldn't bring the runner's tab to the front after resize_window ($reason, session $uuid); give it the one-time Automation grant: docs/operations/factory-runbook.md, \"Resizing and the front tab\""
+    else
+      log "WARNING: the browser guard couldn't bring the runner's tab to the front after resize_window ($reason, session $uuid)"
+    fi
+  fi
+  return 0
+}
+
 # run_browser_task <kind> <run-dir> <target-origin> <bundle-json>
 # The ONLY claude call in the factory that gets --chrome. Sets BROWSER_OUT (the
 # runner's stdout) and BROWSER_RESULT: "ran" (read the output for the runner's
@@ -6980,7 +7019,7 @@ browser_admin_link() {
 run_browser_task() {
   local kind="$1" run_dir="$2" origin="$3" bundle="$4"
   local guard="$SCRIPT_DIR/lib/browser-guard.mjs" cfg settings allowed uuid input start_iso cwd
-  local exit_code=0 prompt_file="$BROWSER_PROMPT_FILE" allow_args
+  local exit_code=0 prompt_file="$BROWSER_PROMPT_FILE" allow_args verify_json="" verify_rc=0
   BROWSER_RESULT="error"
   BROWSER_OUT="$run_dir/runner-output.txt"
   # The usage kind (ADR-0093) is read-only: its own short prompt, and the guard
@@ -7105,7 +7144,11 @@ run_browser_task() {
   # claude dropped the settings file and ran Chrome unguarded. A claude that
   # never got as far as a session (a bad flag after a CLI update, a crash on
   # start) leaves no transcript either, and is just an error.
-  if ! node "$guard" verify --config "$cfg" --session "$uuid" >>"$LOG_FILE" 2>&1; then
+  # verify prints the session's counts as one line of JSON: it goes to the log,
+  # and browser_guard_warnings reads it once the session is known to have run.
+  verify_json=$(node "$guard" verify --config "$cfg" --session "$uuid" 2>>"$LOG_FILE") || verify_rc=$?
+  [[ -z "$verify_json" ]] || printf '%s\n' "$verify_json" >>"$LOG_FILE"
+  if [[ $verify_rc -ne 0 ]]; then
     if [[ -n "$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -maxdepth 2 -name "$uuid.jsonl" -print 2>/dev/null | head -1)" ]]; then
       log "ERROR: the browser guard did not load for session $uuid; turning the browser runner off"
       BROWSER_RESULT="guard-not-loaded"
@@ -7116,6 +7159,7 @@ run_browser_task() {
     rmdir "$cwd" 2>/dev/null || true
     return 0
   fi
+  browser_guard_warnings "$verify_json" "$uuid"
   if [[ $exit_code -eq 0 ]]; then
     BROWSER_RESULT="ran"
   elif [[ $exit_code -eq 124 ]]; then

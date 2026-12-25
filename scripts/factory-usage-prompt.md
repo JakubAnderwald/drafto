@@ -44,7 +44,9 @@ get around it.
 2. **One browser call at a time,** and wait for each result.
 3. **Use your own tab.** Call `tabs_context_mcp` with `createIfEmpty: true`,
    work only in the tabs it and `tabs_create_mcp` give you, always pass an
-   explicit `tabId`, and close every tab you opened before you finish.
+   explicit `tabId`, and close every tab you opened before you finish:
+   the others newest-first, and the first tab `tabs_context_mcp` gave you
+   last. The guard refuses to close that first tab while another is open.
 4. **Open only `pages.vercel` and `pages.supabase`, exactly as given,** with
    `navigate`. Never edit the URL, add a query, or open any other page.
 5. **A login wall means stop.** If either page shows a sign-in form, a
