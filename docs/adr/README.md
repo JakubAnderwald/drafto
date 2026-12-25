@@ -157,3 +157,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0126](./0126-reply-to-close-support-escalations.md)                           | Close Support Escalations by Replying, and Self-Updating Support Agent          | Accepted           | 2026-12-23 |
 | [0127](./0127-polish-public-urls-and-saved-language.md)                        | Polish Public Pages Have Their Own URLs, and Accounts Remember Their Language   | Accepted           | 2026-12-23 |
 | [0128](./0128-train-accepts-pr-hosted-config-label.md)                         | The Release Train Accepts the PRs' Own Hosted-Config Label                      | Accepted           | 2026-12-25 |
+| [0129](./0129-watchdog-alerts-sooner-on-a-dialog.md)                           | The Tick Watchdog Alerts Sooner When a macOS Dialog Is Up                       | Accepted           | 2026-12-25 |
