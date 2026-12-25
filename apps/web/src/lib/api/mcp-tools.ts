@@ -8,6 +8,18 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/lib/supabase/database.types";
 import { contentQuotaMessageFor } from "@/lib/api/content-quota";
 import { findNotebookNameConflict } from "@/lib/api/notebook-name-conflict";
+import { escapeLikePattern } from "@/lib/search-query";
+
+/** A row of `search_notes_for_user` (supabase/migrations/20261218000001_search_notes_for_user.sql). */
+interface SearchNoteForUserRow {
+  id: string;
+  title: string;
+  notebook_id: string;
+  is_trashed: boolean;
+  trashed_at: string | null;
+  updated_at: string;
+  content_snippet: string | null;
+}
 
 export interface ToolResult {
   [key: string]: unknown;
@@ -133,19 +145,20 @@ export async function searchNotes(
   userId: string,
   query: string,
 ): Promise<ToolResult> {
-  // Direct query instead of RPC — the search_notes RPC uses auth.uid() which
-  // is not set for service-role clients. We do a simple ilike search instead.
-  const pattern = `%${query}%`;
-  const { data, error } = await supabase
-    .from("notes")
-    .select("id, title, notebook_id, is_trashed, updated_at")
-    .eq("user_id", userId)
-    .ilike("title", pattern)
-    .order("updated_at", { ascending: false })
-    .limit(50);
+  // search_notes_for_user mirrors the web's search_notes RPC (title, notebook name and content)
+  // for an explicit user id, because this client is the service role and has no auth.uid(). It
+  // takes a LIKE-escaped fragment, so `%`, `_` and `\` in the query match only themselves.
+  // search_notes_for_user is not in Database.Functions, so the call is cast.
+  const { data, error } = (await supabase.rpc(
+    "search_notes_for_user" as never,
+    {
+      target_user_id: userId,
+      search_query: escapeLikePattern(query),
+    } as never,
+  )) as { data: SearchNoteForUserRow[] | null; error: { message: string } | null };
 
   if (error) return err(`Error: ${error.message}`);
-  return ok(JSON.stringify(data, null, 2));
+  return ok(JSON.stringify(data ?? [], null, 2));
 }
 
 export async function createNotebook(
