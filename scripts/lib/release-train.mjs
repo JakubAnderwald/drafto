@@ -165,12 +165,7 @@ import {
   haltFailedComment,
   rolloutStalledComment,
 } from "./release-train-decide.mjs";
-import {
-  APPLIED_LABEL,
-  CONFIG_PATH,
-  TEMPLATES_PATH,
-  isHostedConfigFile,
-} from "./hosted-config.mjs";
+import { APPLIED_LABEL, CONFIG_PATH, TEMPLATES_PATH } from "./hosted-config.mjs";
 
 const execFileP = promisify(execFile);
 
@@ -330,6 +325,14 @@ export function createGitRepo({ repoRoot = SCRIPT_REPO_ROOT } = {}) {
       const r = await git(["merge-base", a, b], { allowFail: true });
       const sha = r.stdout.trim();
       return r.code === 0 && SHA40.test(sha) ? sha : null;
+    },
+    // The commits on main's own line in base..head that changed <paths>, newest
+    // first: squash and merge commits alike. git matches the paths, so a rename
+    // out of them or a name git would quote counts too.
+    async landings(base, head, paths) {
+      return lines(
+        await out(["log", "--first-parent", "--format=%H", `${base}..${head}`, "--", ...paths]),
+      );
     },
     // PR <number>'s head <head>, merged as <merge>: when it last changed <paths>
     // (ms, null for never), and whether <cut> has them as the head does. The
@@ -1665,14 +1668,14 @@ async function configHash(ctx, sha) {
 async function checkConfigPrs(state, train, ctx) {
   if (!train.hostedConfig || !train.cutSha || train.approval) return;
   const { repo, github } = ctx.deps;
+  const paths = [CONFIG_PATH, TEMPLATES_PATH];
   const before = (train.hostedConfigPrs ?? []).join();
   train.hostedConfigPrs = null;
   try {
     const prs = [];
     let cutMatches = false;
-    for (const c of await repo.commits(state.lastProd.web.sha, train.cutSha)) {
-      if (!c.files.some(isHostedConfigFile)) continue;
-      const pr = await github.mergedPr(c.sha);
+    for (const sha of await repo.landings(state.lastProd.web.sha, train.cutSha, paths)) {
+      const pr = await github.mergedPr(sha);
       if (!pr?.labels.includes(APPLIED_LABEL)) {
         prs.push(null);
         break; // one gap is enough: the operator has to say so
@@ -1680,11 +1683,11 @@ async function checkConfigPrs(state, train, ctx) {
       const head = await repo.prHeadFiles({
         number: pr.number,
         head: pr.headSha,
-        merge: c.sha,
+        merge: sha,
         cut: train.cutSha,
-        paths: [CONFIG_PATH, TEMPLATES_PATH],
+        paths,
       });
-      if (!prs.length) cutMatches = head.cutMatches; // commits are newest first
+      if (!prs.length) cutMatches = head.cutMatches; // the newest
       const labelledAt = await github.labelledAt(pr.number, APPLIED_LABEL);
       prs.push({ ...pr, labelledAt, changedAt: head.changedAt });
     }

@@ -12,7 +12,7 @@ The train never looked at the PRs. Train #1042 carried PR #1045, whose email tem
 
 ## Decision
 
-When a train changes `supabase/config.toml`, it finds every commit in it that touched that file or `supabase/templates/` (the email bodies the file points at), and the PR that merged each one. The gate is open without a label on the Release issue when all of these hold (`configVouchers` in `scripts/lib/release-train-decide.mjs`):
+When a train changes `supabase/config.toml`, it finds every commit on `main` in it, merge commits included, that touched that file or `supabase/templates/` (the email bodies the file points at), and the PR that merged each one. The gate is open without a label on the Release issue when all of these hold (`configVouchers` in `scripts/lib/release-train-decide.mjs`):
 
 - every one of those commits was merged into `main` by a PR that carries `hosted-config-applied`;
 - each label went on after the PR's last commit to those files, so a label for an earlier version doesn't count. A rebase after the label re-dates the commits, and the train then asks;

@@ -244,6 +244,12 @@ function depsFor(w) {
       // A linear history: the older of the two.
       mergeBase: async (a, b) =>
         w.idx(a) < 0 || w.idx(b) < 0 ? null : w.history[Math.min(w.idx(a), w.idx(b))].sha,
+      landings: async (base, head, paths) =>
+        w
+          .range(base, head)
+          .filter((c) => c.files.some((f) => paths.some((p) => f.startsWith(p))))
+          .map((c) => c.sha)
+          .reverse(),
       prHeadFiles: async ({ number }) => w.prHeads.get(number),
       createTag: async (name, sha) => {
         if (w.tags.has(name) && w.tags.get(name) !== sha) throw new Error(`tag ${name} elsewhere`);
@@ -4856,12 +4862,17 @@ describe("createGitRepo (real git, local repo only)", () => {
     };
     // SHA-1 like the real repository: createGitRepo accepts 40-hex IDs only, and GIT_DEFAULT_HASH / init.defaultObjectFormat could make this sha256.
     g("init", "-q", "-b", "main", "--object-format=sha1");
-    const commit = (file, msg) => {
+    const commit = (file, msg, date) => {
       const f = join(dir, file);
       spawnSync("mkdir", ["-p", dirname(f)]);
       writeFileSync(f, `${msg}\n`);
       g("add", "-A");
-      g("commit", "-q", "-m", msg);
+      if (date) process.env.GIT_COMMITTER_DATE = date;
+      try {
+        g("commit", "-q", "-m", msg);
+      } finally {
+        if (date) delete process.env.GIT_COMMITTER_DATE;
+      }
       return g("rev-parse", "HEAD");
     };
     return { dir, g, commit };
@@ -4930,8 +4941,8 @@ describe("createGitRepo (real git, local repo only)", () => {
     const read = createGitRepo({ repoRoot: dir });
     o.commit(cfg, "v1");
     o.g("checkout", "-q", "-b", "pr");
-    const changed = o.commit("supabase/templates/recovery.html", "polish");
-    const head = o.commit("apps/web/x.ts", "later, elsewhere");
+    o.commit("supabase/templates/recovery.html", "polish", "2026-12-23T10:00:00Z");
+    const head = o.commit("apps/web/x.ts", "later, elsewhere", "2026-12-23T11:00:00Z");
     o.g("update-ref", "refs/pull/41/head", head);
     o.g("checkout", "-q", "main");
     o.g("merge", "-q", "--squash", "pr");
@@ -4941,10 +4952,32 @@ describe("createGitRepo (real git, local repo only)", () => {
     const edited = o.commit("supabase/templates/recovery.html", "edited");
     g("fetch", "-q", "origin", "main");
     const at = (cut) => read.prHeadFiles({ number: 41, head, merge, cut, paths });
-    const changedAt = Number(o.g("log", "-1", "--format=%ct", changed)) * 1000;
+    const changedAt = Date.parse("2026-12-23T10:00:00Z");
     assert.deepEqual(await at(same), { changedAt, cutMatches: true });
     assert.deepEqual(await at(edited), { changedAt, cutMatches: false });
     await assert.rejects(() => read.prHeadFiles({ number: 99, head, merge, cut: same, paths }));
+  });
+
+  it("lists every landing on main that changed the paths: merges, renames away and quoted names too", async (t) => {
+    const { dir, g, commit } = repo(t);
+    const base = commit("supabase/templates/old.html", "base");
+    const named = commit("supabase/templates/réinit.html", "a name git quotes");
+    g("mv", "supabase/templates/old.html", "retired.html");
+    g("commit", "-q", "-m", "renamed away");
+    const renamed = g("rev-parse", "HEAD");
+    commit("apps/web/x.ts", "elsewhere");
+    g("checkout", "-q", "-b", "side");
+    const inner = commit("supabase/config.toml", "config");
+    g("checkout", "-q", "main");
+    commit("apps/web/y.ts", "main moves on");
+    g("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+    const merge = g("rev-parse", "HEAD");
+    const got = await createGitRepo({ repoRoot: dir }).landings(base, merge, [
+      "supabase/config.toml",
+      "supabase/templates",
+    ]);
+    assert.deepEqual(got, [merge, renamed, named]);
+    assert.ok(!got.includes(inner), "the merge stands for its branch's commits");
   });
 });
 
