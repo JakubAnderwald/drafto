@@ -156,3 +156,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0125](./0125-shared-i18n-catalogue.md)                                        | One Shared, Typed Message Catalogue for English and Polish                      | Accepted           | 2026-12-22 |
 | [0126](./0126-reply-to-close-support-escalations.md)                           | Close Support Escalations by Replying, and Self-Updating Support Agent          | Accepted           | 2026-12-23 |
 | [0127](./0127-polish-public-urls-and-saved-language.md)                        | Polish Public Pages Have Their Own URLs, and Accounts Remember Their Language   | Accepted           | 2026-12-23 |
+| [0128](./0128-train-accepts-pr-hosted-config-label.md)                         | The Release Train Accepts the PRs' Own Hosted-Config Label                      | Accepted           | 2026-12-25 |

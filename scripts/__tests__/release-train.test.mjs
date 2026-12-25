@@ -117,6 +117,13 @@ function makeWorld() {
     // fails like a git error (showFile).
     deletedFiles: new Set(),
     showFileThrows: new Set(),
+    // Commit → the PR that merged it ({number, headSha, labels}), PR → its
+    // head's prHeadFiles answer, and PR → when it got its label.
+    prs: new Map(),
+    prHeads: new Map(),
+    labelledAt: new Map(),
+    prReads: 0,
+    prThrows: 0,
   };
   w.commit = (c = {}) => {
     const sha = c.sha ?? hex(w.history.length + 1);
@@ -237,6 +244,13 @@ function depsFor(w) {
       // A linear history: the older of the two.
       mergeBase: async (a, b) =>
         w.idx(a) < 0 || w.idx(b) < 0 ? null : w.history[Math.min(w.idx(a), w.idx(b))].sha,
+      landings: async (base, head, paths) =>
+        w
+          .range(base, head)
+          .filter((c) => c.files.some((f) => paths.some((p) => f.startsWith(p))))
+          .map((c) => c.sha)
+          .reverse(),
+      prHeadFiles: async ({ number }) => w.prHeads.get(number),
       createTag: async (name, sha) => {
         if (w.tags.has(name) && w.tags.get(name) !== sha) throw new Error(`tag ${name} elsewhere`);
         w.tag(name, sha);
@@ -299,6 +313,16 @@ function depsFor(w) {
         w.labelsRemoved.push([n, label]);
       },
       supportIssues: async () => w.support,
+      mergedPr: async (sha) => {
+        w.prReads++;
+        // w.prThrows: that many reads fail first (a GitHub API error).
+        if (w.prThrows > 0) {
+          w.prThrows--;
+          throw new Error("HTTP 502 reading a commit's PRs");
+        }
+        return w.prs.get(sha) ?? null;
+      },
+      labelledAt: async (n) => w.labelledAt.get(n) ?? null,
     },
     board: {
       itemsInStatus: async (status) =>
@@ -1406,6 +1430,120 @@ describe("next: ready and the approval gates", () => {
     w.issues.get(900).labels.push("hosted-config-applied");
     await step(w, state);
     assert.equal(state.train.state, "releasing");
+  });
+
+  // A merged PR that changed <files>, then got the label.
+  function configPr(
+    w,
+    number,
+    {
+      files = ["supabase/config.toml"],
+      labels = ["hosted-config-applied"],
+      cutMatches = true,
+      changedAt = 1000,
+      labelledAt = 2000,
+    } = {},
+  ) {
+    const sha = w.commit({ files });
+    w.prs.set(sha, { number, headSha: `head${number}`, labels });
+    w.prHeads.set(number, { changedAt, cutMatches });
+    w.labelledAt.set(number, labelledAt);
+  }
+  const askedForConfig = (w) =>
+    w.posted.filter((p) => /config\.toml` changed: apply it/.test(p.body)).length;
+
+  it("releases without a second label when every config.toml PR already has hosted-config-applied", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, { cutMatches: false }); // #42 changed the file again
+    configPr(w, 42);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41, 42]);
+    assert.equal(w.prReads, 2, "checked once per cut");
+    assert.match(w.issues.get(900).body, /already applied to both hosted projects .*#41, #42/);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action.did, "approved");
+    assert.equal(askedForConfig(w), 0);
+  });
+
+  for (const [name, setup] of [
+    [
+      "one of the PRs lacks the label",
+      (w) => {
+        configPr(w, 41, { labels: [] });
+        configPr(w, 42);
+      },
+    ],
+    ["the cut's file isn't the PR head's", (w) => configPr(w, 41, { cutMatches: false })],
+    ["the PR changed the file after it got the label", (w) => configPr(w, 41, { changedAt: 3000 })],
+    [
+      "a later PR changed only an email template",
+      (w) => {
+        configPr(w, 41);
+        configPr(w, 42, { files: ["supabase/templates/recovery.html"], labels: [] });
+      },
+    ],
+    [
+      "a commit has no PR",
+      (w) => {
+        configPr(w, 41);
+        w.commit({ files: ["supabase/config.toml"] });
+      },
+    ],
+  ]) {
+    it(`still asks for hosted-config-applied when ${name}`, async () => {
+      const w = shippingWorld();
+      setup(w);
+      const state = bootState(w);
+      await toReady(w, state);
+      assert.deepEqual(state.train.hostedConfigPrs, []);
+      w.drag(900, "Approved");
+      assert.equal((await step(w, state)).action, null);
+      assert.equal(state.train.state, "ready");
+      assert.ok(askedForConfig(w) > 0);
+    });
+  }
+
+  it("holds while the config.toml PRs can't be read, and releases once they can", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    w.prThrows = Infinity;
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.equal(state.train.hostedConfigPrs, null);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    w.prThrows = 0;
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("holds when the label came off the PR between the cut and the drag", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    [...w.prs.values()][0].labels = [];
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    assert.equal(state.train.state, "ready");
+    assert.equal(askedForConfig(w), 1);
+    // The Release issue's own label still opens the gate.
+    w.issues.get(900).labels.push("hosted-config-applied");
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("checks the PRs again after a re-cut", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    configPr(w, 42, { labels: [] });
+    assert.equal((await step(w, state)).action.did, "re-cut");
+    assert.equal(state.train.hostedConfigPrs, null);
+    await settle(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, []);
   });
 
   it("re-cuts a ready train when main moves on, and the stale approval doesn't carry over", async () => {
@@ -4724,12 +4862,17 @@ describe("createGitRepo (real git, local repo only)", () => {
     };
     // SHA-1 like the real repository: createGitRepo accepts 40-hex IDs only, and GIT_DEFAULT_HASH / init.defaultObjectFormat could make this sha256.
     g("init", "-q", "-b", "main", "--object-format=sha1");
-    const commit = (file, msg) => {
+    const commit = (file, msg, date) => {
       const f = join(dir, file);
       spawnSync("mkdir", ["-p", dirname(f)]);
       writeFileSync(f, `${msg}\n`);
       g("add", "-A");
-      g("commit", "-q", "-m", msg);
+      if (date) process.env.GIT_COMMITTER_DATE = date;
+      try {
+        g("commit", "-q", "-m", msg);
+      } finally {
+        if (date) delete process.env.GIT_COMMITTER_DATE;
+      }
       return g("rev-parse", "HEAD");
     };
     return { dir, g, commit };
@@ -4787,6 +4930,54 @@ describe("createGitRepo (real git, local repo only)", () => {
     assert.equal(await r.mergeBase(hex(0xdead), c), null);
     await r.fetchTags(); // no origin: best-effort, never throws
     await assert.rejects(() => r.fetchMain());
+  });
+
+  it("reads a squash-merged PR's head: its last change to the files, and whether the cut has them", async (t) => {
+    const cfg = "supabase/config.toml";
+    const paths = [cfg, "supabase/templates"];
+    const { dir, g } = repo(t);
+    const o = repo(t);
+    g("remote", "add", "origin", o.dir);
+    const read = createGitRepo({ repoRoot: dir });
+    o.commit(cfg, "v1");
+    o.g("checkout", "-q", "-b", "pr");
+    o.commit("supabase/templates/recovery.html", "polish", "2026-12-23T10:00:00Z");
+    const head = o.commit("apps/web/x.ts", "later, elsewhere", "2026-12-23T11:00:00Z");
+    o.g("update-ref", "refs/pull/41/head", head);
+    o.g("checkout", "-q", "main");
+    o.g("merge", "-q", "--squash", "pr");
+    o.g("commit", "-q", "-m", "feat: polish (#41)");
+    const merge = o.g("rev-parse", "HEAD");
+    const same = o.commit("apps/web/y.ts", "unrelated");
+    const edited = o.commit("supabase/templates/recovery.html", "edited");
+    g("fetch", "-q", "origin", "main");
+    const at = (cut) => read.prHeadFiles({ number: 41, head, merge, cut, paths });
+    const changedAt = Date.parse("2026-12-23T10:00:00Z");
+    assert.deepEqual(await at(same), { changedAt, cutMatches: true });
+    assert.deepEqual(await at(edited), { changedAt, cutMatches: false });
+    await assert.rejects(() => read.prHeadFiles({ number: 99, head, merge, cut: same, paths }));
+  });
+
+  it("lists every landing on main that changed the paths: merges, renames away and quoted names too", async (t) => {
+    const { dir, g, commit } = repo(t);
+    const base = commit("supabase/templates/old.html", "base");
+    const named = commit("supabase/templates/réinit.html", "a name git quotes");
+    g("mv", "supabase/templates/old.html", "retired.html");
+    g("commit", "-q", "-m", "renamed away");
+    const renamed = g("rev-parse", "HEAD");
+    commit("apps/web/x.ts", "elsewhere");
+    g("checkout", "-q", "-b", "side");
+    const inner = commit("supabase/config.toml", "config");
+    g("checkout", "-q", "main");
+    commit("apps/web/y.ts", "main moves on");
+    g("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+    const merge = g("rev-parse", "HEAD");
+    const got = await createGitRepo({ repoRoot: dir }).landings(base, merge, [
+      "supabase/config.toml",
+      "supabase/templates",
+    ]);
+    assert.deepEqual(got, [merge, renamed, named]);
+    assert.ok(!got.includes(inner), "the merge stands for its branch's commits");
   });
 });
 
@@ -4905,6 +5096,64 @@ describe("createGithub (gh calls, exec injected)", () => {
         "--remove-label",
         "status:approved",
       ]);
+    } finally {
+      _setExecFileForTests(null);
+    }
+  });
+
+  it("finds the PR a commit on main was merged by, and when it got its label", async () => {
+    const calls = [];
+    const pr = (o) => ({
+      number: 41,
+      merged_at: "x",
+      merge_commit_sha: "abc",
+      base: { ref: "main" },
+      head: { sha: "def" },
+      labels: [{ name: "hosted-config-applied" }],
+      ...o,
+    });
+    let list = [];
+    const label = (at, name = "hosted-config-applied", event = "labeled") => ({
+      event,
+      label: { name },
+      created_at: at,
+    });
+    const events = [
+      label("2026-12-23T10:00:00Z"),
+      label("2026-12-23T11:00:00Z", "hosted-config-applied", "unlabeled"),
+      label("2026-12-23T12:00:00Z"),
+      label("2026-12-23T13:00:00Z", "other"),
+    ];
+    _setExecFileForTests(async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: JSON.stringify(args[1].endsWith("/pulls") ? list : events) };
+    });
+    try {
+      const gh = createGithub();
+      for (const other of [
+        { merged_at: null },
+        { merge_commit_sha: "zzz" },
+        { base: { ref: "feat/x" } },
+      ]) {
+        list = [pr(other)];
+        assert.equal(await gh.mergedPr("abc"), null, JSON.stringify(other));
+      }
+      list = [pr({ number: 40, merge_commit_sha: "zzz" }), pr()];
+      assert.deepEqual(await gh.mergedPr("abc"), {
+        number: 41,
+        headSha: "def",
+        labels: ["hosted-config-applied"],
+      });
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "api",
+        "repos/JakubAnderwald/drafto/commits/abc/pulls",
+      ]);
+      assert.equal(
+        await gh.labelledAt(41, "hosted-config-applied"),
+        Date.parse("2026-12-23T12:00:00Z"),
+      );
+      assert.equal(await gh.labelledAt(41, "never"), null);
     } finally {
       _setExecFileForTests(null);
     }
