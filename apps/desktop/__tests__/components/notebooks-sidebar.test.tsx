@@ -33,6 +33,11 @@ jest.mock("@/components/sync-status", () => {
 
 const mockSignOut = jest.fn();
 const mockDeleteAccount = jest.fn();
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock("@/providers/auth-provider", () => ({
   useAuth: () => ({
     user: { id: "user-1", email: "user@example.com" },

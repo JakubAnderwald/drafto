@@ -11,7 +11,9 @@ import { database, Note, type Attachment } from "@/db";
 import { contentTextFor } from "@/db/content-text";
 import {
   ATTACHMENT_SIZES_CSS_TAG,
+  PLACEHOLDER_CSS_TAG,
   buildAttachmentSizeCss,
+  buildPlaceholderCss,
   contentToTiptap,
   formatRelativeTime,
   toAttachmentUrl,
@@ -55,9 +57,6 @@ import {
   classifyNoteContent,
   resolveImageUrlsOrFallback,
 } from "@/components/notes/note-content-loader";
-
-/** Its own tag: TenTap's placeholder stylesheet, which this adds to, is tagged "placeholder". */
-const PLACEHOLDER_CSS_TAG = "placeholder-text";
 
 type SaveStatusKey = "saving" | "saved" | "error";
 
@@ -312,14 +311,9 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
     editorRef.current?.injectCSS(attachmentSizeCss, ATTACHMENT_SIZES_CSS_TAG);
   }, [attachmentSizeCss]);
 
-  // An empty note's placeholder, which TenTap writes in English. TenTap's setPlaceholder
-  // changes the attribute its stylesheet reads, but WebKit keeps drawing the old text.
   const editorPlaceholder = t("native.editor.placeholder");
   useEffect(() => {
-    editorRef.current?.injectCSS(
-      `.is-editor-empty:first-child::before { content: ${JSON.stringify(editorPlaceholder)}; }`,
-      PLACEHOLDER_CSS_TAG,
-    );
+    editorRef.current?.injectCSS(buildPlaceholderCss(editorPlaceholder), PLACEHOLDER_CSS_TAG);
   }, [editorPlaceholder]);
 
   // Whether each image in the note rendered (ADR-0086), for screen readers and

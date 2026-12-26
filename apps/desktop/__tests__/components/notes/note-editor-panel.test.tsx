@@ -5,6 +5,7 @@ import {
   IMAGE_RENDER_STATUS_SCRIPT,
   contentToTiptap,
   sameStoredContent,
+  buildPlaceholderCss,
   serializeEditorContent,
   toAttachmentUrl,
   toLocalAttachmentSrc,
@@ -1095,7 +1096,7 @@ describe("NoteEditorPanel — PrimeTestLab 11035 toolbar and file cards", () => 
     await flushAsync();
 
     expect(web.bridge.injectCSS).toHaveBeenCalledWith(
-      '.is-editor-empty:first-child::before { content: "Napisz coś…"; }',
+      buildPlaceholderCss("Napisz coś…"),
       "placeholder-text",
     );
   });

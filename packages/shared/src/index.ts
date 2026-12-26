@@ -287,6 +287,7 @@ export {
   cssString,
 } from "./editor/attachment-link-css";
 export type { AttachmentSizeInfo } from "./editor/attachment-link-css";
+export { PLACEHOLDER_CSS_TAG, buildPlaceholderCss } from "./editor/placeholder-css";
 
 // Translations (docs/features/localization.md). The Polish messages have their own entry point,
 // `@drafto/shared/i18n/messages/pl/index`, so a client bundle carries them only when it asks to.

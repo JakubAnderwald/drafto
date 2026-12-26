@@ -72,7 +72,7 @@ The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.
 
 - **Saving on the account:** `packages/shared/src/i18n/account-language.ts`, which each app's `src/lib/save-language.ts` connects to its storage and Supabase client, marks a choice as pending and sends it at once, or at the next launch, sign-in or connection. An account without a language gets the app's.
 - **Errors** travel as a `UserMessage` (a key) or a `LocalizedError` and become text where they are shown (`packages/shared/src/i18n/user-message.ts`). Text from a library or a server is shown in English only; Polish readers get our general message.
-- **The editor's toolbar:** `toolbarLabel` in `packages/shared/src/i18n/toolbar-labels.ts` translates TenTap's labels. The link bar's texts come from the editor theme, through a patch in `patches/`. An empty note's placeholder comes from an injected stylesheet on macOS; mobile still shows TenTap's English one.
+- **The editor's toolbar:** `toolbarLabel` in `packages/shared/src/i18n/toolbar-labels.ts` translates TenTap's labels. The link bar's texts come from the editor theme, through a patch in `patches/`. An empty note's placeholder comes from an injected stylesheet, `buildPlaceholderCss` in `packages/shared/src/editor/placeholder-css.ts`.
 
 On iOS and Android:
 
