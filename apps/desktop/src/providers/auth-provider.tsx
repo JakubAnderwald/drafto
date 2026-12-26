@@ -7,6 +7,7 @@ import {
   type AccountDeletionResult,
   type AppleRevocationGrant,
 } from "@drafto/shared";
+import type { UserMessage } from "@drafto/shared/i18n/user-message";
 
 import { database } from "@/db";
 import { syncDatabase, resetSyncState } from "@/db/sync";
@@ -57,7 +58,7 @@ interface AuthContextValue {
    */
   isRecovering: boolean;
   /** Why a recovery link could not be used (expired, already consumed, malformed). */
-  recoveryError: string | null;
+  recoveryError: UserMessage | null;
   /** Leaves recovery mode; called once the password has actually been changed. */
   endRecovery: () => void;
   signOut: (options?: SignOutOptions) => Promise<void>;
@@ -86,7 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isCheckingApproval, setIsCheckingApproval] = useState(false);
   const [isRecovering, setIsRecovering] = useState(false);
-  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<UserMessage | null>(null);
   // The user the last approval check found approved. Their hourly token refresh re-checks
   // quietly (recheckApproval), without putting the approval gate back in flight, so a
   // suspension (ADR 0094) reaches a session that is already open. An inactive user gets a
@@ -110,7 +111,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setRecoveryError(null);
   }, []);
 
-  const failRecovery = useCallback((message: string) => {
+  const failRecovery = useCallback((message: UserMessage) => {
     setIsRecovering(true);
     setRecoveryError(message);
   }, []);

@@ -159,3 +159,4 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0128](./0128-train-accepts-pr-hosted-config-label.md)                         | The Release Train Accepts the PRs' Own Hosted-Config Label                      | Accepted           | 2026-12-25 |
 | [0129](./0129-watchdog-alerts-sooner-on-a-dialog.md)                           | The Tick Watchdog Alerts Sooner When a macOS Dialog Is Up                       | Accepted           | 2026-12-25 |
 | [0130](./0130-native-app-language-choice.md)                                   | iOS and Android Follow the Device's Language, and Send a Choice to the Account  | Accepted           | 2026-12-26 |
+| [0131](./0131-macos-app-language.md)                                           | macOS Follows the Mac's Language, and Its Menu Bar Is Titled from the Catalogue | Accepted           | 2026-12-26 |

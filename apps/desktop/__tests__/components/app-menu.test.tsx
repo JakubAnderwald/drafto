@@ -1,9 +1,19 @@
 import React from "react";
+import { englishNativeTranslator } from "@drafto/shared/i18n/native";
 import { View } from "react-native";
 
-import { render, fireEvent, act } from "../helpers/test-utils";
+import { render, fireEvent, act, setMacLanguages } from "../helpers/test-utils";
 import { AppMenu } from "@/components/sidebar/app-menu";
-import { DELETE_ACCOUNT_OFFLINE_NOTE } from "@/components/sidebar/delete-account-panel";
+import { markLanguagePending, saveAccountLanguage } from "@/lib/save-language";
+
+const { t } = englishNativeTranslator;
+
+const mockAuth: { user: { id: string } | null } = { user: null };
+jest.mock("@/providers/auth-provider", () => ({ useAuth: () => mockAuth }));
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn().mockResolvedValue(undefined),
+}));
 
 // The native focus command the open menu dispatches.
 const mockFocusView = jest.fn();
@@ -63,7 +73,7 @@ describe("AppMenu", () => {
     expect(isExpanded(getByTestId("app-menu-trigger"))).toBe(false);
   });
 
-  it("lists only Sign out and Delete account…, in that order", () => {
+  it("lists the languages, Sign out and Delete account…, in that order", () => {
     const { getByTestId, getByText } = renderMenu();
 
     fireEvent.press(getByTestId("app-menu-trigger"));
@@ -74,6 +84,9 @@ describe("AppMenu", () => {
       (node) => node.props.accessibilityRole === "menuitem" && typeof node.type === "string",
     );
     expect(items.map((item) => item.props.testID)).toEqual([
+      "language-option-system",
+      "language-option-en",
+      "language-option-pl",
       "logout-button",
       "delete-account-menu-item",
     ]);
@@ -108,7 +121,7 @@ describe("AppMenu", () => {
 
     fireEvent.press(getByTestId("app-menu-trigger"));
 
-    expect(queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(queryByText(t("native.settings.deleteOffline"))).toBeNull();
   });
 
   it("disables Delete account… while offline and explains why", () => {
@@ -119,7 +132,7 @@ describe("AppMenu", () => {
     fireEvent.press(getByTestId("app-menu-trigger"));
     const item = getByTestId("delete-account-menu-item");
     expect(isDisabled(item)).toBe(true);
-    expect(getByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeTruthy();
+    expect(getByText(t("native.settings.deleteOffline"))).toBeTruthy();
 
     fireEvent.press(item);
     // Invoke the Pressable's handler directly too, as a click that slipped past `disabled` would.
@@ -136,6 +149,52 @@ describe("AppMenu", () => {
     expect(getByTestId("app-menu")).toBeTruthy();
     // Sign out works offline.
     expect(isDisabled(getByTestId("logout-button"))).toBe(false);
+  });
+
+  describe("language", () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+      mockAuth.user = { id: "user-1" };
+    });
+
+    const checked = (utils: ReturnType<typeof renderMenu>) =>
+      ["system", "en", "pl"].filter(
+        (value) =>
+          utils.getByTestId(`language-option-${value}`).props.accessibilityState.selected === true,
+      );
+
+    it("applies a choice at once, closes, and saves it on the account", () => {
+      const utils = renderMenu();
+      fireEvent.press(utils.getByTestId("app-menu-trigger"));
+      expect(utils.getByText("Language")).toBeTruthy();
+      expect(checked(utils)).toEqual(["system"]);
+
+      fireEvent.press(utils.getByTestId("language-option-pl"));
+
+      expect(utils.queryByTestId("app-menu")).toBeNull();
+      expect(markLanguagePending).toHaveBeenCalledWith("user-1", "pl");
+      expect(saveAccountLanguage).toHaveBeenCalledWith("user-1", "pl");
+      fireEvent.press(utils.getByTestId("app-menu-trigger"));
+      expect(checked(utils)).toEqual(["pl"]);
+      expect(utils.getByText("Język")).toBeTruthy();
+      expect(utils.getByText("Usuń konto…")).toBeTruthy();
+      expect(utils.getByLabelText("Język: Polski")).toBeTruthy();
+    });
+
+    it("saves the Mac's own language for the system choice", () => {
+      setMacLanguages("pl-PL", "en-US");
+      const utils = renderMenu();
+      fireEvent.press(utils.getByTestId("app-menu-trigger"));
+      fireEvent.press(utils.getByTestId("language-option-system"));
+
+      expect(markLanguagePending).toHaveBeenCalledWith("user-1", "pl");
+    });
+
+    it("works while offline", () => {
+      const utils = renderMenu({ isOffline: true });
+      fireEvent.press(utils.getByTestId("app-menu-trigger"));
+      expect(isDisabled(utils.getByTestId("language-option-pl"))).toBe(false);
+    });
   });
 
   it("closes without choosing anything when the backdrop is clicked", () => {

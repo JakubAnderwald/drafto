@@ -1,3 +1,5 @@
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
+
 import { buildEditorTheme, EDITOR_TOOLBAR_HEIGHT, toolbarIconStates } from "@/lib/editor-theme";
 import { semanticDark, semanticLight } from "@/theme/tokens";
 
@@ -21,7 +23,7 @@ describe("PrimeTestLab 11035 S-02 buildEditorTheme (desktop)", () => {
     ["light", semanticLight, false],
     ["dark", semanticDark, true],
   ] as const)("pins the toolbar to one fixed-height row in %s mode", (_mode, semantic, isDark) => {
-    const { toolbar } = buildEditorTheme(semantic, isDark);
+    const { toolbar } = buildEditorTheme(semantic, isDark, englishNativeTranslator);
 
     const pinned = expect.objectContaining({
       flex: 0,
@@ -38,7 +40,7 @@ describe("PrimeTestLab 11035 S-02 buildEditorTheme (desktop)", () => {
   });
 
   it("keeps TenTap's dark link-bar styling, but not its dark WebView", () => {
-    const theme = buildEditorTheme(semanticDark, true);
+    const theme = buildEditorTheme(semanticDark, true, englishNativeTranslator);
 
     expect(theme.toolbar?.linkBarTheme?.doneButton).toEqual({ backgroundColor: "#0085FF" });
     expect(theme).not.toHaveProperty("webview");
@@ -51,7 +53,7 @@ describe("PrimeTestLab 11035 S-02 buildEditorTheme (desktop)", () => {
   ] as const)(
     "PrimeTestLab 11035 E2E draws the toolbar icons in the theme's text colours in %s mode",
     (_mode, semantic, isDark) => {
-      const { toolbar } = buildEditorTheme(semantic, isDark);
+      const { toolbar } = buildEditorTheme(semantic, isDark, englishNativeTranslator);
 
       // Available, active and disabled each have their own colour; TenTap's
       // grey (white in dark mode) icons are replaced.
@@ -66,8 +68,20 @@ describe("PrimeTestLab 11035 S-02 buildEditorTheme (desktop)", () => {
     // Stacked on a pale tint, it made every button look switched off while
     // the editor's state said none applied (a new note's empty document).
     expect(toolbarIconStates(semanticLight).iconWrapperDisabled).toEqual({ opacity: 1 });
-    expect(buildEditorTheme(semanticDark, true).toolbar?.iconWrapperDisabled).toEqual({
+    expect(
+      buildEditorTheme(semanticDark, true, englishNativeTranslator).toolbar?.iconWrapperDisabled,
+    ).toEqual({
       opacity: 1,
+    });
+  });
+
+  it("words the link bar in the user's language", () => {
+    const linkBar = buildEditorTheme(semanticLight, false, nativeTranslator("pl")).toolbar
+      ?.linkBarTheme;
+    expect(linkBar).toMatchObject({
+      hintText: "Wpisz adres URL...",
+      doneButtonLabel: "Wstaw",
+      closeButtonLabel: "Zamknij pole linku",
     });
   });
 });

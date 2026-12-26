@@ -1,13 +1,5 @@
-import { en } from "../i18n/messages/en";
 import { englishTranslator, type Translator } from "../i18n/translator";
 import type { AuthField } from "./credentials";
-
-export const INVALID_CREDENTIALS_MESSAGE = en["auth.invalidCredentials"];
-export const USER_ALREADY_EXISTS_MESSAGE = en["auth.userExists"];
-export const EMAIL_NOT_CONFIRMED_MESSAGE = en["auth.emailNotConfirmed"];
-export const AUTH_RATE_LIMITED_MESSAGE = en["auth.rateLimited"];
-export const WEAK_PASSWORD_MESSAGE = en["auth.weakPassword"];
-export const AUTH_GENERIC_ERROR_MESSAGE = en["errors.generic"];
 
 /** The parts of a Supabase `AuthError` (or any error) the copy depends on. */
 export interface AuthErrorLike {

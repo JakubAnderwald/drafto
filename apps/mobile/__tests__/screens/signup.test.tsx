@@ -2,15 +2,7 @@ import React from "react";
 import { KeyboardAvoidingView, AccessibilityInfo, Platform } from "react-native";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { useRouter } from "expo-router";
-import {
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  PASSWORD_REQUIRED_MESSAGE,
-  PASSWORD_TOO_SHORT_MESSAGE,
-  SIGNUP_CONFIRMATION_SENT,
-  SIGNUP_EMAIL_REDIRECT_URL,
-  USER_ALREADY_EXISTS_MESSAGE,
-} from "@drafto/shared";
+import { SIGNUP_EMAIL_REDIRECT_URL, englishTranslator, MIN_PASSWORD_LENGTH } from "@drafto/shared";
 
 import { render, fireEvent, waitFor } from "../helpers/test-utils";
 import SignupScreen from "../../app/(auth)/signup";
@@ -58,15 +50,19 @@ describe("SignupScreen", () => {
     );
 
     fireEvent.press(getByText("Sign up"));
-    expect(getByTestId("signup-email-input-error")).toHaveTextContent(EMAIL_REQUIRED_MESSAGE);
-    expect(getByTestId("signup-password-input-error")).toHaveTextContent(PASSWORD_REQUIRED_MESSAGE);
+    expect(getByTestId("signup-email-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.emailRequired"),
+    );
+    expect(getByTestId("signup-password-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.passwordRequired"),
+    );
 
     fireEvent.changeText(getByPlaceholderText("you@example.com"), "new@example.com");
     fireEvent.changeText(getByPlaceholderText("Min. 6 characters"), "12345");
     fireEvent.press(getByText("Sign up"));
     expect(queryByTestId("signup-email-input-error")).toBeNull();
     expect(getByTestId("signup-password-input-error")).toHaveTextContent(
-      PASSWORD_TOO_SHORT_MESSAGE,
+      englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
     );
 
     expect(mockSignUp).not.toHaveBeenCalled();
@@ -83,7 +79,9 @@ describe("SignupScreen", () => {
       fireEvent.press(getByText("Sign up"));
 
       expect(mockSignUp).not.toHaveBeenCalled();
-      expect(getByTestId("signup-email-input-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(getByTestId("signup-email-input-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
       expect(queryByTestId("signup-password-input-error")).toBeNull();
       // No top banner: the error belongs to the field.
       expect(queryByTestId("signup-error")).toBeNull();
@@ -96,9 +94,11 @@ describe("SignupScreen", () => {
       fireEvent.changeText(getByPlaceholderText("Min. 6 characters"), "abc");
       fireEvent.press(getByText("Sign up"));
 
-      expect(getByTestId("signup-email-input-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(getByTestId("signup-email-input-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
       expect(getByTestId("signup-password-input-error")).toHaveTextContent(
-        PASSWORD_TOO_SHORT_MESSAGE,
+        englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
       );
       expect(mockSignUp).not.toHaveBeenCalled();
     });
@@ -112,7 +112,9 @@ describe("SignupScreen", () => {
       const error = getByTestId("signup-email-input-error");
       expect(error.props.accessibilityRole).toBe("alert");
       expect(error.props.accessibilityLiveRegion).toBe("polite");
-      expect(getByTestId("signup-email-input").props.accessibilityHint).toBe(INVALID_EMAIL_MESSAGE);
+      expect(getByTestId("signup-email-input").props.accessibilityHint).toBe(
+        englishTranslator.t("auth.emailInvalid"),
+      );
     });
 
     it("PrimeTestLab 11035 M-02: clears a field's error once the user edits that field", () => {
@@ -145,7 +147,7 @@ describe("SignupScreen", () => {
 
       await waitFor(() => {
         expect(screen.getByTestId("signup-email-input-error")).toHaveTextContent(
-          INVALID_EMAIL_MESSAGE,
+          englishTranslator.t("auth.emailInvalid"),
         );
       });
       expect(screen.queryByText(/Unable to validate/)).toBeNull();
@@ -162,7 +164,9 @@ describe("SignupScreen", () => {
       fillAndSubmit(screen);
 
       await waitFor(() => {
-        expect(screen.getByTestId("signup-error")).toHaveTextContent(USER_ALREADY_EXISTS_MESSAGE);
+        expect(screen.getByTestId("signup-error")).toHaveTextContent(
+          englishTranslator.t("auth.userExists"),
+        );
       });
     });
   });
@@ -198,7 +202,7 @@ describe("SignupScreen", () => {
     });
     expect(getByText("Check Your Email")).toBeTruthy();
     expect(getByText("new@example.com")).toBeTruthy();
-    expect(getByText(SIGNUP_CONFIRMATION_SENT)).toBeTruthy();
+    expect(getByText(englishTranslator.t("auth.signupConfirmationSent"))).toBeTruthy();
     // The form is gone, so it cannot send a second email.
     expect(queryByText("Sign up")).toBeNull();
     expect(replace).not.toHaveBeenCalled();
@@ -221,7 +225,7 @@ describe("SignupScreen", () => {
     await waitFor(() => {
       expect(getByTestId("signup-check-email")).toBeTruthy();
     });
-    expect(getByText(SIGNUP_CONFIRMATION_SENT)).toBeTruthy();
+    expect(getByText(englishTranslator.t("auth.signupConfirmationSent"))).toBeTruthy();
   });
 
   it("leaves routing to the auth state change when sign-up returns a session", async () => {
@@ -335,13 +339,15 @@ describe("SignupScreen — VoiceOver announcements (PrimeTestLab 11035 review)",
 
     fillAndSubmit(screen);
     await waitFor(() => {
-      expect(screen.getByTestId("signup-error")).toHaveTextContent(USER_ALREADY_EXISTS_MESSAGE);
+      expect(screen.getByTestId("signup-error")).toHaveTextContent(
+        englishTranslator.t("auth.userExists"),
+      );
     });
-    expect(announced(USER_ALREADY_EXISTS_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.userExists"))).toBe(1);
 
     fireEvent.press(screen.getByText("Sign up"));
     await waitFor(() => {
-      expect(announced(USER_ALREADY_EXISTS_MESSAGE)).toBe(2);
+      expect(announced(englishTranslator.t("auth.userExists"))).toBe(2);
     });
   });
 });

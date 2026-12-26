@@ -1,4 +1,4 @@
-import type { Json, NoteRow } from "@drafto/shared";
+import { DEFAULT_NOTE_TITLE, type Json, type NoteRow } from "@drafto/shared";
 
 import { supabase } from "@/lib/supabase";
 
@@ -37,7 +37,7 @@ export async function createNote(
     .insert({
       user_id: userId,
       notebook_id: notebookId,
-      title: title ?? "Untitled",
+      title: title ?? DEFAULT_NOTE_TITLE,
     })
     .select()
     .single()

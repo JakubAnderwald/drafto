@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet } from "react-native";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
@@ -26,6 +27,7 @@ export function FindBar({
   onClose,
   focusSignal,
 }: FindBarProps) {
+  const { t } = useTranslation();
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const inputRef = useRef<TextInput>(null);
@@ -41,7 +43,11 @@ export function FindBar({
   // otherwise the UI shows "empty" while the engine highlights and enables nav.
   const hasQuery = query !== "";
   const disabled = match.total === 0;
-  const countLabel = !hasQuery ? "" : disabled ? "No results" : `${match.current}/${match.total}`;
+  const countLabel = !hasQuery
+    ? ""
+    : disabled
+      ? t("native.mac.findNoResults")
+      : `${match.current}/${match.total}`;
 
   return (
     <View style={styles.container}>
@@ -51,7 +57,7 @@ export function FindBar({
         style={styles.input}
         value={query}
         onChangeText={onChangeQuery}
-        placeholder="Find in note"
+        placeholder={t("native.mac.findPlaceholder")}
         placeholderTextColor={semantic.fgSubtle}
         autoCapitalize="none"
         autoCorrect={false}
@@ -72,9 +78,13 @@ export function FindBar({
           if (e.nativeEvent.key === "Escape") onClose();
         }}
       />
-      {countLabel !== "" && <Text style={styles.count}>{countLabel}</Text>}
+      {countLabel !== "" && (
+        <Text style={styles.count} numberOfLines={1}>
+          {countLabel}
+        </Text>
+      )}
       <Pressable
-        accessibilityLabel="Previous match"
+        accessibilityLabel={t("native.mac.findPrevious")}
         disabled={disabled}
         style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
         onPress={onPrev}
@@ -82,7 +92,7 @@ export function FindBar({
         <Text style={[styles.buttonText, disabled && styles.buttonTextDisabled]}>‹</Text>
       </Pressable>
       <Pressable
-        accessibilityLabel="Next match"
+        accessibilityLabel={t("native.mac.findNext")}
         disabled={disabled}
         style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
         onPress={onNext}
@@ -90,7 +100,7 @@ export function FindBar({
         <Text style={[styles.buttonText, disabled && styles.buttonTextDisabled]}>›</Text>
       </Pressable>
       <Pressable
-        accessibilityLabel="Close find"
+        accessibilityLabel={t("native.mac.findClose")}
         style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
         onPress={onClose}
       >
@@ -106,6 +116,8 @@ const createStyles = (semantic: SemanticColors) =>
       position: "absolute",
       top: spacing.md,
       right: spacing.md,
+      // Keeps the bar inside the editor at the window's minimum width: the field gives way.
+      maxWidth: "92%",
       flexDirection: "row",
       alignItems: "center",
       gap: spacing.xs,
@@ -127,7 +139,8 @@ const createStyles = (semantic: SemanticColors) =>
       color: semantic.fgSubtle,
     },
     input: {
-      minWidth: 160,
+      width: 160,
+      flexShrink: 1,
       fontSize: fontSizes.base,
       color: semantic.fg,
       paddingVertical: spacing["2xs"],

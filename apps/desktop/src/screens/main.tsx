@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from "react";
 import { View, StyleSheet } from "react-native";
+import { DEFAULT_NOTE_TITLE } from "@drafto/shared";
 
 import { useTheme } from "@/providers/theme-provider";
 import { useMenuActions } from "@/providers/menu-provider";
@@ -77,7 +78,7 @@ export function MainScreen() {
           n.remoteId = noteId;
           n.userId = user.id;
           n.notebookId = activeNotebookId;
-          n.title = "Untitled";
+          n.title = DEFAULT_NOTE_TITLE;
           n.content = null;
           n.contentText = null;
           n.isTrashed = false;

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  AUTH_GENERIC_ERROR_MESSAGE,
   appleDeletionNotice,
   buildAttachmentSizeCss,
   buildFileBlockSizeCss,
@@ -76,7 +75,7 @@ describe("shared copy in Polish", () => {
     const error = { message: "Database error saving new user" };
     expect(describeAuthError(error, polish).message).toBe("Coś poszło nie tak. Spróbuj ponownie.");
     expect(describeAuthError(error).message).toBe("Database error saving new user");
-    expect(describeAuthError(null).message).toBe(AUTH_GENERIC_ERROR_MESSAGE);
+    expect(describeAuthError(null).message).toBe(englishTranslator.t("errors.generic"));
   });
 
   it("describes sign-out and account deletion", () => {

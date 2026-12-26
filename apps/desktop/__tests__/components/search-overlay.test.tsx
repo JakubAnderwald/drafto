@@ -8,7 +8,7 @@ jest.mock("@/hooks/use-search", () => ({
 
 const mockUseSearch = useSearch as jest.Mock;
 
-import { render, screen, fireEvent } from "../helpers/test-utils";
+import { render, screen, fireEvent, setMacLanguages } from "../helpers/test-utils";
 import { SearchOverlay } from "@/components/search/search-overlay";
 
 const defaultProps = {
@@ -143,5 +143,22 @@ describe("SearchOverlay", () => {
 
     expect(onSelectNote).toHaveBeenCalledWith("note-1");
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("shows the reason a search failed in English, and our own text in Polish", () => {
+    mockUseSearch.mockReturnValue({ results: [], loading: false, error: "no such column" });
+    const search = () => {
+      const utils = render(<SearchOverlay {...defaultProps} />);
+      fireEvent.changeText(utils.getByPlaceholderText(/notes|notatek/), "plan");
+      return utils;
+    };
+    const english = search();
+    expect(english.getByText("no such column")).toBeTruthy();
+    english.unmount();
+
+    setMacLanguages("pl-PL");
+    const polish = search();
+    expect(polish.getByPlaceholderText("Szukaj notatek...")).toBeTruthy();
+    expect(polish.getByText("Wyszukiwanie nie powiodło się — spróbuj ponownie")).toBeTruthy();
   });
 });

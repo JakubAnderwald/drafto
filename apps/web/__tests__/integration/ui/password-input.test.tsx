@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 
@@ -20,7 +20,7 @@ describe("PasswordInput", () => {
     renderField();
 
     expect(screen.getByLabelText("Password")).toHaveAttribute("type", "password");
-    const toggle = screen.getByRole("button", { name: PASSWORD_VISIBILITY_LABELS.show });
+    const toggle = screen.getByRole("button", { name: englishTranslator.t("auth.showPassword") });
     expect(toggle).toHaveAttribute("aria-controls", "pw");
     expect(toggle).toHaveAttribute("data-testid", "pw-toggle");
     expect(toggle.querySelector('[data-icon="eye"]')).not.toBeNull();
@@ -32,7 +32,7 @@ describe("PasswordInput", () => {
 
     await user.click(screen.getByRole("button", { name: "Show password" }));
     expect(screen.getByLabelText("Password")).toHaveAttribute("type", "text");
-    const hide = screen.getByRole("button", { name: PASSWORD_VISIBILITY_LABELS.hide });
+    const hide = screen.getByRole("button", { name: englishTranslator.t("auth.hidePassword") });
     expect(hide.querySelector('[data-icon="eye-off"]')).not.toBeNull();
 
     await user.click(hide);

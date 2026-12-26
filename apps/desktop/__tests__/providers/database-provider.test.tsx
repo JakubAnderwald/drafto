@@ -23,8 +23,9 @@ import {
   fetchStorageUsage,
 } from "@/lib/data";
 import type { UploadResult } from "@/lib/data";
-import { resetStorageFullAlert, STORAGE_FULL_ALERT_TITLE } from "@/lib/storage-full-alert";
-import { CONTENT_FULL_ALERT_TITLE } from "@/lib/content-full-alert";
+import { nativeTranslator } from "@drafto/shared/i18n/native";
+import { LanguageProvider, useLanguage } from "@/providers/language-provider";
+import { resetStorageFullAlert } from "@/lib/storage-full-alert";
 import { useAuth } from "@/providers/auth-provider";
 import {
   AUTO_SYNC_DEBOUNCE_MS,
@@ -1035,7 +1036,7 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     await waitFor(() =>
       expect(Alert.alert).toHaveBeenCalledWith(
-        STORAGE_FULL_ALERT_TITLE,
+        "Storage Full",
         storageFullMessage(usage.usedBytes, usage.quotaBytes),
       ),
     );
@@ -1049,7 +1050,7 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     await waitFor(() =>
       expect(Alert.alert).toHaveBeenCalledWith(
-        STORAGE_FULL_ALERT_TITLE,
+        "Storage Full",
         storageFullMessage(undefined, undefined),
       ),
     );
@@ -1071,7 +1072,7 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     expect(Alert.alert).toHaveBeenCalledTimes(1);
     expect(Alert.alert).toHaveBeenCalledWith(
-      STORAGE_FULL_ALERT_TITLE,
+      "Storage Full",
       storageFullMessage(undefined, undefined),
     );
   });
@@ -1140,7 +1141,7 @@ describe("DatabaseProvider notes refused for the content quota (ADR 0090)", () =
     await waitFor(() => expect(result.current.isContentFull).toBe(true));
     await waitFor(() => expect(result.current.isSyncing).toBe(false));
     expect(result.current.lastSyncError).toBe(message);
-    expect(Alert.alert).toHaveBeenCalledWith(CONTENT_FULL_ALERT_TITLE, message);
+    expect(Alert.alert).toHaveBeenCalledWith("Notes Full", message);
 
     await act(async () => {
       await result.current.sync();
@@ -1153,6 +1154,39 @@ describe("DatabaseProvider notes refused for the content quota (ADR 0090)", () =
     });
     expect(result.current.isContentFull).toBe(false);
     expect(result.current.lastSyncError).toBeNull();
+  });
+
+  it("alerts in the language chosen since launch, and a new language starts no sync", async () => {
+    let choose: ReturnType<typeof useLanguage>["setPreference"] = () => "en";
+    const { result } = renderHook(
+      () => {
+        choose = useLanguage().setPreference;
+        return useDatabase();
+      },
+      {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <LanguageProvider>
+            <DatabaseProvider>{children}</DatabaseProvider>
+          </LanguageProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(mockSyncDatabase).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.isSyncing).toBe(false));
+    const syncs = mockSyncDatabase.mock.calls.length;
+
+    act(() => void choose("pl"));
+    await flushEffects();
+    expect(mockSyncDatabase).toHaveBeenCalledTimes(syncs);
+
+    mockSyncDatabase.mockResolvedValue(REFUSED);
+    await act(async () => {
+      await result.current.sync();
+    });
+    expect(Alert.alert).toHaveBeenCalledWith(
+      "Brak miejsca na notatki",
+      contentFullMessage(FULL.usedBytes, FULL.quotaBytes, nativeTranslator("pl")),
+    );
   });
 
   it("an unrelated failure after a refusal reads as a sync failure, not notes full", async () => {

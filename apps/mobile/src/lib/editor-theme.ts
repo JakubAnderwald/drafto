@@ -4,7 +4,7 @@ import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 import type { SemanticColors } from "@/theme/tokens";
 
-// Mirrored in apps/desktop/src/lib/editor-theme.ts, except the link bar's translated texts.
+// Mirrored in apps/desktop/src/lib/editor-theme.ts.
 
 /** TenTap's toolbar row height (its RichText assumes 44 too). */
 export const EDITOR_TOOLBAR_HEIGHT = 44;

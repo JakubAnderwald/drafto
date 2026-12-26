@@ -3,16 +3,13 @@ import { StyleSheet, View } from "react-native";
 import { RichText, Toolbar } from "@10play/tentap-editor";
 import type { EditorBridge } from "@10play/tentap-editor";
 import type { WebViewMessageEvent } from "react-native-webview";
+import { translateToolbarItems } from "@drafto/shared/i18n/toolbar-labels";
 
 import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { EDITOR_WEBVIEW_FILE_ACCESS_PROPS } from "@/lib/editor-webview";
 import { useEditorPage } from "@/hooks/use-editor-page";
-import {
-  NOTE_HEADING_ITEMS,
-  NOTE_TOOLBAR_ITEMS,
-  translateToolbarItems,
-} from "@/components/editor/toolbar-items";
+import { NOTE_HEADING_ITEMS, NOTE_TOOLBAR_ITEMS } from "@/components/editor/toolbar-items";
 
 interface NoteEditorProps {
   editor: EditorBridge;

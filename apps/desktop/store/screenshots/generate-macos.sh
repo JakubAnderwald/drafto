@@ -41,6 +41,8 @@ WIN_H=900
 source "$REPO_ROOT/scripts/lib/app-review-account.sh"
 # shellcheck source=../../e2e/lib/ax-helpers.sh
 source "$DESKTOP_DIR/e2e/lib/ax-helpers.sh"
+# shellcheck source=../../e2e/lib/app-language.sh
+source "$DESKTOP_DIR/e2e/lib/app-language.sh"
 
 command -v cliclick > /dev/null || {
   echo "Error: cliclick is required (brew install cliclick)." >&2
@@ -93,13 +95,13 @@ if [[ "$session_state" == *'"CGSSessionScreenIsLocked"=Yes'* ]]; then
 fi
 
 echo "→ Launching $APP"
-open -a "$APP"
+open_drafto_in_english "$APP"
 sleep 3
 # A window closed with its red button doesn't come back on activate; relaunch.
 if [ "$(osascript -e 'tell application "System Events" to count windows of process "Drafto"')" = 0 ]; then
   osascript -e 'tell application "Drafto" to quit'
   sleep 3
-  open -a "$APP"
+  open_drafto_in_english "$APP"
   sleep 3
 fi
 osascript -e 'tell application "Drafto" to activate'
@@ -107,6 +109,11 @@ for _ in $(seq 1 60); do
   has_element "Log in" || has_element "App menu" && break
   sleep 0.5
 done
+
+if ! drafto_is_english; then
+  echo "Error: $DRAFTO_ENGLISH_HINT" >&2
+  exit 1
+fi
 
 echo "→ Light appearance"
 osascript -e '

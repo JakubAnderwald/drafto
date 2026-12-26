@@ -21,14 +21,17 @@ import {
   serializeEditorContent,
   serializeLoadedDoc,
   toEditorDoc,
+  toStoredTitle,
+  toTitleInputValue,
   withResolveTimeout,
   withTimeout,
 } from "@drafto/shared";
-import type { ContentBaseline, TipTapDoc, TipTapNode } from "@drafto/shared";
+import type { ContentBaseline, PlainMessageKey, TipTapDoc, TipTapNode } from "@drafto/shared";
 import { localAttachmentSrcFor, resolveAttachmentSrc } from "@/lib/data";
 import { editorWebViewBaseUrl } from "@/lib/editor-webview";
 import { buildEditorTheme } from "@/lib/editor-theme";
 import { useImageRenderStatus } from "@/hooks/use-image-render-status";
+import { useTranslation } from "@/hooks/use-translation";
 import { colors, fontFamily, fontSizes, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -53,12 +56,15 @@ import {
   resolveImageUrlsOrFallback,
 } from "@/components/notes/note-content-loader";
 
+/** Its own tag: TenTap's placeholder stylesheet, which this adds to, is tagged "placeholder". */
+const PLACEHOLDER_CSS_TAG = "placeholder-text";
+
 type SaveStatusKey = "saving" | "saved" | "error";
 
-const saveStatusConfig: Record<SaveStatusKey, { label: string; variant: BadgeVariant }> = {
-  saving: { label: "Saving", variant: "warning" },
-  saved: { label: "Saved", variant: "success" },
-  error: { label: "Error", variant: "error" },
+const saveStatusConfig: Record<SaveStatusKey, { label: PlainMessageKey; variant: BadgeVariant }> = {
+  saving: { label: "editor.statusSaving", variant: "warning" },
+  saved: { label: "editor.statusSaved", variant: "success" },
+  error: { label: "editor.statusError", variant: "error" },
 };
 
 // Autosave payloads carry the noteId of the note that was being edited when the
@@ -139,10 +145,15 @@ interface NoteEditorPanelProps {
 
 export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
   const { note, loading } = useNote(noteId);
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic, isDark } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // Memoised: TenTap re-merges its theme whenever this object changes.
-  const editorTheme = useMemo(() => buildEditorTheme(semantic, isDark), [semantic, isDark]);
+  const editorTheme = useMemo(
+    () => buildEditorTheme(semantic, isDark, i18n),
+    [semantic, isDark, i18n],
+  );
 
   const [title, setTitle] = useState("");
 
@@ -175,17 +186,16 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
   // Both save handlers resolve false when they wrote nothing, so the status
   // badge stays clear instead of reporting "Saved" for a skipped save.
   const handleSaveTitle = useCallback(async (payload: TitleSavePayload): Promise<boolean> => {
-    // Don't persist an empty/whitespace title over a real one (a transient clear,
-    // or a flush firing mid-edit).
-    if (!payload.title.trim()) return false;
+    // A cleared field means "untitled", stored as the default title, as on web and mobile.
+    const title = payload.title.trim() ? payload.title : toStoredTitle("");
     const record = await database.get<Note>("notes").find(payload.noteId);
     return database.write(async () => {
       // WatermelonDB bumps updated_at on every update, so an unchanged title
       // (e.g. an edit reverted before the debounce fired) must not be written
       // (issue #654). Compared inside the writer, so earlier writes have landed.
-      if (record.title === payload.title) return false;
+      if (record.title === title) return false;
       await record.update((n) => {
-        n.title = payload.title;
+        n.title = title;
       });
       return true;
     });
@@ -302,6 +312,16 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
     editorRef.current?.injectCSS(attachmentSizeCss, ATTACHMENT_SIZES_CSS_TAG);
   }, [attachmentSizeCss]);
 
+  // An empty note's placeholder, which TenTap writes in English. TenTap's setPlaceholder
+  // changes the attribute its stylesheet reads, but WebKit keeps drawing the old text.
+  const editorPlaceholder = t("native.editor.placeholder");
+  useEffect(() => {
+    editorRef.current?.injectCSS(
+      `.is-editor-empty:first-child::before { content: ${JSON.stringify(editorPlaceholder)}; }`,
+      PLACEHOLDER_CSS_TAG,
+    );
+  }, [editorPlaceholder]);
+
   // Whether each image in the note rendered (ADR-0086), for screen readers and
   // the E2E checks. Reached through a ref by the load effect, which must not
   // depend on it.
@@ -359,7 +379,7 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
       loadedNoteIdRef.current = null; // gate autosave until setContent completes
       setContentLoading(true); // overlay the editor until setContent() lands
       setLoadFailed(false);
-      setTitle(note.title || "");
+      setTitle(toTitleInputValue(note.title));
 
       const storedContent = note.content;
       const rawContent = storedContent || "";
@@ -655,20 +675,24 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
               style={styles.titleInput}
               value={title}
               onChangeText={handleTitleChange}
-              placeholder="Untitled"
+              placeholder={t("notes.untitled")}
               placeholderTextColor={semantic.fgSubtle}
             />
-            {statusConfig && <Badge variant={statusConfig.variant} label={statusConfig.label} />}
+            {statusConfig && <Badge variant={statusConfig.variant} label={t(statusConfig.label)} />}
           </View>
 
           <View style={styles.metadataRow}>
             <View style={styles.metadataItem}>
               <CalendarIcon size={14} color={semantic.fgSubtle} />
-              <Text style={styles.metadataText}>Created {formatRelativeTime(note.createdAt)}</Text>
+              <Text style={styles.metadataText}>
+                {t("editor.created", { time: formatRelativeTime(note.createdAt, { i18n }) })}
+              </Text>
             </View>
             <View style={styles.metadataItem}>
               <ClockIcon size={14} color={semantic.fgSubtle} />
-              <Text style={styles.metadataText}>Modified {formatRelativeTime(note.updatedAt)}</Text>
+              <Text style={styles.metadataText}>
+                {t("editor.modified", { time: formatRelativeTime(note.updatedAt, { i18n }) })}
+              </Text>
             </View>
           </View>
         </View>
@@ -696,8 +720,8 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
         <View style={styles.overlay}>
           <EmptyState
             icon="✏️"
-            title="Select a note"
-            subtitle="Choose a note from the list to start editing"
+            title={t("notes.select")}
+            subtitle={t("native.mac.selectNoteHint")}
           />
         </View>
       )}
@@ -710,7 +734,11 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
 
       {noteId && !loading && !note && (
         <View style={styles.overlay}>
-          <EmptyState icon="🔍" title="Note not found" subtitle="This note may have been deleted" />
+          <EmptyState
+            icon="🔍"
+            title={t("errors.noteNotFound")}
+            subtitle={t("native.mac.noteNotFoundHint")}
+          />
         </View>
       )}
 
@@ -718,8 +746,8 @@ export function NoteEditorPanel({ noteId, findSignal }: NoteEditorPanelProps) {
         <View style={styles.overlay}>
           <EmptyState
             icon="⚠️"
-            title="Couldn't load this note"
-            subtitle="Switch away and back to retry"
+            title={t("native.mac.noteLoadFailed")}
+            subtitle={t("native.mac.noteLoadFailedHint")}
           />
         </View>
       )}
@@ -769,8 +797,11 @@ const createStyles = (semantic: SemanticColors) =>
     },
     metadataRow: {
       flexDirection: "row",
+      // Both dates don't fit side by side in every language at the window's minimum width.
+      flexWrap: "wrap",
       alignItems: "center",
-      gap: spacing.lg,
+      columnGap: spacing.lg,
+      rowGap: spacing["2xs"],
       marginTop: spacing.sm,
     },
     metadataItem: {

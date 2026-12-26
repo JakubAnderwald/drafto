@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { View, Text, Pressable, StyleSheet, ActivityIndicator, Alert } from "react-native";
 import { storageFullMessage, wouldExceedQuota } from "@drafto/shared";
+import { errorText } from "@drafto/shared/i18n/user-message";
 
 import {
   discardRefusedAttachment,
@@ -9,11 +10,11 @@ import {
   pickDocument,
   queueAttachment,
 } from "@/lib/data";
-import { STORAGE_FULL_ALERT_TITLE } from "@/lib/storage-full-alert";
 import { useAuth } from "@/providers/auth-provider";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { useNetworkStatus } from "@/hooks/use-network-status";
+import { useTranslation } from "@/hooks/use-translation";
 import { fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import type { Attachment } from "@/db";
@@ -27,6 +28,8 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
   const { user } = useAuth();
   const { sync } = useDatabase();
   const { isConnected } = useNetworkStatus();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [uploading, setUploading] = useState(false);
@@ -46,8 +49,8 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
         const usage = await fetchStorageUsage();
         if (usage && wouldExceedQuota(usage, file.fileSize)) {
           Alert.alert(
-            STORAGE_FULL_ALERT_TITLE,
-            storageFullMessage(usage.usedBytes, usage.quotaBytes),
+            t("native.mac.storageFullTitle"),
+            storageFullMessage(usage.usedBytes, usage.quotaBytes, i18n),
           );
           return;
         }
@@ -72,8 +75,10 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
 
       onAttachmentReady?.(attachment);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to attach file";
-      Alert.alert("Attachment Error", message);
+      Alert.alert(
+        t("native.mac.attachmentErrorTitle"),
+        errorText(err, "native.attachment.failed", i18n),
+      );
     } finally {
       setUploading(false);
     }
@@ -83,7 +88,7 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
     return (
       <View style={styles.container}>
         <ActivityIndicator size="small" color={semantic.accentSubtleText} />
-        <Text style={styles.uploadingText}>Saving...</Text>
+        <Text style={styles.uploadingText}>{t("native.notes.saving")}</Text>
       </View>
     );
   }
@@ -93,20 +98,20 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
       <Pressable
         style={styles.button}
         onPress={() => handlePick(pickImage)}
-        accessibilityLabel="Attach image"
+        accessibilityLabel={t("native.attachment.addImage")}
         accessibilityRole="button"
       >
         <Text style={styles.buttonIcon}>🖼</Text>
-        <Text style={styles.buttonText}>Image</Text>
+        <Text style={styles.buttonText}>{t("native.attachment.image")}</Text>
       </Pressable>
       <Pressable
         style={styles.button}
         onPress={() => handlePick(pickDocument)}
-        accessibilityLabel="Attach file"
+        accessibilityLabel={t("native.attachment.addFile")}
         accessibilityRole="button"
       >
         <Text style={styles.buttonIcon}>📎</Text>
-        <Text style={styles.buttonText}>File</Text>
+        <Text style={styles.buttonText}>{t("native.attachment.file")}</Text>
       </Pressable>
     </View>
   );

@@ -12,7 +12,7 @@ import {
   type TipTapNode,
 } from "@drafto/shared";
 
-import { render, fireEvent, act } from "../../helpers/test-utils";
+import { render, fireEvent, act, setMacLanguages } from "../../helpers/test-utils";
 import { jsonbReordered } from "../../helpers/jsonb";
 import { findSearchJS, findStepJS } from "@/components/editor/find-engine";
 import { NoteEditorPanel } from "@/components/notes/note-editor-panel";
@@ -527,6 +527,30 @@ describe("NoteEditorPanel — no writes from merely opening a note (#654)", () =
     expect(writes(note)).toBe(1);
     expect(note.title).toBe("Renamed");
     expect(note.content).toBe(webAuthoredContent("Hello"));
+  });
+
+  it("shows an untitled note with an empty title field, and writes nothing until it gets one", async () => {
+    const note = createRecord("a", "Untitled", webAuthoredContent("Hello"));
+    const { getByPlaceholderText } = renderPanel("a");
+    await flushAsync(DEBOUNCE_MS * 2);
+
+    expect(getByPlaceholderText("Untitled").props.value).toBe("");
+    fireEvent.changeText(getByPlaceholderText("Untitled"), "");
+    await flushAsync(DEBOUNCE_MS * 2);
+    expect(writes(note)).toBe(0);
+    expect(note.title).toBe("Untitled");
+  });
+
+  it("stores a cleared title as the default one, so the note is untitled everywhere", async () => {
+    const note = createRecord("a", "Groceries", webAuthoredContent("Hello"));
+    const { getByPlaceholderText } = renderPanel("a");
+    await flushAsync();
+
+    fireEvent.changeText(getByPlaceholderText("Untitled"), "");
+    await flushAsync(DEBOUNCE_MS * 2);
+
+    expect(note.title).toBe("Untitled");
+    expect(writes(note)).toBe(1);
   });
 
   it("a title change event carrying the unchanged title writes nothing", async () => {
@@ -1061,6 +1085,18 @@ describe("NoteEditorPanel — PrimeTestLab 11035 toolbar and file cards", () => 
     };
     expect(options.theme?.toolbar?.toolbarBody).toEqual(
       expect.objectContaining({ flex: 0, height: 44 }),
+    );
+  });
+
+  it("writes an empty note's placeholder in Polish on a Polish Mac", async () => {
+    setMacLanguages("pl-PL");
+    createRecord("a", "Report", null);
+    renderPanel("a");
+    await flushAsync();
+
+    expect(web.bridge.injectCSS).toHaveBeenCalledWith(
+      '.is-editor-empty:first-child::before { content: "Napisz coś…"; }',
+      "placeholder-text",
     );
   });
 

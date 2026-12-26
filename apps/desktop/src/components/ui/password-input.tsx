@@ -1,10 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { TextInput } from "react-native";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
 
 import { IconButton } from "@/components/ui/icon-button";
 import { EyeIcon } from "@/components/ui/icons/eye-icon";
 import { Input, type InputProps } from "@/components/ui/input";
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 
 export type PasswordInputProps = Omit<InputProps, "secureTextEntry" | "rightIcon">;
@@ -32,6 +32,7 @@ export const PasswordInput = forwardRef<TextInput, PasswordInputProps>(function 
   { testID, editable, value, onFocus, onBlur, ...props },
   ref,
 ) {
+  const { t } = useTranslation();
   const { semantic } = useTheme();
   const [visible, setVisible] = useState(false);
   const inputRef = useRef<TextInput | null>(null);
@@ -74,9 +75,7 @@ export const PasswordInput = forwardRef<TextInput, PasswordInputProps>(function 
         <IconButton
           onPress={toggle}
           disabled={editable === false}
-          accessibilityLabel={
-            visible ? PASSWORD_VISIBILITY_LABELS.hide : PASSWORD_VISIBILITY_LABELS.show
-          }
+          accessibilityLabel={visible ? t("auth.hidePassword") : t("auth.showPassword")}
           testID={testID ? `${testID}-toggle` : undefined}
           size={24}
         >

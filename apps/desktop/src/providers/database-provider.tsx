@@ -6,6 +6,7 @@ import { hasUnsyncedChanges } from "@nozbe/watermelondb/sync";
 import NetInfo from "@react-native-community/netinfo";
 import { contentFullMessage, hasLocalEdit, storageFullMessage } from "@drafto/shared";
 import type { StorageUsage } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 import { database } from "@/db";
 import { markAppOpened } from "@/db/activity-days";
@@ -19,6 +20,7 @@ import {
   prefetchAttachmentImages,
 } from "@/lib/data";
 import type { UploadResult } from "@/lib/data";
+import { useTranslation } from "@/hooks/use-translation";
 import { measureAsync } from "@/lib/performance";
 import { showContentFullAlert } from "@/lib/content-full-alert";
 import { showStorageFullAlert } from "@/lib/storage-full-alert";
@@ -104,14 +106,23 @@ async function readStorageUsageWithin(timeoutMs: number): Promise<StorageUsage |
  * attachments stay "quota_exceeded" and are never retried, so this fires once per refusal.
  * The session can end while the usage is read, and a stale pass reports nothing.
  */
-async function reportStorageFull(isCurrentSession: () => boolean): Promise<void> {
+async function reportStorageFull(
+  isCurrentSession: () => boolean,
+  i18n: NativeTranslator,
+): Promise<void> {
   const usage = await readStorageUsageWithin(STORAGE_FULL_USAGE_TIMEOUT_MS);
   if (!isCurrentSession()) return;
-  showStorageFullAlert(storageFullMessage(usage?.usedBytes, usage?.quotaBytes));
+  showStorageFullAlert(storageFullMessage(usage?.usedBytes, usage?.quotaBytes, i18n), i18n);
 }
 
 export function DatabaseProvider({ children }: { children: React.ReactNode }) {
   const { user, isApproved } = useAuth();
+  // Read through a ref: a new `sync` would run the identity check and a full sync again.
+  const i18n = useTranslation();
+  const i18nRef = useRef(i18n);
+  useEffect(() => {
+    i18nRef.current = i18n;
+  }, [i18n]);
   const userId = user?.id ?? null;
   const inFlightSyncRef = useRef<Promise<void> | null>(null);
   // Bumped when the signed-in user (or their approval) changes. A run started
@@ -235,9 +246,10 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
           const message = contentFullMessage(
             result.contentUsage?.usedBytes,
             result.contentUsage?.quotaBytes,
+            i18nRef.current,
           );
           setLastSyncError(message);
-          if (!contentFullRef.current) showContentFullAlert(message);
+          if (!contentFullRef.current) showContentFullAlert(message, i18nRef.current);
           contentFullRef.current = true;
           setIsContentFull(true);
         } else {
@@ -259,7 +271,7 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
         const { uploaded } = uploads;
         // Desktop has no toast, so a quota refusal is an alert. Not awaited: reading
         // the usage for its message must not hold up the pass.
-        if (uploads.storageFull > 0) void reportStorageFull(isCurrentSession);
+        if (uploads.storageFull > 0) void reportStorageFull(isCurrentSession, i18nRef.current);
 
         const pending = await checkPendingChanges();
         // The session can end during any await; a stale pass reports nothing.

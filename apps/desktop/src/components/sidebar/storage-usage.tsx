@@ -9,6 +9,7 @@ import {
 import type { StorageUsage, StorageUsageTone } from "@drafto/shared";
 
 import { useContentUsage, useStorageUsage } from "@/hooks/use-storage-usage";
+import { useTranslation } from "@/hooks/use-translation";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { colors, fontFamily, fontSizes, radii, spacing } from "@/theme/tokens";
@@ -27,15 +28,12 @@ type Styles = ReturnType<typeof createStyles>;
  * Nothing until a reading arrives, or when none can be made.
  */
 function ContentUsageLine({ usage, styles }: { usage: StorageUsage | null; styles: Styles }) {
+  const i18n = useTranslation();
   if (!usage) return null;
   const tone = storageUsageTone(usage);
   return (
-    <Text
-      testID="content-usage"
-      style={[styles.label, tone === "danger" && styles.labelDanger]}
-      numberOfLines={1}
-    >
-      {formatContentUsage(usage.usedBytes, usage.quotaBytes)}
+    <Text testID="content-usage" style={[styles.label, tone === "danger" && styles.labelDanger]}>
+      {formatContentUsage(usage.usedBytes, usage.quotaBytes, i18n)}
     </Text>
   );
 }
@@ -50,6 +48,7 @@ export function StorageUsageMeter() {
   const { usage, refresh } = useStorageUsage();
   const { usage: contentUsage, refresh: refreshContent } = useContentUsage();
   const { isSyncing } = useDatabase();
+  const i18n = useTranslation();
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
@@ -71,16 +70,14 @@ export function StorageUsageMeter() {
     ) : null;
   }
 
-  const label = formatStorageUsage(usage.usedBytes, usage.quotaBytes);
+  const label = formatStorageUsage(usage.usedBytes, usage.quotaBytes, i18n);
   const ratio = storageUsageRatio(usage);
   const tone = storageUsageTone(usage);
   const filled = ratio === null ? 0 : Math.min(Math.max(ratio, 0), 1);
 
   return (
     <View testID="storage-usage" style={styles.container}>
-      <Text style={[styles.label, tone === "danger" && styles.labelDanger]} numberOfLines={1}>
-        {label}
-      </Text>
+      <Text style={[styles.label, tone === "danger" && styles.labelDanger]}>{label}</Text>
       {ratio !== null ? (
         <View
           testID="storage-usage-bar"

@@ -4,7 +4,7 @@ import { Q } from "@nozbe/watermelondb";
 import {
   MAX_FILE_SIZE,
   BUCKET_NAME,
-  FILE_TOO_LARGE_MESSAGE,
+  MAX_FILE_SIZE_MB,
   StorageQuotaError,
   buildAttachmentStoragePath,
   isCacheableAttachment,
@@ -14,6 +14,7 @@ import {
   wouldExceedQuota,
 } from "@drafto/shared";
 import type { StorageUsage } from "@drafto/shared";
+import { LocalizedError } from "@drafto/shared/i18n/user-message";
 
 import { database, Attachment } from "@/db";
 import { supabase } from "@/lib/supabase";
@@ -112,7 +113,7 @@ export async function queueAttachment(
   file: PickedFile,
 ): Promise<Attachment> {
   if (file.fileSize > MAX_FILE_SIZE) {
-    throw new Error(FILE_TOO_LARGE_MESSAGE);
+    throw new LocalizedError(({ t }) => t("errors.fileTooLarge", { limit: MAX_FILE_SIZE_MB }));
   }
 
   // The key gets a unique suffix so two files with the same (sanitized) name on

@@ -1,13 +1,12 @@
-import { updateUserData } from "@/lib/update-user-data";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-jest.mock("@/lib/supabase", () => ({
-  supabaseUrl: "https://project.supabase.co",
-  supabaseAnonKey: "anon",
-}));
+import { updateUserData } from "../src/auth/update-user-data";
+
+const project = { url: "https://project.supabase.co", anonKey: "anon" };
 
 describe("updateUserData", () => {
   const realFetch = globalThis.fetch;
-  const fetchMock = jest.fn();
+  const fetchMock = vi.fn();
 
   beforeEach(() => {
     fetchMock.mockReset();
@@ -15,12 +14,12 @@ describe("updateUserData", () => {
   });
   afterEach(() => {
     globalThis.fetch = realFetch;
-    jest.useRealTimers();
+    vi.useRealTimers();
   });
 
   it("sends the metadata as the given user", async () => {
     fetchMock.mockResolvedValue({ ok: true });
-    await updateUserData("token", { drafto_lang: "pl" });
+    await updateUserData(project, "token", { drafto_lang: "pl" });
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://project.supabase.co/auth/v1/user");
@@ -33,19 +32,19 @@ describe("updateUserData", () => {
 
   it("throws when Supabase refuses", async () => {
     fetchMock.mockResolvedValue({ ok: false, status: 401 });
-    await expect(updateUserData("token", {})).rejects.toThrow("HTTP 401");
+    await expect(updateUserData(project, "token", {})).rejects.toThrow("HTTP 401");
   });
 
   it("gives up on a request that hangs", async () => {
-    jest.useFakeTimers();
+    vi.useFakeTimers();
     fetchMock.mockImplementation(
       (_url, { signal }) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(new Error("aborted")));
         }),
     );
-    const update = expect(updateUserData("token", {})).rejects.toThrow("aborted");
-    jest.advanceTimersByTime(15_000);
+    const update = expect(updateUserData(project, "token", {})).rejects.toThrow("aborted");
+    vi.advanceTimersByTime(15_000);
     await update;
   });
 });

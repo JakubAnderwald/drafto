@@ -13,13 +13,7 @@ import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/
 import LoginScreen from "../../app/(auth)/login";
 import { layout } from "@/theme/tokens";
 import { OfflineBannerHeightContext } from "@/hooks/use-offline-banner-height";
-import {
-  ACCOUNT_DELETED_MESSAGE,
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_CREDENTIALS_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  PASSWORD_REQUIRED_MESSAGE,
-} from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 import {
   clearAuthCallbackError,
   getAuthCallbackError,
@@ -61,8 +55,12 @@ describe("LoginScreen", () => {
 
     fireEvent.press(getByText("Log in"));
 
-    expect(getByTestId("email-input-error")).toHaveTextContent(EMAIL_REQUIRED_MESSAGE);
-    expect(getByTestId("password-input-error")).toHaveTextContent(PASSWORD_REQUIRED_MESSAGE);
+    expect(getByTestId("email-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.emailRequired"),
+    );
+    expect(getByTestId("password-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.passwordRequired"),
+    );
     expect(mockSignInWithPassword).not.toHaveBeenCalled();
   });
 
@@ -74,7 +72,9 @@ describe("LoginScreen", () => {
     fireEvent.press(getByText("Log in"));
 
     expect(mockSignInWithPassword).not.toHaveBeenCalled();
-    expect(getByTestId("email-input-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+    expect(getByTestId("email-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.emailInvalid"),
+    );
     // Log-in never checks a password's length: older accounts may have shorter ones.
     expect(queryByTestId("password-input-error")).toBeNull();
     expect(queryByTestId("login-error")).toBeNull();
@@ -95,7 +95,9 @@ describe("LoginScreen", () => {
     fireEvent.press(getByText("Log in"));
 
     await waitFor(() => {
-      expect(getByTestId("email-input-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(getByTestId("email-input-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
     });
     expect(queryByText(/Unable to validate/)).toBeNull();
   });
@@ -129,7 +131,7 @@ describe("LoginScreen", () => {
     fireEvent.press(getByText("Log in"));
 
     await waitFor(() => {
-      expect(getByText(INVALID_CREDENTIALS_MESSAGE)).toBeTruthy();
+      expect(getByText(englishTranslator.t("auth.invalidCredentials"))).toBeTruthy();
     });
   });
 
@@ -180,7 +182,7 @@ describe("LoginScreen", () => {
       const { queryByTestId, queryByText } = render(<LoginScreen />);
 
       expect(queryByTestId("account-deleted-notice")).toBeNull();
-      expect(queryByText(ACCOUNT_DELETED_MESSAGE)).toBeNull();
+      expect(queryByText(englishTranslator.t("auth.accountDeleted"))).toBeNull();
     });
 
     it("confirms a deletion that finished before the screen mounted", () => {
@@ -191,7 +193,7 @@ describe("LoginScreen", () => {
       const { getByTestId, getByText } = render(<LoginScreen />);
 
       expect(getByTestId("account-deleted-notice")).toBeTruthy();
-      expect(getByText(ACCOUNT_DELETED_MESSAGE)).toBeTruthy();
+      expect(getByText(englishTranslator.t("auth.accountDeleted"))).toBeTruthy();
     });
 
     it("survives the screen being mounted a second time", () => {
@@ -200,7 +202,7 @@ describe("LoginScreen", () => {
 
       const { getByText } = render(<LoginScreen />);
 
-      expect(getByText(ACCOUNT_DELETED_MESSAGE)).toBeTruthy();
+      expect(getByText(englishTranslator.t("auth.accountDeleted"))).toBeTruthy();
     });
 
     it("goes away when the user starts a new sign-in", () => {
@@ -209,7 +211,7 @@ describe("LoginScreen", () => {
 
       fireEvent.press(getByText("Log in"));
 
-      expect(queryByText(ACCOUNT_DELETED_MESSAGE)).toBeNull();
+      expect(queryByText(englishTranslator.t("auth.accountDeleted"))).toBeNull();
       expect(isAccountDeletedNoticeShown()).toBe(false);
     });
   });
@@ -318,14 +320,16 @@ describe("LoginScreen — VoiceOver announcements (PrimeTestLab 11035 review)", 
     fireEvent.press(getByText("Log in"));
 
     await waitFor(() => {
-      expect(getByTestId("login-error")).toHaveTextContent(INVALID_CREDENTIALS_MESSAGE);
+      expect(getByTestId("login-error")).toHaveTextContent(
+        englishTranslator.t("auth.invalidCredentials"),
+      );
     });
-    expect(announced(INVALID_CREDENTIALS_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.invalidCredentials"))).toBe(1);
 
     fireEvent.press(getByText("Log in"));
 
     await waitFor(() => {
-      expect(announced(INVALID_CREDENTIALS_MESSAGE)).toBe(2);
+      expect(announced(englishTranslator.t("auth.invalidCredentials"))).toBe(2);
     });
     expect(mockSignInWithPassword).toHaveBeenCalledTimes(2);
   });
@@ -334,12 +338,12 @@ describe("LoginScreen — VoiceOver announcements (PrimeTestLab 11035 review)", 
     const { getByText } = render(<LoginScreen />);
 
     fireEvent.press(getByText("Log in"));
-    expect(announced(EMAIL_REQUIRED_MESSAGE)).toBe(1);
-    expect(announced(PASSWORD_REQUIRED_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.emailRequired"))).toBe(1);
+    expect(announced(englishTranslator.t("auth.passwordRequired"))).toBe(1);
 
     fireEvent.press(getByText("Log in"));
-    expect(announced(EMAIL_REQUIRED_MESSAGE)).toBe(2);
-    expect(announced(PASSWORD_REQUIRED_MESSAGE)).toBe(2);
+    expect(announced(englishTranslator.t("auth.emailRequired"))).toBe(2);
+    expect(announced(englishTranslator.t("auth.passwordRequired"))).toBe(2);
   });
 
   it("PrimeTestLab 11035 review: leaves Android to the banner's polite live region", async () => {

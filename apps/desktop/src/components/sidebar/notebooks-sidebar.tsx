@@ -17,12 +17,15 @@ import {
   formatNoteCount,
   type AppleRevocationGrant,
 } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
+import { LocalizedError, errorText } from "@drafto/shared/i18n/user-message";
 
 import { useNetworkStatus } from "@/hooks/use-network-status";
 import { useNotebooks } from "@/hooks/use-notebooks";
 import { useNotebookNoteCount } from "@/hooks/use-notebook-note-count";
 import { useRowDeleteAction } from "@/hooks/use-row-delete-action";
 import { useSafeSignOut } from "@/hooks/use-safe-sign-out";
+import { useTranslation } from "@/hooks/use-translation";
 import { useAuth } from "@/providers/auth-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { database, Notebook, Note, Attachment } from "@/db";
@@ -37,6 +40,19 @@ import { StorageUsageMeter } from "@/components/sidebar/storage-usage";
 import { IconButton } from "@/components/ui/icon-button";
 import { PlusIcon } from "@/components/ui/icons/plus-icon";
 import { SearchIcon } from "@/components/ui/icons/search-icon";
+
+/** A refused notebook name, worded in whatever language the app has when it is shown. */
+function nameTaken(existingName: string): LocalizedError {
+  return new LocalizedError((i18n) => duplicateNotebookNameMessage(existingName, i18n));
+}
+
+function alertNotEmpty({ t }: NativeTranslator): void {
+  Alert.alert(t("native.notebooks.cannotDeleteTitle"), t("notebooks.deleteNotEmpty"));
+}
+
+function alertDeleteFailed(error: unknown, i18n: NativeTranslator): void {
+  Alert.alert(i18n.t("native.error"), errorText(error, "notebooks.deleteFailed", i18n));
+}
 
 interface NotebooksSidebarProps {
   selectedNotebookId: string | undefined;
@@ -61,6 +77,8 @@ export function NotebooksSidebar({
   const { user, deleteAccount } = useAuth();
   const { signOut, isSigningOut } = useSafeSignOut();
   const { isConnected, isInternetReachable } = useNetworkStatus();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // Unknown reachability (`null`) stays enabled; only an explicit `false` counts as offline.
@@ -71,8 +89,8 @@ export function NotebooksSidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   // A taken name (PrimeTestLab 11035 M-01): shown under the open field, which stays open.
-  const [createError, setCreateError] = useState<string | null>(null);
-  const [renameError, setRenameError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<unknown>(null);
+  const [renameError, setRenameError] = useState<unknown>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   // Allow programmatic trigger of create mode (from menu shortcut)
@@ -89,7 +107,7 @@ export function NotebooksSidebar({
 
     const duplicate = findDuplicateNotebook(name, notebooks);
     if (duplicate) {
-      setCreateError(duplicateNotebookNameMessage(duplicate.name));
+      setCreateError(nameTaken(duplicate.name));
       return;
     }
 
@@ -110,11 +128,11 @@ export function NotebooksSidebar({
       setIsCreating(false);
     } catch (err) {
       if (err instanceof DuplicateNotebookNameError) {
-        setCreateError(err.message);
+        setCreateError(nameTaken(err.existingName));
         return;
       }
       console.error("Failed to create notebook:", err);
-      setCreateError(err instanceof Error ? err.message : "Failed to create notebook");
+      setCreateError(err);
     }
   }, [newName, notebooks, user]);
 
@@ -125,7 +143,7 @@ export function NotebooksSidebar({
 
       const duplicate = findDuplicateNotebook(name, notebooks, notebook.id);
       if (duplicate) {
-        setRenameError(duplicateNotebookNameMessage(duplicate.name));
+        setRenameError(nameTaken(duplicate.name));
         return;
       }
 
@@ -141,11 +159,11 @@ export function NotebooksSidebar({
         setEditName("");
       } catch (err) {
         if (err instanceof DuplicateNotebookNameError) {
-          setRenameError(err.message);
+          setRenameError(nameTaken(err.existingName));
           return;
         }
         console.error("Failed to rename notebook:", err);
-        setRenameError(err instanceof Error ? err.message : "Failed to rename notebook");
+        setRenameError(err);
       }
     },
     [editName, notebooks],
@@ -167,78 +185,72 @@ export function NotebooksSidebar({
     setRenameError(null);
   }, []);
 
-  const handleDelete = useCallback(async (notebook: Notebook) => {
-    try {
-      // Fast pre-check: don't even offer deletion while non-trashed notes remain.
-      // Mirrors the web API's 409 guard (apps/web/src/app/api/notebooks/[id]/route.ts),
-      // which mobile/desktop bypass by writing straight to WatermelonDB + sync.
-      const activeNoteCount = await database
-        .get<Note>("notes")
-        .query(Q.where("notebook_id", notebook.id), Q.where("is_trashed", false))
-        .fetchCount();
+  const handleDelete = useCallback(
+    async (notebook: Notebook) => {
+      try {
+        // Fast pre-check: don't even offer deletion while non-trashed notes remain.
+        // Mirrors the web API's 409 guard (apps/web/src/app/api/notebooks/[id]/route.ts),
+        // which mobile/desktop bypass by writing straight to WatermelonDB + sync.
+        const activeNoteCount = await database
+          .get<Note>("notes")
+          .query(Q.where("notebook_id", notebook.id), Q.where("is_trashed", false))
+          .fetchCount();
 
-      if (activeNoteCount > 0) {
+        if (activeNoteCount > 0) {
+          alertNotEmpty(i18n);
+          return;
+        }
+
         Alert.alert(
-          "Cannot Delete Notebook",
-          "Cannot delete notebook with notes. Move or delete notes first.",
-        );
-        return;
-      }
-
-      Alert.alert(
-        "Delete Notebook",
-        `Delete notebook "${notebook.name}"? Trashed notes inside will be permanently deleted.`,
-        [
-          { text: "Cancel", style: "cancel" },
-          {
-            text: "Delete",
-            style: "destructive",
-            onPress: async () => {
-              try {
-                // Re-read atomically at delete time: a background sync could have pulled
-                // a note into this notebook between the guard check and this confirmation.
-                const notes = await database
-                  .get<Note>("notes")
-                  .query(Q.where("notebook_id", notebook.id))
-                  .fetch();
-                if (notes.some((note) => !note.isTrashed)) {
-                  Alert.alert(
-                    "Cannot Delete Notebook",
-                    "Cannot delete notebook with notes. Move or delete notes first.",
-                  );
-                  return;
-                }
-                // Cascade the remaining (all trashed) notes and their attachments locally so
-                // the WatermelonDB state matches the server FK `on delete cascade` after sync.
-                await database.write(async () => {
-                  for (const note of notes) {
-                    const attachments = await database
-                      .get<Attachment>("attachments")
-                      .query(Q.where("note_id", note.id))
-                      .fetch();
-                    for (const attachment of attachments) {
-                      await attachment.markAsDeleted();
-                    }
-                    await note.markAsDeleted();
+          t("native.notebooks.deleteTitle"),
+          t("native.notebooks.deleteMessage", { name: notebook.name }),
+          [
+            { text: t("common.cancel"), style: "cancel" },
+            {
+              text: t("notebooks.delete"),
+              style: "destructive",
+              onPress: async () => {
+                try {
+                  // Re-read atomically at delete time: a background sync could have pulled
+                  // a note into this notebook between the guard check and this confirmation.
+                  const notes = await database
+                    .get<Note>("notes")
+                    .query(Q.where("notebook_id", notebook.id))
+                    .fetch();
+                  if (notes.some((note) => !note.isTrashed)) {
+                    alertNotEmpty(i18n);
+                    return;
                   }
-                  await notebook.markAsDeleted();
-                });
-              } catch (err) {
-                console.error("Failed to delete notebook:", err);
-                Alert.alert(
-                  "Error",
-                  err instanceof Error ? err.message : "Failed to delete notebook",
-                );
-              }
+                  // Cascade the remaining (all trashed) notes and their attachments locally so
+                  // the WatermelonDB state matches the server FK `on delete cascade` after sync.
+                  await database.write(async () => {
+                    for (const note of notes) {
+                      const attachments = await database
+                        .get<Attachment>("attachments")
+                        .query(Q.where("note_id", note.id))
+                        .fetch();
+                      for (const attachment of attachments) {
+                        await attachment.markAsDeleted();
+                      }
+                      await note.markAsDeleted();
+                    }
+                    await notebook.markAsDeleted();
+                  });
+                } catch (err) {
+                  console.error("Failed to delete notebook:", err);
+                  alertDeleteFailed(err, i18n);
+                }
+              },
             },
-          },
-        ],
-      );
-    } catch (err) {
-      console.error("Failed to delete notebook:", err);
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to delete notebook");
-    }
-  }, []);
+          ],
+        );
+      } catch (err) {
+        console.error("Failed to delete notebook:", err);
+        alertDeleteFailed(err, i18n);
+      }
+    },
+    [i18n, t],
+  );
 
   // Open-only: closing goes through the panel's Cancel / Escape, which stay disabled while a
   // request is pending. A toggle could unmount the panel mid-request, hiding its result and
@@ -278,14 +290,17 @@ export function NotebooksSidebar({
           <>
             <View style={styles.header}>
               <Text style={styles.appTitle}>Drafto</Text>
-              <IconButton onPress={onOpenSearch} accessibilityLabel="Search">
+              <IconButton onPress={onOpenSearch} accessibilityLabel={t("native.search")}>
                 <SearchIcon size={18} color={semantic.fgMuted} />
               </IconButton>
             </View>
 
             <View style={styles.sectionHeader}>
-              <Text style={styles.sectionLabel}>NOTEBOOKS</Text>
-              <IconButton onPress={() => setIsCreating(true)} accessibilityLabel="New notebook">
+              <Text style={styles.sectionLabel}>{t("notebooks.title").toUpperCase()}</Text>
+              <IconButton
+                onPress={() => setIsCreating(true)}
+                accessibilityLabel={t("notebooks.new")}
+              >
                 <PlusIcon size={16} color={semantic.fgMuted} />
               </IconButton>
             </View>
@@ -297,7 +312,7 @@ export function NotebooksSidebar({
                   style={styles.input}
                   value={newName}
                   onChangeText={changeNewName}
-                  placeholder="Notebook name"
+                  placeholder={t("notebooks.name")}
                   placeholderTextColor={semantic.fgSubtle}
                   autoFocus
                   maxLength={MAX_NOTEBOOK_NAME_LENGTH}
@@ -309,13 +324,13 @@ export function NotebooksSidebar({
                     if (e.nativeEvent.key === "Escape") closeCreate();
                   }}
                 />
-                {createError ? (
+                {createError !== null ? (
                   <Text
                     testID="notebook-name-error"
                     accessibilityRole="alert"
                     style={styles.nameError}
                   >
-                    {createError}
+                    {errorText(createError, "notebooks.createFailed", i18n)}
                   </Text>
                 ) : null}
               </View>
@@ -367,10 +382,12 @@ export function NotebooksSidebar({
               <Pressable
                 style={[styles.trashButton, showTrash && styles.trashButtonActive]}
                 onPress={onToggleTrash}
-                accessibilityLabel="Trash"
+                accessibilityLabel={t("trash.title")}
                 accessibilityRole="button"
               >
-                <Text style={[styles.trashText, showTrash && styles.trashTextActive]}>Trash</Text>
+                <Text style={[styles.trashText, showTrash && styles.trashTextActive]}>
+                  {t("trash.title")}
+                </Text>
               </Pressable>
 
               <SyncStatus />
@@ -391,14 +408,14 @@ export function NotebooksSidebar({
                     cannot start. */}
                 <View style={styles.userRow}>
                   <Text style={styles.userEmail} numberOfLines={1}>
-                    {isSigningOut ? "Signing out…" : user?.email}
+                    {isSigningOut ? t("native.auth.signingOut") : user?.email}
                   </Text>
                   {isSigningOut ? (
                     <ActivityIndicator
                       size="small"
                       color={colors.primary[600]}
                       testID="sign-out-progress"
-                      accessibilityLabel="Signing out"
+                      accessibilityLabel={t("native.auth.signingOut")}
                     />
                   ) : (
                     trigger
@@ -431,7 +448,7 @@ interface NotebookRowProps {
   isRenaming: boolean;
   editName: string;
   /** Why the typed name was refused (PrimeTestLab 11035 M-01), under the rename field. */
-  renameError: string | null;
+  renameError: unknown;
   onSelect: () => void;
   onStartEdit: () => void;
   onEditNameChange: (name: string) => void;
@@ -456,13 +473,15 @@ function NotebookRow({
   onDelete,
   styles,
 }: NotebookRowProps) {
+  const i18n = useTranslation();
+  const deleteLabel = i18n.t("native.notebooks.deleteAction");
   const [hovered, setHovered] = useState(false);
   // The × below is hover-only. A press also focuses the row, which then takes ⌫ / ⌦, and
   // VoiceOver lists a named delete action on it.
   // Off while any rename field is open: a ⌫ typed in it bubbles up to this row, and focusing
   // a row would blur the field and drop the typed name.
   const deleteAction = useRowDeleteAction({
-    label: "Delete notebook",
+    label: deleteLabel,
     onPress: onSelect,
     onDelete,
     isSelected,
@@ -470,7 +489,7 @@ function NotebookRow({
   });
   // How many notes it holds (PrimeTestLab 11035 S-03); null until counted.
   const count = useNotebookNoteCount(notebook.id);
-  const countText = count === null ? null : formatNoteCount(count);
+  const countText = count === null ? null : formatNoteCount(count, i18n);
 
   return (
     <Pressable
@@ -501,9 +520,9 @@ function NotebookRow({
             submitBehavior="submit"
             onBlur={onCancelEdit}
           />
-          {renameError ? (
+          {renameError !== null ? (
             <Text testID="notebook-name-error" accessibilityRole="alert" style={styles.nameError}>
-              {renameError}
+              {errorText(renameError, "notebooks.renameFailed", i18n)}
             </Text>
           ) : null}
         </View>
@@ -529,7 +548,7 @@ function NotebookRow({
             focusable={hovered}
             accessibilityElementsHidden={!hovered}
             importantForAccessibility={hovered ? "yes" : "no-hide-descendants"}
-            accessibilityLabel="Delete notebook"
+            accessibilityLabel={deleteLabel}
             accessibilityRole="button"
           >
             <Text style={styles.deleteButtonText}>&times;</Text>

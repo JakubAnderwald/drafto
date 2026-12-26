@@ -1,6 +1,6 @@
 import React from "react";
 import { AccessibilityInfo } from "react-native";
-import { AUTH_RATE_LIMITED_MESSAGE, INVALID_EMAIL_MESSAGE } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
 import { ForgotPasswordScreen } from "@/screens/forgot-password";
@@ -70,7 +70,7 @@ describe("ForgotPasswordScreen", () => {
     fireEvent.press(getByText("Send reset link"));
 
     expect(getByTestId("forgot-password-email-input-error")).toHaveTextContent(
-      INVALID_EMAIL_MESSAGE,
+      englishTranslator.t("auth.emailInvalid"),
     );
     expect(queryByTestId("forgot-password-error")).toBeNull();
     expect(mockResetPasswordForEmail).not.toHaveBeenCalled();
@@ -90,7 +90,7 @@ describe("ForgotPasswordScreen", () => {
 
     await waitFor(() => {
       expect(getByTestId("forgot-password-email-input-error")).toHaveTextContent(
-        INVALID_EMAIL_MESSAGE,
+        englishTranslator.t("auth.emailInvalid"),
       );
     });
     expect(queryByText(/Unable to validate/)).toBeNull();
@@ -144,7 +144,7 @@ describe("ForgotPasswordScreen", () => {
     fireEvent.press(getByText("Send reset link"));
 
     await waitFor(() => {
-      expect(getByText(AUTH_RATE_LIMITED_MESSAGE)).toBeTruthy();
+      expect(getByText(englishTranslator.t("auth.rateLimited"))).toBeTruthy();
     });
     expect(queryByText("Check Your Email")).toBeNull();
   });
@@ -250,7 +250,7 @@ describe("ForgotPasswordScreen — VoiceOver announcements (PrimeTestLab 11035 r
     fireEvent.changeText(getByTestId("forgot-password-email-input"), "name@example.com");
     fireEvent.press(getByText("Send reset link"));
     await waitFor(() => {
-      expect(announced(INVALID_EMAIL_MESSAGE)).toBe(1);
+      expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(1);
     });
 
     // The retry is in flight: the old field error is gone and is not spoken again.
@@ -259,16 +259,18 @@ describe("ForgotPasswordScreen — VoiceOver announcements (PrimeTestLab 11035 r
       expect(mockResetPasswordForEmail).toHaveBeenCalledTimes(2);
     });
     expect(queryByTestId("forgot-password-email-input-error")).toBeNull();
-    expect(announced(INVALID_EMAIL_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(1);
 
     // The retry ends differently: only the banner is spoken and shown.
     await act(async () => {
       finishRetry({ error: { message: "Rate limit exceeded" } });
     });
-    expect(getByTestId("forgot-password-error")).toHaveTextContent(AUTH_RATE_LIMITED_MESSAGE);
-    expect(announced(AUTH_RATE_LIMITED_MESSAGE)).toBe(1);
+    expect(getByTestId("forgot-password-error")).toHaveTextContent(
+      englishTranslator.t("auth.rateLimited"),
+    );
+    expect(announced(englishTranslator.t("auth.rateLimited"))).toBe(1);
     expect(queryByTestId("forgot-password-email-input-error")).toBeNull();
-    expect(announced(INVALID_EMAIL_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(1);
   });
 
   it("PrimeTestLab 11035 review: speaks a repeated server field error when the retry fails, once", async () => {
@@ -287,21 +289,21 @@ describe("ForgotPasswordScreen — VoiceOver announcements (PrimeTestLab 11035 r
     fireEvent.changeText(getByTestId("forgot-password-email-input"), "name@example.com");
     fireEvent.press(getByText("Send reset link"));
     await waitFor(() => {
-      expect(announced(INVALID_EMAIL_MESSAGE)).toBe(1);
+      expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(1);
     });
 
     fireEvent.press(getByText("Send reset link"));
     await waitFor(() => {
       expect(mockResetPasswordForEmail).toHaveBeenCalledTimes(2);
     });
-    expect(announced(INVALID_EMAIL_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(1);
 
     await act(async () => {
       finishRetry(formatError);
     });
     expect(getByTestId("forgot-password-email-input-error")).toHaveTextContent(
-      INVALID_EMAIL_MESSAGE,
+      englishTranslator.t("auth.emailInvalid"),
     );
-    expect(announced(INVALID_EMAIL_MESSAGE)).toBe(2);
+    expect(announced(englishTranslator.t("auth.emailInvalid"))).toBe(2);
   });
 });

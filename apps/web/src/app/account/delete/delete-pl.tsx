@@ -5,8 +5,8 @@ import { publicPath } from "@/lib/i18n/public-pages";
 const PRIVACY_PATH = publicPath("privacy", "pl");
 
 /**
- * The account deletion page in Polish. `delete-en.tsx` is the same text in English. The mobile
- * and macOS apps are still in English (#1035, #1036), so their steps name the English labels too.
+ * The account deletion page in Polish. `delete-en.tsx` is the same text in English. The apps'
+ * steps name the English labels too, for someone whose app is in English.
  */
 export function DeleteAccountPl() {
   return (

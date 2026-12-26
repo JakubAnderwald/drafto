@@ -31,6 +31,8 @@ fail() {
 source "$(dirname "$0")/lib/ax-helpers.sh"
 # shellcheck source=lib/testflight-notes.sh
 source "$(dirname "$0")/lib/testflight-notes.sh"
+# shellcheck source=lib/app-language.sh
+source "$(dirname "$0")/lib/app-language.sh"
 
 # ── Setup ──────────────────────────────────────
 
@@ -44,6 +46,11 @@ fi
 # Ensure Drafto is frontmost
 osascript -e 'tell application "Drafto" to activate'
 sleep 1
+
+if ! drafto_is_english; then
+  echo "Error: $DRAFTO_ENGLISH_HINT"
+  exit 1
+fi
 
 # ── Auth setup ────────────────────────────────
 # If the app is sitting on the login screen, sign in with the E2E test user.
