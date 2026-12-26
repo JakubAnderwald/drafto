@@ -1,3 +1,4 @@
+import { FlagIcon } from "@/components/ui/flag-icon";
 import { OptionTiles } from "@/components/ui/option-tiles";
 import { useChooseLanguage } from "@/hooks/use-save-language";
 import { useTranslation } from "@/hooks/use-translation";
@@ -10,8 +11,8 @@ export function LanguageSetting() {
   const chooseLanguage = useChooseLanguage();
   const options = [
     { value: "system", label: t("settings.languageSystem"), icon: "phone-portrait-outline" },
-    { value: "en", label: "English", icon: "language-outline" },
-    { value: "pl", label: "Polski", icon: "language-outline" },
+    { value: "en", label: "English", icon: <FlagIcon locale="en" /> },
+    { value: "pl", label: "Polski", icon: <FlagIcon locale="pl" /> },
   ] as const;
 
   return (

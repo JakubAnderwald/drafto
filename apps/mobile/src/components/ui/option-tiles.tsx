@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactElement } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -10,7 +10,8 @@ import type { SemanticColors } from "@/theme/tokens";
 export interface OptionTile<Value extends string> {
   value: Value;
   label: string;
-  icon: keyof typeof Ionicons.glyphMap;
+  /** An Ionicons name, or a 20 px high element of its own, such as a flag. */
+  icon: keyof typeof Ionicons.glyphMap | ReactElement;
   accessibilityLabel: string;
 }
 
@@ -50,11 +51,17 @@ export function OptionTiles<Value extends string>({
             accessibilityLabel={accessibilityLabel}
             testID={`${testIDPrefix}-${value}`}
           >
-            <Ionicons
-              name={icon}
-              size={20}
-              color={isSelected ? colors.primary[600] : semantic.fgMuted}
-            />
+            <View style={styles.icon}>
+              {typeof icon === "string" ? (
+                <Ionicons
+                  name={icon}
+                  size={20}
+                  color={isSelected ? colors.primary[600] : semantic.fgMuted}
+                />
+              ) : (
+                icon
+              )}
+            </View>
             <Text style={[styles.label, isSelected && styles.labelActive]}>{label}</Text>
           </Pressable>
         );
@@ -82,6 +89,11 @@ const createStyles = (semantic: SemanticColors) =>
     tileActive: {
       borderColor: colors.primary[600],
       backgroundColor: semantic.bgSubtle,
+    },
+    // One height for every kind of icon, so the labels of a row line up.
+    icon: {
+      height: 24,
+      justifyContent: "center",
     },
     label: {
       fontSize: fontSizes.md,

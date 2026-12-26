@@ -12,7 +12,7 @@ import {
   formatStorageUsage,
 } from "@drafto/shared";
 
-import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages, within } from "../helpers/test-utils";
 import { markLanguagePending, saveAccountLanguage } from "@/lib/save-language";
 import SettingsScreen from "../../app/(tabs)/settings";
 
@@ -531,6 +531,12 @@ describe("SettingsScreen language", () => {
     mockFetchStorageUsage.mockResolvedValue(null);
     mockFetchContentUsage.mockResolvedValue(null);
     mockOpenExternalUrl.mockResolvedValue(true);
+  });
+
+  it("shows each language with its flag", () => {
+    const { getByTestId } = render(<SettingsScreen />);
+    expect(within(getByTestId("language-option-en")).getByTestId("flag-en")).toBeTruthy();
+    expect(within(getByTestId("language-option-pl")).getByTestId("flag-pl")).toBeTruthy();
   });
 
   it("applies a choice at once, offline too, and saves it on the account", async () => {
