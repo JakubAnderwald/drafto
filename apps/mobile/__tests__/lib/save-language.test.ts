@@ -110,6 +110,12 @@ describe("saveAccountLanguage", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("asks and saves with the token of the session it started with", async () => {
+    await saveAccountLanguage("u1", "pl");
+    expect(getUser).toHaveBeenCalledWith("token-u1");
+    expect(update).toHaveBeenCalledWith("token-u1", { drafto_lang: "pl" });
+  });
+
   it("never sends one user's choice for another", async () => {
     markLanguagePending("u1", "pl");
     signIn("u2", { drafto_lang: "en" });

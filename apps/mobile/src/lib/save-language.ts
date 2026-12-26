@@ -44,17 +44,20 @@ async function save(userId: string, appLocale: Locale): Promise<void> {
     const { data, error: sessionError } = await supabase.auth.getSession();
     if (sessionError) throw sessionError;
     if (data.session?.user.id !== userId) return;
+    // Both requests below use this session's token, so they are about this account even when
+    // someone else signs in meanwhile.
+    const accessToken = data.session.access_token;
 
     const pending = readPendingLanguage(userId);
     if (!pending) {
       if (hasSavedLanguage(data.session.user.user_metadata)) return;
       // The stored session can be older than a choice made on another device.
-      const { data: fresh, error } = await supabase.auth.getUser();
+      const { data: fresh, error } = await supabase.auth.getUser(accessToken);
       if (error) throw error;
       if (hasSavedLanguage(fresh.user.user_metadata)) return;
     }
 
-    await updateUserData(data.session.access_token, savedLanguageData(pending ?? appLocale));
+    await updateUserData(accessToken, savedLanguageData(pending ?? appLocale));
     // A choice made while this one was on its way stays pending for the save queued after it. The
     // check and the write are synchronous, so no choice can land between them and be lost.
     if (pending && readPendingLanguage(userId) === pending) {

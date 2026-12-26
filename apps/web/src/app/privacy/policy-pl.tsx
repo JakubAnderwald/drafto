@@ -316,7 +316,8 @@ export function PolicyPl() {
           <p>
             Aplikacje na iOS i Androida używają języka Twojego urządzenia. Jeśli wybierzesz inny w
             ustawieniach, zapisują ten wybór na urządzeniu. Zapisują też język na Twoim koncie, na
-            potrzeby naszych e-maili do Ciebie.
+            potrzeby naszych e-maili do Ciebie: ten, który wybierzesz, albo język urządzenia, jeśli
+            konto nie ma jeszcze żadnego.
           </p>
           <p>
             Aby obrazy w notatkach były widoczne bez połączenia, aplikacje przechowują na urządzeniu
