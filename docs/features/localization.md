@@ -68,7 +68,7 @@ iOS and Android (`apps/mobile`):
 2. The device's languages, or the app's own from the system settings: the first one Drafto has.
 3. English.
 
-`LanguageProvider` (`src/providers/language-provider.tsx`) wraps the app. The choice is read synchronously, so the first frame is already in the right language. `useTranslation()` gives `t`, `translate` and `i18n`, and `<Message>` puts an element inside a text.
+`LanguageProvider` (`src/providers/language-provider.tsx`) wraps the app. The choice is read synchronously, so the first frame is already in the right language. `useTranslation()` returns the translator: use its `t`, or pass it whole to the shared copy helpers. `<Message>` puts an element inside a text.
 
 - **Saving on the account:** `src/lib/save-language.ts` marks a choice as pending and sends it at once, or at the next launch, sign-in or connection. An account without a language gets the app's.
 - **Errors** travel as a `UserMessage` (a key) or a `LocalizedError` and become text where they are shown (`src/lib/user-message.ts`). Text from a library or a server is shown in English only; Polish readers get our general message.

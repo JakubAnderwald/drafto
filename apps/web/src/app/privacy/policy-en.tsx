@@ -302,10 +302,10 @@ export function PolicyEn() {
             been sent yet, until the next sync.
           </p>
           <p>
-            The iOS and Android apps use your device&apos;s language. If you choose another one in
-            Settings, they keep that choice on the device. They save the language on your account
-            too, for our emails to you: the one you choose, or your device&apos;s if your account
-            has none yet.
+            The iOS and Android apps use your device&apos;s language, or English if they don&apos;t
+            support it. If you choose another one in Settings, they keep that choice on the device.
+            They save the language on your account too, for our emails to you: the one you choose,
+            or the app&apos;s if your account has none yet.
           </p>
           <p>
             So that the images in your notes show without a connection, these apps also keep a copy
