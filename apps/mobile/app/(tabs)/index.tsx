@@ -62,7 +62,8 @@ export default function NotebooksScreen() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  // A taken name (PrimeTestLab 11035 M-01): shown under the open field, which stays open.
+  // The name that is already taken (PrimeTestLab 11035 M-01): the error about it shows under the
+  // open field, which stays open. The name rather than the text, so the text follows the language.
   const [createError, setCreateError] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
   // The FAB hides while the create bar is open; the list then drops back to
@@ -83,7 +84,7 @@ export default function NotebooksScreen() {
     const duplicate = findDuplicateNotebook(trimmed, notebooks);
     if (duplicate) {
       haptics.error();
-      setCreateError(duplicateNotebookNameMessage(duplicate.name, i18n));
+      setCreateError(duplicate.name);
       return;
     }
 
@@ -108,7 +109,7 @@ export default function NotebooksScreen() {
     } catch (err) {
       if (err instanceof DuplicateNotebookNameError) {
         haptics.error();
-        setCreateError(duplicateNotebookNameMessage(err.existingName, i18n));
+        setCreateError(err.existingName);
         return;
       }
       Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.createFailed", i18n));
@@ -124,7 +125,7 @@ export default function NotebooksScreen() {
     const duplicate = findDuplicateNotebook(trimmed, notebooks, id);
     if (duplicate) {
       haptics.error();
-      setRenameError(duplicateNotebookNameMessage(duplicate.name, i18n));
+      setRenameError(duplicate.name);
       return;
     }
 
@@ -145,7 +146,7 @@ export default function NotebooksScreen() {
     } catch (err) {
       if (err instanceof DuplicateNotebookNameError) {
         haptics.error();
-        setRenameError(duplicateNotebookNameMessage(err.existingName, i18n));
+        setRenameError(err.existingName);
         return;
       }
       Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.renameFailed", i18n));
@@ -246,10 +247,10 @@ export default function NotebooksScreen() {
     setRenameError(null);
   };
 
-  const renderNameError = (message: string | null) =>
-    message ? (
+  const renderNameError = (takenName: string | null) =>
+    takenName ? (
       <Text testID="notebook-name-error" accessibilityRole="alert" style={styles.nameError}>
-        {message}
+        {duplicateNotebookNameMessage(takenName, i18n)}
       </Text>
     ) : null;
 
