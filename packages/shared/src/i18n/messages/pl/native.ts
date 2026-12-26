@@ -46,6 +46,9 @@ export const native: TranslationOf<typeof source> = {
   "native.trash.swipeHint":
     "Przesuń notatkę w prawo, aby ją przywrócić, lub w lewo, aby ją trwale usunąć. Możesz też stuknąć notatkę.",
 
+  "native.notFound.title": "Nie znaleziono strony",
+  "native.notFound.hint": "Ten link nie prowadzi do niczego w Drafto",
+
   "native.searchHint": "Spróbuj wpisać coś innego",
 
   "native.auth.loginSubtitle": "Zaloguj się na swoje konto Drafto",

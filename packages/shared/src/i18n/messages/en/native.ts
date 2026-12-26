@@ -48,6 +48,9 @@ export const native = {
   "native.trash.swipeHint":
     "Swipe right on a note to restore it, or left to delete it forever. You can also tap a note.",
 
+  "native.notFound.title": "Page not found",
+  "native.notFound.hint": "This link doesn't lead anywhere in Drafto",
+
   "native.searchHint": "Try a different search term",
 
   "native.auth.loginSubtitle": "Sign in to your Drafto account",

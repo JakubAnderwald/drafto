@@ -220,6 +220,8 @@ function ThemedStack() {
           {/* The editor's title field is the title, so the header shows only the back
               button. Its label is "Notes" rather than the notebook's name. */}
           <Stack.Screen name="notes/[id]" options={(props) => noteScreenOptions(props, i18n)} />
+          {/* The screen's own text says what happened, so the header shows only the back button. */}
+          <Stack.Screen name="+not-found" options={{ title: "" }} />
           <Stack.Screen name="search" options={() => searchScreenOptions(i18n)} />
         </Stack>
       </View>
