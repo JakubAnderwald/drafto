@@ -142,6 +142,7 @@ import {
   GATE_LABELS,
   PROD_MIGRATED_LABEL,
   gateCoverage,
+  configVouchers,
   isCutCommand,
   hashText,
   nowLiveComment,
@@ -164,6 +165,7 @@ import {
   haltFailedComment,
   rolloutStalledComment,
 } from "./release-train-decide.mjs";
+import { APPLIED_LABEL, CONFIG_PATH, TEMPLATES_PATH } from "./hosted-config.mjs";
 
 const execFileP = promisify(execFile);
 
@@ -324,6 +326,28 @@ export function createGitRepo({ repoRoot = SCRIPT_REPO_ROOT } = {}) {
       const sha = r.stdout.trim();
       return r.code === 0 && SHA40.test(sha) ? sha : null;
     },
+    // The commits on main's own line in base..head that changed <paths>, newest
+    // first: squash and merge commits alike. git matches the paths, so a rename
+    // out of them or a name git would quote counts too.
+    async landings(base, head, paths) {
+      return lines(
+        await out(["log", "--first-parent", "--format=%H", `${base}..${head}`, "--", ...paths]),
+      );
+    },
+    // PR <number>'s head <head>, merged as <merge>: when it last changed <paths>
+    // (ms, null for never), and whether <cut> has them as the head does. The
+    // head isn't on main, so it is fetched first.
+    async prHeadFiles({ number, head, merge, cut, paths }) {
+      await git(["fetch", "--quiet", "origin", `refs/pull/${number}/head`]);
+      const times = lines(
+        await out(["log", "--format=%ct", `${merge}^..${head}`, "--", ...paths]),
+      ).map(Number);
+      const diff = await out(["diff", "--name-only", "--no-renames", head, cut, "--", ...paths]);
+      return {
+        changedAt: times.length ? Math.max(...times) * 1000 : null,
+        cutMatches: lines(diff).length === 0,
+      };
+    },
     // A lightweight tag at <sha>; an existing one must already point there.
     async createTag(name, sha) {
       const at = await this.tagCommit(name);
@@ -413,6 +437,30 @@ export function createGithub({ repo = REPO } = {}) {
         state: String(v.state ?? "").toUpperCase(),
         labels: (v.labels ?? []).map((l) => l?.name).filter(Boolean),
       };
+    },
+    // The PR whose merge into main made commit <sha>, or null.
+    async mergedPr(sha) {
+      const list = JSON.parse((await gh(["api", `repos/${repo}/commits/${sha}/pulls`])) || "[]");
+      const pr = (Array.isArray(list) ? list : []).find(
+        (p) => p?.merged_at && p.merge_commit_sha === sha && p.base?.ref === "main",
+      );
+      if (!pr) return null;
+      return {
+        number: pr.number,
+        headSha: pr.head?.sha ?? null,
+        labels: (pr.labels ?? []).map((l) => l?.name).filter(Boolean),
+      };
+    },
+    // When <label> was last added to issue or PR <number> (ms), or null.
+    async labelledAt(number, label) {
+      const list = JSON.parse(
+        (await gh(["api", "--paginate", `repos/${repo}/issues/${number}/events?per_page=100`])) ||
+          "[]",
+      );
+      const at = (Array.isArray(list) ? list : [])
+        .filter((e) => e?.event === "labeled" && e.label?.name === label)
+        .map((e) => Date.parse(e.created_at));
+      return at.length ? Math.max(...at) : null;
     },
     async close(number) {
       await gh(["issue", "close", String(number), "--repo", repo, "--reason", "completed"]);
@@ -1188,6 +1236,7 @@ function resetToCollecting(train) {
   train.migrationsHash = null;
   train.hostedConfig = false;
   train.hostedConfigHash = null;
+  train.hostedConfigPrs = null;
   train.shownCoverage = {};
   train.armedAt = null;
   train.blockedFrom = null;
@@ -1582,8 +1631,9 @@ async function startBuilding(state, train, ctx, sha) {
   train.migrationsHash = train.migrations.length
     ? await migrationsHash(ctx, sha, train.migrations)
     : null;
-  train.hostedConfig = (await repo.diffNames(base, sha)).includes("supabase/config.toml");
+  train.hostedConfig = (await repo.diffNames(base, sha)).includes(CONFIG_PATH);
   train.hostedConfigHash = train.hostedConfig ? await configHash(ctx, sha) : null;
+  await checkConfigPrs(state, train, ctx);
   ctx.log(
     `cut release train #${train.issue} at ${sha12(sha)}: ${[...lanesOf(train.platforms), ...(train.platforms.web ? ["web"] : [])].join(", ") || "no app changes"}`,
   );
@@ -1607,8 +1657,51 @@ async function migrationsHash(ctx, sha, files) {
 // "deleted" only once git says the file is absent; a failed read throws, so the
 // cut fails and the next tick retries.
 async function configHash(ctx, sha) {
-  if (!(await ctx.deps.repo.fileExists(sha, "supabase/config.toml"))) return "deleted";
-  return hashText(await ctx.deps.repo.showFile(sha, "supabase/config.toml"));
+  if (!(await ctx.deps.repo.fileExists(sha, CONFIG_PATH))) return "deleted";
+  return hashText(await ctx.deps.repo.showFile(sha, CONFIG_PATH));
+}
+
+// Whether the PRs in this train already say their hosted config changes are
+// applied (configVouchers): at the cut, and again at the drag to Approved. A
+// failed read leaves it unchecked for the next tick, and the gate stays closed
+// unless the Release issue has the label.
+async function checkConfigPrs(state, train, ctx) {
+  if (!train.hostedConfig || !train.cutSha || train.approval) return;
+  const { repo, github } = ctx.deps;
+  const paths = [CONFIG_PATH, TEMPLATES_PATH];
+  const before = (train.hostedConfigPrs ?? []).join();
+  train.hostedConfigPrs = null;
+  try {
+    const prs = [];
+    let cutMatches = false;
+    for (const sha of await repo.landings(state.lastProd.web.sha, train.cutSha, paths)) {
+      const pr = await github.mergedPr(sha);
+      if (!pr?.labels.includes(APPLIED_LABEL)) {
+        prs.push(null);
+        break; // one gap is enough: the operator has to say so
+      }
+      const head = await repo.prHeadFiles({
+        number: pr.number,
+        head: pr.headSha,
+        merge: sha,
+        cut: train.cutSha,
+        paths,
+      });
+      if (!prs.length) cutMatches = head.cutMatches; // the newest
+      const labelledAt = await github.labelledAt(pr.number, APPLIED_LABEL);
+      prs.push({ ...pr, labelledAt, changedAt: head.changedAt });
+    }
+    train.hostedConfigPrs = configVouchers({ prs, cutMatches });
+  } catch (err) {
+    ctx.log(
+      `WARNING: could not check the PRs behind ${CONFIG_PATH} (${err.message}); the next tick retries it`,
+    );
+    return;
+  }
+  const now = train.hostedConfigPrs.join();
+  if (now && now !== before) {
+    ctx.log(`the hosted config is already applied, per ${APPLIED_LABEL} on PR ${now}`);
+  }
 }
 
 // The bump PR's squash commit is the cut, and it carries whatever else merged
@@ -2016,6 +2109,8 @@ async function handleReady(state, train, ctx, issue) {
     const fresh = (await ctx.deps.github.issue(train.issue))?.labels ?? [];
     labels = labels.filter((l) => fresh.includes(l));
   }
+  // The PRs' labels count as they are now, not as they were at the cut.
+  if (!labels.includes(APPLIED_LABEL)) await checkConfigPrs(state, train, ctx);
   const unmet = unmetGates({ train, labels });
   if (unmet.length) {
     ctx.log(
@@ -2555,6 +2650,7 @@ async function trainStep(state, ctx) {
     ctx.log(`release train #${train.issue} is held (${PAUSE_LABEL} label)`);
     return null;
   }
+  if (!train.hostedConfigPrs) await checkConfigPrs(state, train, ctx);
   await syncGateLabels(train, ctx, issue);
   let action;
   switch (train.state) {
