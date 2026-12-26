@@ -373,7 +373,29 @@ A store with no reading at all reads "No reading yet". A stale reading carries a
    chmod 600 ~/drafto-secrets/store-ratings.env
    ```
 
-   Add the same value to the Vercel project as `STORE_RATINGS_SECRET` (at least 32 characters), in the **Production** environment, and redeploy. The route answers 500 until it has it.
+   Add the same value as `STORE_RATINGS_SECRET` (at least 32 characters) to the **`drafto`** Vercel project, the one that serves drafto.eu, in the **Production** environment. Run it from the repo root, whose `.vercel` links to `drafto`, and pipe the value in so it is never printed:
+
+   ```bash
+   (set -a; . ~/drafto-secrets/store-ratings.env; set +a
+    printf '%s' "$STORE_RATINGS_SECRET" | vercel env add STORE_RATINGS_SECRET production --sensitive)
+   vercel env ls | grep STORE_RATINGS_SECRET   # must list it under jakubanderwalds-projects/drafto
+   ```
+
+   A deployment keeps the variables it was built with, so drafto.eu has the secret only once it serves a build made after this step. Adding the secret doesn't cut a release train, and a train's web candidate staged before this step doesn't have it. So rebuild the commit drafto.eu serves now and promote the rebuild. It is the same code, so users see no change, but it is a production promote, so do it only with the operator's yes:
+
+   ```bash
+   node scripts/lib/vercel-release.mjs status          # productionDeploymentId: what drafto.eu serves
+   vercel inspect drafto.eu                            # its url
+   vercel redeploy <that url> --target production      # builds with the secret; stays staged (auto-assignment is off)
+   node scripts/lib/vercel-release.mjs promote --deployment <the new dpl_…>
+   node scripts/lib/vercel-release.mjs ensure-staged   # after a promote by hand
+   ```
+
+   With the train off (auto-assignment on), `vercel redeploy` alone moves drafto.eu. With the train on, an open train whose web candidate was staged before this step would promote a build without the secret: once it ships, run these steps again on the commit it shipped. The route answers 500 `Store ratings are not configured` until drafto.eu has the secret, and 401 to a request without it once it does:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://drafto.eu/api/cron/store-ratings -d '{}'   # 401 = configured
+   ```
 
 2. Add the other keys to `~/drafto-secrets/store-ratings.env`, one `KEY=VALUE` per line. The job refuses the file if it is readable by anyone but you.
 
