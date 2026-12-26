@@ -1043,6 +1043,36 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
     expect(Alert.alert).toHaveBeenCalledTimes(1);
   });
 
+  it("alerts in the language chosen while the usage was read", async () => {
+    const usage = { usedBytes: 52_000_000, quotaBytes: 52_428_800 };
+    let resolveUsage!: (value: typeof usage) => void;
+    mockFetchStorageUsage.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveUsage = resolve;
+      }),
+    );
+    mockProcessPendingUploads.mockResolvedValue({ uploaded: 0, storageFull: 1 });
+
+    const { result } = renderHook(() => useLanguage(), {
+      wrapper: ({ children }) => <LanguageProvider>{wrapper({ children })}</LanguageProvider>,
+    });
+    await waitFor(() => expect(mockFetchStorageUsage).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      result.current.setPreference("pl");
+    });
+    await act(async () => {
+      resolveUsage(usage);
+    });
+
+    const pl = nativeTranslator("pl");
+    expect(Alert.alert).toHaveBeenCalledTimes(1);
+    expect(Alert.alert).toHaveBeenCalledWith(
+      pl.t("native.mac.storageFullTitle"),
+      storageFullMessage(usage.usedBytes, usage.quotaBytes, pl),
+    );
+  });
+
   it("still alerts when the usage can't be read", async () => {
     mockProcessPendingUploads.mockResolvedValue({ uploaded: 0, storageFull: 2 });
 

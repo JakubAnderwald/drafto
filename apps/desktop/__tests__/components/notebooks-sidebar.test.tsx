@@ -1127,7 +1127,7 @@ describe("NotebooksSidebar — duplicate names (PrimeTestLab 11035 M-01)", () =>
     const utils = render(<NotebooksSidebar {...defaultProps} />);
     const input = await submitNewName(utils, "Project Ideas");
 
-    fireEvent(input, "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(input, "keyPress", { nativeEvent: { key: "Escape" } });
     expect(utils.queryByTestId("notebook-name-input")).toBeNull();
 
     fireEvent.press(utils.getByLabelText("New notebook"));

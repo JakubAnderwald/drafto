@@ -319,8 +319,8 @@ export function NotebooksSidebar({
                   onSubmitEditing={handleCreate}
                   // Keeps the field focused after Return, so a refused name can be fixed in place.
                   submitBehavior="submit"
-                  // @ts-expect-error -- RN macOS supports onKeyDown but types are incomplete
-                  onKeyDown={(e: { nativeEvent: { key: string } }) => {
+                  // A single-line macOS field sends Escape to onKeyPress, never to onKeyDown.
+                  onKeyPress={(e) => {
                     if (e.nativeEvent.key === "Escape") closeCreate();
                   }}
                 />

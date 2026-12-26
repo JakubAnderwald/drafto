@@ -239,7 +239,7 @@ describe("DeleteAccountPanel", () => {
   it("cancels on Escape", () => {
     const { getByTestId, onCancel } = renderPanel();
 
-    fireEvent(getByTestId("delete-account-input"), "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(getByTestId("delete-account-input"), "keyPress", { nativeEvent: { key: "Escape" } });
 
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -327,7 +327,7 @@ describe("DeleteAccountPanel", () => {
 
     fireEvent.press(getByTestId("delete-account-confirm"));
     fireEvent.press(getByTestId("delete-account-cancel"));
-    fireEvent(getByTestId("delete-account-input"), "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(getByTestId("delete-account-input"), "keyPress", { nativeEvent: { key: "Escape" } });
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
 

@@ -176,8 +176,8 @@ export function DeleteAccountPanel({
         autoCorrect={false}
         editable={!isBusy}
         autoFocus
-        // @ts-expect-error -- RN macOS supports onKeyDown but types are incomplete
-        onKeyDown={(e: { nativeEvent: { key: string } }) => {
+        // A single-line macOS field sends Escape to onKeyPress, never to onKeyDown.
+        onKeyPress={(e) => {
           if (e.nativeEvent.key === "Escape" && !isBusy) {
             onCancel();
           }

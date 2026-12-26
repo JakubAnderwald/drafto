@@ -108,10 +108,12 @@ async function readStorageUsageWithin(timeoutMs: number): Promise<StorageUsage |
  */
 async function reportStorageFull(
   isCurrentSession: () => boolean,
-  i18n: NativeTranslator,
+  getI18n: () => NativeTranslator,
 ): Promise<void> {
   const usage = await readStorageUsageWithin(STORAGE_FULL_USAGE_TIMEOUT_MS);
   if (!isCurrentSession()) return;
+  // Read now: the language can change while the usage loads.
+  const i18n = getI18n();
   showStorageFullAlert(storageFullMessage(usage?.usedBytes, usage?.quotaBytes, i18n), i18n);
 }
 
@@ -271,7 +273,9 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
         const { uploaded } = uploads;
         // Desktop has no toast, so a quota refusal is an alert. Not awaited: reading
         // the usage for its message must not hold up the pass.
-        if (uploads.storageFull > 0) void reportStorageFull(isCurrentSession, i18nRef.current);
+        if (uploads.storageFull > 0) {
+          void reportStorageFull(isCurrentSession, () => i18nRef.current);
+        }
 
         const pending = await checkPendingChanges();
         // The session can end during any await; a stale pass reports nothing.

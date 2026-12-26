@@ -96,8 +96,8 @@ find_element_center_by_desc() {
       end repeat
       repeat with sa in (scroll areas of window 1)
         try
-          set topEdge to item 2 of (position of sa)
-          set bottomEdge to topEdge + (item 2 of (size of sa))
+          set topEdge to item 2 of (get position of sa)
+          set bottomEdge to topEdge + (item 2 of (get size of sa))
           repeat with el in (UI elements of sa)
             try
               if role of el is not \"AXScrollBar\" and description of el contains \"$desc\" then
@@ -133,15 +133,15 @@ scroll_area_under() {
         repeat with el in (UI elements of window 1)
           try
             if description of el is \"$anchor\" then
-              set anchorX to (item 1 of (position of el)) + (item 1 of (size of el)) / 2
+              set anchorX to (item 1 of (get position of el)) + (item 1 of (get size of el)) / 2
               exit repeat
             end if
           end try
         end repeat
         if anchorX is missing value then return 0
         repeat with k from 1 to count of scroll areas of window 1
-          set leftEdge to item 1 of (position of scroll area k of window 1)
-          set rightEdge to leftEdge + (item 1 of (size of scroll area k of window 1))
+          set leftEdge to item 1 of (get position of scroll area k of window 1)
+          set rightEdge to leftEdge + (item 1 of (get size of scroll area k of window 1))
           if anchorX > leftEdge and anchorX < rightEdge then return k
         end repeat
       end try
@@ -162,8 +162,8 @@ scroll_row_center() {
     tell process \"Drafto\"
       try
         set sa to scroll area $area of window 1
-        set topEdge to item 2 of (position of sa)
-        set bottomEdge to topEdge + (item 2 of (size of sa))
+        set topEdge to item 2 of (get position of sa)
+        set bottomEdge to topEdge + (item 2 of (get size of sa))
         repeat with el in (UI elements of sa)
           try
             set d to description of el
@@ -370,7 +370,7 @@ clear_text_field() {
   local desc=$1 attempt
   for attempt in 1 2; do
     click_window_element_exact "$desc" || return 1
-    cliclick kd:cmd t:a ku:cmd kp:delete
+    clear_focused_field
     wait_for_ui
     [ "$(text_field_state "$desc")" = "true,0" ] && return 0
   done
@@ -416,4 +416,101 @@ dismiss_dev_error_sheet() {
     end tell
   end tell
   ' 2>/dev/null || true
+}
+
+# Press Escape or Backspace in the frontmost app. Through System Events: cliclick's `kp:esc` and
+# `kp:delete` don't reach the app's own key handlers on every Mac (text fields do get them).
+press_escape() {
+  osascript -e 'tell application "System Events" to key code 53' > /dev/null
+}
+press_backspace() {
+  osascript -e 'tell application "System Events" to key code 51' > /dev/null
+}
+
+# Select everything in the focused text field and delete it.
+clear_focused_field() {
+  cliclick kd:cmd t:a ku:cmd kp:delete
+}
+
+# Whether the button described $1 is in the window with no scroll area under it, as when a list is
+# empty and shows a message instead. Any read that fails makes this fail too, so "empty" is never
+# a guess.
+no_scroll_area_under() {
+  local anchor=$1
+  [ "$(osascript -e "
+  tell application \"System Events\"
+    tell process \"Drafto\"
+      set anchorX to missing value
+      repeat with el in (UI elements of window 1)
+        if description of el is \"$anchor\" then
+          set anchorX to (item 1 of (get position of el)) + (item 1 of (get size of el)) / 2
+          exit repeat
+        end if
+      end repeat
+      if anchorX is missing value then return false
+      repeat with k from 1 to count of scroll areas of window 1
+        set leftEdge to item 1 of (get position of scroll area k of window 1)
+        set rightEdge to leftEdge + (item 1 of (get size of scroll area k of window 1))
+        if anchorX > leftEdge and anchorX < rightEdge then return false
+      end repeat
+      return true
+    end tell
+  end tell
+  " 2> /dev/null)" = true ]
+}
+
+# Print how many rows of the note list are described exactly $1. An empty list counts 0; a list
+# that can't be read fails.
+count_note_rows() {
+  if no_scroll_area_under "New note"; then
+    echo 0
+  else
+    count_rows_in_area "$(scroll_area_under "New note")" "$1"
+  fi
+}
+
+# Print the centre ("x,y") of the button described $3 inside the row described exactly $2 of
+# scroll area $1, or nothing.
+row_button_center() {
+  local area=$1 row=$2 button=$3
+  [ "$area" -gt 0 ] 2> /dev/null || return 0
+  osascript -e "
+  tell application \"System Events\"
+    tell process \"Drafto\"
+      repeat with r in (UI elements of scroll area $area of window 1)
+        if description of r is \"$row\" then
+          repeat with b in (UI elements of r)
+            if description of b is \"$button\" then
+              set p to position of b
+              set s to size of b
+              set cx to (item 1 of p) + (item 1 of s) / 2
+              set cy to (item 2 of p) + (item 2 of s) / 2
+              return (cx as integer as text) & \",\" & (cy as integer as text)
+            end if
+          end repeat
+        end if
+      end repeat
+      return \"\"
+    end tell
+  end tell
+  " 2> /dev/null || true
+}
+
+# Press the button titled $2 in the open dialog, if the dialog's text names $1. Fails otherwise.
+confirm_dialog_about() {
+  local subject=$1 button=$2
+  osascript -e "
+  tell application \"System Events\"
+    tell process \"Drafto\"
+      set d to sheet 1 of window 1
+      repeat with t in (static texts of d)
+        if value of t contains \"$subject\" then
+          click button \"$button\" of d
+          return
+        end if
+      end repeat
+      error \"no dialog about it\"
+    end tell
+  end tell
+  " > /dev/null 2>&1
 }
