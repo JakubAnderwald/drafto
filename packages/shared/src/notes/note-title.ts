@@ -1,4 +1,4 @@
-import { englishTranslator, type Translator } from "@drafto/shared";
+import { englishTranslator, type Translator } from "../i18n/translator";
 
 /**
  * The title a note has until someone names it. New notes are inserted with it and

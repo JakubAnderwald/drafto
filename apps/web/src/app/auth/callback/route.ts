@@ -1,9 +1,9 @@
+import { hasSavedLanguage, savedLanguageData } from "@drafto/shared";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { sanitizeRedirectPath } from "@/lib/auth/redirect-path";
 import { requestLocale } from "@/lib/i18n/config";
-import { hasSavedLanguage, savedLanguageData } from "@/lib/i18n/saved-language";
 import { createClient } from "@/lib/supabase/server";
 import { reportError } from "@/lib/report-error";
 

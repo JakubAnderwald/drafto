@@ -1,5 +1,9 @@
-import { localeFromTags, type LanguagePreference, type Locale } from "@drafto/shared";
-import { savedLanguageData } from "@/lib/i18n/saved-language";
+import {
+  localeFromTags,
+  savedLanguageData,
+  type LanguagePreference,
+  type Locale,
+} from "@drafto/shared";
 import { reportError } from "@/lib/report-error";
 
 /** The language a choice stands for in this browser. */

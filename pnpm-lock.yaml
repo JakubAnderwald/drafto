@@ -15,6 +15,9 @@ overrides:
   '@asamuzakjp/dom-selector>lru-cache': 11.2.7
 
 patchedDependencies:
+  '@10play/tentap-editor@1.1.0':
+    hash: 5024d8cbfeb7830e2b52cab79acd817b8ff9c1f6aeb90f2976c1d13abe1a709c
+    path: patches/@10play__tentap-editor@1.1.0.patch
   '@expo/dom-webview@55.0.3':
     hash: 72dd4b01f85c1400466542bde65521ac52413bb593d942da3c01dfb8cec737cc
     path: patches/@expo__dom-webview@55.0.3.patch
@@ -70,7 +73,7 @@ importers:
     dependencies:
       '@10play/tentap-editor':
         specifier: ^1.1.0
-        version: 1.1.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
+        version: 1.1.0(patch_hash=5024d8cbfeb7830e2b52cab79acd817b8ff9c1f6aeb90f2976c1d13abe1a709c)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       '@drafto/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -188,7 +191,7 @@ importers:
     dependencies:
       '@10play/tentap-editor':
         specifier: ^1.1.0
-        version: 1.1.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
+        version: 1.1.0(patch_hash=5024d8cbfeb7830e2b52cab79acd817b8ff9c1f6aeb90f2976c1d13abe1a709c)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
       '@drafto/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -246,6 +249,9 @@ importers:
       expo-linking:
         specifier: ~55.0.17
         version: 55.0.17(expo@55.0.32)(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
+      expo-localization:
+        specifier: ~55.0.19
+        version: 55.0.19(expo@55.0.32)(react@19.2.8)
       expo-navigation-bar:
         specifier: ~55.0.17
         version: 55.0.17(expo@55.0.32)(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)
@@ -5795,6 +5801,12 @@ packages:
       react: 19.2.8
       react-native: '*'
 
+  expo-localization@55.0.19:
+    resolution: {integrity: sha512-rw8pcC4QL8HC3K8Vs5pdVCB+ayFkaVD0f+Ul+jHgM6W7XdzGtCzd0x7rI3M/9PzP1YpAgQ4jYZid/g+UKi9IIA==}
+    peerDependencies:
+      expo: '*'
+      react: 19.2.8
+
   expo-modules-autolinking@55.0.28:
     resolution: {integrity: sha512-kPdjouLw5QHofEIlpCxAyAcXTDXAL5xiz9QRVF8VUJhBqlekQ/9BSA9/0FafeJVt86gT0TkX45zG88AHp+gi0Q==}
     hasBin: true
@@ -8282,6 +8294,9 @@ packages:
     resolution: {integrity: sha512-nLTrUKm2UyiL7rlhapu/Zl45FwNgkZGaCpZbIHajDYgwlJCOzLSk+cIPAnsEqV955GjILJnKbdQC1nVPz+gAYQ==}
     engines: {node: '>= 18'}
 
+  rtl-detect@1.1.2:
+    resolution: {integrity: sha512-PGMBq03+TTG/p/cRB7HCLKJ1MgDIi07+QU1faSjiYRfmY5UsAttV9Hs08jDAHVwcOwmVLcSJkpwyfXszVjWfIQ==}
+
   run-parallel@1.2.0:
     resolution: {integrity: sha512-5l4VyZR86LZ/lDxZTR6jqL8AFE2S0IFLMP26AbjsLVADxHdhB/c0GUsH+y39UfCi3dzz8OlQuPmnaJOMoDHQBA==}
 
@@ -9432,7 +9447,7 @@ packages:
 
 snapshots:
 
-  '@10play/tentap-editor@1.1.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)':
+  '@10play/tentap-editor@1.1.0(patch_hash=5024d8cbfeb7830e2b52cab79acd817b8ff9c1f6aeb90f2976c1d13abe1a709c)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@tiptap/core': 3.32.1(@tiptap/pm@3.32.1)
       '@tiptap/extension-blockquote': 3.32.1(@tiptap/core@3.32.1(@tiptap/pm@3.32.1))(@tiptap/pm@3.32.1)
@@ -9468,7 +9483,7 @@ snapshots:
       - '@types/react-dom'
       - react-dom
 
-  '@10play/tentap-editor@1.1.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)':
+  '@10play/tentap-editor@1.1.0(patch_hash=5024d8cbfeb7830e2b52cab79acd817b8ff9c1f6aeb90f2976c1d13abe1a709c)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.7)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.83.10(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@tiptap/core': 3.32.1(@tiptap/pm@3.32.1)
       '@tiptap/extension-blockquote': 3.32.1(@tiptap/core@3.32.1(@tiptap/pm@3.32.1))(@tiptap/pm@3.32.1)
@@ -16292,6 +16307,12 @@ snapshots:
       - expo
       - supports-color
 
+  expo-localization@55.0.19(expo@55.0.32)(react@19.2.8):
+    dependencies:
+      expo: 55.0.32(@babel/core@7.29.17)(@expo/dom-webview@55.0.3)(@expo/metro-runtime@55.0.6)(expo-router@55.0.18)(react-dom@19.3.0(react@19.2.8))(react-native-webview@13.16.2(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8))(react-native@0.83.10(@babel/core@7.29.17)(@react-native-community/cli@18.0.1(typescript@6.0.3))(@react-native/metro-config@0.87.0(@babel/core@7.29.17))(@types/react@19.3.0)(react@19.2.8))(react@19.2.8)(typescript@6.0.3)
+      react: 19.2.8
+      rtl-detect: 1.1.2
+
   expo-modules-autolinking@55.0.28(typescript@6.0.3):
     dependencies:
       '@expo/require-utils': 55.0.8(typescript@6.0.3)
@@ -19458,6 +19479,8 @@ snapshots:
       path-to-regexp: 8.4.2
     transitivePeerDependencies:
       - supports-color
+
+  rtl-detect@1.1.2: {}
 
   run-parallel@1.2.0:
     dependencies:

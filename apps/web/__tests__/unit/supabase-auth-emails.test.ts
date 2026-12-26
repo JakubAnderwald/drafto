@@ -1,8 +1,8 @@
+import { SAVED_LANGUAGE_KEY } from "@drafto/shared";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EMAIL_COLORS } from "@/lib/email/layout";
-import { SAVED_LANGUAGE_KEY } from "@/lib/i18n/saved-language";
 
 // The auth emails are Go templates Supabase renders, so the app's own tests never run them. This
 // checks what a mistake would break without a word: a language condition that no longer matches

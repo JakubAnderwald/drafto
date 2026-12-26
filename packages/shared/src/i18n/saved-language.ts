@@ -1,4 +1,4 @@
-import { DEFAULT_LOCALE, isLocale, type Locale } from "@drafto/shared";
+import { DEFAULT_LOCALE, isLocale, type Locale } from "./locale";
 
 /**
  * The key in Supabase user metadata that holds the language of the account's emails. Not `locale`:

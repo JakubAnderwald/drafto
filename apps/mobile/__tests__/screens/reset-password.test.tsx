@@ -145,7 +145,13 @@ describe("ResetPasswordScreen", () => {
 
   it("shows the friendly message for an invalid or expired link", () => {
     mockUseAuth.mockReturnValue(
-      authState({ session: null, recoveryError: "Email link is invalid or has expired" }),
+      authState({
+        session: null,
+        recoveryError: {
+          key: "native.auth.resetLinkInvalid",
+          detail: "Email link is invalid or has expired",
+        },
+      }),
     );
 
     const { getByText, queryByTestId } = render(<ResetPasswordScreen />);
@@ -157,7 +163,13 @@ describe("ResetPasswordScreen", () => {
 
   it("sends a signed-out visitor back to login after a failed link", () => {
     mockUseAuth.mockReturnValue(
-      authState({ session: null, recoveryError: "Email link is invalid or has expired" }),
+      authState({
+        session: null,
+        recoveryError: {
+          key: "native.auth.resetLinkInvalid",
+          detail: "Email link is invalid or has expired",
+        },
+      }),
     );
 
     const { getByText, getByTestId } = render(<ResetPasswordScreen />);
@@ -174,7 +186,12 @@ describe("ResetPasswordScreen", () => {
     // The failed link never replaced the session, so there is nothing orphaned
     // to clean up — dismissing must leave the working session intact.
     mockUseAuth.mockReturnValue(
-      authState({ recoveryError: "Email link is invalid or has expired" }),
+      authState({
+        recoveryError: {
+          key: "native.auth.resetLinkInvalid",
+          detail: "Email link is invalid or has expired",
+        },
+      }),
     );
 
     const { getByText, getByTestId } = render(<ResetPasswordScreen />);

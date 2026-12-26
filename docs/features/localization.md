@@ -1,6 +1,6 @@
 # Localization
 
-Drafto's texts exist in English and Polish. The decision and its trade-offs are in [ADR-0125](../adr/0125-shared-i18n-catalogue.md).
+Drafto's texts exist in English and Polish. The decisions and their trade-offs are in [ADR-0125](../adr/0125-shared-i18n-catalogue.md) (the catalogue), [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md) (public pages, saved language) and [ADR-0130](../adr/0130-native-app-language-choice.md) (iOS and Android).
 
 ## Status
 
@@ -8,29 +8,32 @@ Drafto's texts exist in English and Polish. The decision and its trade-offs are 
 | ------------------------------------------------------ | ------------------------- |
 | Web: every page a visitor or user sees                 | On                        |
 | Emails to users (sign-up, password, active account)    | On, see [Emails](#emails) |
-| iOS and Android                                        | English only (#1035)      |
+| iOS and Android                                        | On                        |
 | macOS                                                  | English only (#1036)      |
 | Admin, design-system showcase, API and MCP responses   | English on purpose        |
 | The account-deleted email (`scripts/delete-users.mjs`) | English on purpose        |
 
 ## Where it lives
 
-| What                                                   | Where                                                                |
-| ------------------------------------------------------ | -------------------------------------------------------------------- |
-| Texts, by area                                         | `packages/shared/src/i18n/messages/{en,pl}/*.ts`                     |
-| Translator, plural rules, locale matching              | `packages/shared/src/i18n/{translator,plural,locale}.ts`             |
-| Language of a request, and the cookie                  | `apps/web/src/lib/i18n/config.ts`                                    |
-| Public pages with an address per language              | `apps/web/src/lib/i18n/public-pages.ts`                              |
-| Their titles, canonicals, `hreflang` and link previews | `apps/web/src/lib/i18n/public-page-metadata.ts`                      |
-| Redirect to Polish, and the Polish addresses           | `apps/web/src/lib/supabase/middleware.ts`                            |
-| Privacy, support and account-deletion texts            | `*-en.tsx` and `*-pl.tsx` next to each `page.tsx`                    |
-| Server components and `generateMetadata`               | `apps/web/src/lib/i18n/server.ts` (`getTranslator()`, `getLocale()`) |
-| Client components                                      | `apps/web/src/hooks/use-translation.ts`                              |
-| A text with elements inside it                         | `apps/web/src/components/i18n/message.tsx`                           |
-| API errors shown to a user                             | `apps/web/src/lib/i18n/api-error-copy.ts`                            |
-| The Language setting (signed in)                       | `apps/web/src/components/settings/language-section.tsx`              |
-| The flag switcher (signed out)                         | `apps/web/src/components/i18n/language-switcher.tsx`                 |
-| The language saved on the account                      | `apps/web/src/lib/i18n/{saved-language,save-language}.ts`            |
+| What                                                   | Where                                                                                  |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| Texts, by area                                         | `packages/shared/src/i18n/messages/{en,pl}/*.ts`                                       |
+| Translator, plural rules, locale matching              | `packages/shared/src/i18n/{translator,plural,locale}.ts`                               |
+| Texts only the apps show, `native.*`                   | `messages/{en,pl}/native.ts`, loaded by `src/i18n/native.ts`                           |
+| Addresses of the public pages in each language         | `packages/shared/src/i18n/public-pages.ts`                                             |
+| Language of a request, and the cookie                  | `apps/web/src/lib/i18n/config.ts`                                                      |
+| Public pages with an address per language              | `apps/web/src/lib/i18n/public-pages.ts`                                                |
+| Their titles, canonicals, `hreflang` and link previews | `apps/web/src/lib/i18n/public-page-metadata.ts`                                        |
+| Redirect to Polish, and the Polish addresses           | `apps/web/src/lib/supabase/middleware.ts`                                              |
+| Privacy, support and account-deletion texts            | `*-en.tsx` and `*-pl.tsx` next to each `page.tsx`                                      |
+| Server components and `generateMetadata`               | `apps/web/src/lib/i18n/server.ts` (`getTranslator()`, `getLocale()`)                   |
+| Client components                                      | `apps/web/src/hooks/use-translation.ts`                                                |
+| A text with elements inside it                         | `apps/web/src/components/i18n/message.tsx`                                             |
+| API errors shown to a user                             | `apps/web/src/lib/i18n/api-error-copy.ts`                                              |
+| The Language setting (signed in)                       | `apps/web/src/components/settings/language-section.tsx`                                |
+| The flag switcher (signed out)                         | `apps/web/src/components/i18n/language-switcher.tsx`                                   |
+| The language saved on the account                      | `packages/shared/src/i18n/saved-language.ts`, `apps/web/src/lib/i18n/save-language.ts` |
+| iOS and Android                                        | see [How the apps pick a language](#how-the-apps-pick-a-language)                      |
 
 ## How the web picks a language
 
@@ -57,13 +60,30 @@ The server resolves it once per request and passes it to `LanguageProvider`. Cli
 
 The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md).
 
-### Emails
+## How the apps pick a language
+
+iOS and Android (`apps/mobile`):
+
+1. The Language setting under Appearance in Settings, stored on the device (`src/lib/language-preference.ts`).
+2. The device's languages, or the app's own from the system settings: the first one Drafto has.
+3. English.
+
+`LanguageProvider` (`src/providers/language-provider.tsx`) wraps the app. The choice is read synchronously, so the first frame is already in the right language. `useTranslation()` gives `t`, `translate` and `i18n`, and `<Message>` puts an element inside a text.
+
+- **Saving on the account:** `src/lib/save-language.ts` marks a choice as pending and sends it at once, or at the next launch, sign-in or connection. An account without a language gets the app's.
+- **Errors** travel as a `UserMessage` (a key) or a `LocalizedError` and become text where they are shown (`src/lib/user-message.ts`). Text from a library or a server is shown in English only; Polish readers get our general message.
+- **The editor's toolbar:** `toolbarLabel` in `src/components/editor/toolbar-items.ts` translates TenTap's labels. The link bar's texts come from the editor theme, through a patch in `patches/`.
+- **What the system shows:** the photo permission text is in `app.config.ts` (English) and `locales/pl.json`. `supportedLocales` declares both languages for the per-app language setting. A change to either needs a new native build.
+- **Store listings:** `store/metadata/{en-US,pl-PL}.json`. A test checks the stores' length limits.
+
+## Emails
 
 The language of an account's emails is in its Supabase user metadata, `drafto_lang`. It is saved:
 
 - at email sign-up, with the form's language
 - at the first Google or Apple sign-in (`/auth/callback`), when none is saved
 - when a signed-in user changes the Language setting or uses the switcher
+- by the iOS and Android apps, at email sign-up, on a choice, and for an account that has none
 
 The Supabase templates (`supabase/templates/*.html`, subjects in `supabase/config.toml`) hold both languages and must be [applied by hand](../../apps/web/src/lib/email/SUPABASE_TEMPLATES.md). `accountActiveEmail` reads the same key. An account without it gets English.
 
@@ -76,7 +96,9 @@ The Supabase templates (`supabase/templates/*.html`, subjects in `supabase/confi
 5. Never join translated pieces into a sentence, because word order differs. Use one message with placeholders, or `<Message id values>` when a link or bold text sits inside it.
 6. Pass the translator to shared copy helpers: `describeAuthError(error, i18n)`, `formatRelativeTime(value, { i18n })`, `formatMegabytes(bytes, i18n.locale)`.
 
-ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `placeholder`, …) in `apps/web/src`. The admin and design-system pages and the per-language document files are exempt.
+A text only the apps show goes in `native.ts` under `native.*`. Reuse a shared key when the web already has the same text.
+
+ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `placeholder`, …) in `apps/web/src`, and in `apps/mobile` also in screen options and `Alert.alert`. The web's admin and design-system pages and the per-language document files are exempt.
 
 **The long documents** (privacy, support, account deletion) are one file per language. Change both. `legal-documents-parity.test.tsx` fails when their headings, paragraphs, lists, links or numbers differ.
 
@@ -102,6 +124,8 @@ Informal, second person, gender-neutral. Quotes are „…”, and decimals use 
 
 - `packages/shared/__tests__/i18n/`: plural forms, locale matching, catalogue completeness, the shared copy in Polish.
 - `apps/web/__tests__/unit/i18n/` and `__tests__/integration/polish-web.test.tsx`: the main components in Polish.
+- `apps/mobile/__tests__/providers/language-provider.test.tsx`, `lib/save-language.test.ts`: which language the app uses, and what reaches the account. The screens' own tests have a Polish part; `setDeviceLanguages("pl-PL")` from `helpers/test-utils` switches the device.
+- `apps/mobile/e2e/13-polish.yaml`: picks Polish in Settings, checks the tabs, restarts, and goes back.
 - `apps/web/__tests__/unit/middleware.test.ts`: who is redirected, and what each Polish address renders.
 - `apps/web/__tests__/integration/legal-documents-parity.test.tsx`: both versions of each document.
 - `apps/web/__tests__/unit/supabase-auth-emails.test.ts`: the Supabase templates and subjects in both languages.

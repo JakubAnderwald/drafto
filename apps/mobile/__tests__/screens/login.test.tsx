@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/test-utils";
 import LoginScreen from "../../app/(auth)/login";
 import { layout } from "@/theme/tokens";
 import { OfflineBannerHeightContext } from "@/hooks/use-offline-banner-height";
@@ -137,7 +137,7 @@ describe("LoginScreen", () => {
     afterEach(() => clearAuthCallbackError());
 
     it("shows one reported before the screen mounted", () => {
-      reportAuthCallbackError("Apple Sign-In failed. Please try again.");
+      reportAuthCallbackError({ key: "native.auth.appleFailed" });
 
       const { getByText } = render(<LoginScreen />);
 
@@ -146,7 +146,7 @@ describe("LoginScreen", () => {
 
     it("still shows it after the screen is mounted a second time", () => {
       // A cold start can mount, unmount and remount login while the router settles.
-      reportAuthCallbackError("Apple Sign-In failed. Please try again.");
+      reportAuthCallbackError({ key: "native.auth.appleFailed" });
       render(<LoginScreen />).unmount();
 
       const { getByText } = render(<LoginScreen />);
@@ -157,13 +157,13 @@ describe("LoginScreen", () => {
     it("shows one reported while the screen is open", () => {
       const { getByText } = render(<LoginScreen />);
 
-      act(() => reportAuthCallbackError("Apple Sign-In failed. Please try again."));
+      act(() => reportAuthCallbackError({ key: "native.auth.appleFailed" }));
 
       expect(getByText("Apple Sign-In failed. Please try again.")).toBeTruthy();
     });
 
     it("drops it when the user starts a new sign-in", () => {
-      reportAuthCallbackError("Apple Sign-In failed. Please try again.");
+      reportAuthCallbackError({ key: "native.auth.appleFailed" });
       const { getByText, queryByText } = render(<LoginScreen />);
 
       fireEvent.press(getByText("Log in"));
@@ -395,5 +395,26 @@ describe("LoginScreen — VoiceOver announcements (PrimeTestLab 11035 review)", 
 
       expect(getByPlaceholderText("you@example.com").props.value).toBe("me@example.com");
     });
+  });
+});
+
+describe("LoginScreen in Polish", () => {
+  beforeEach(() => setDeviceLanguages("pl-PL"));
+  afterEach(() => setDeviceLanguages("en-US"));
+
+  it("shows its texts, field errors and Supabase's refusal in Polish", async () => {
+    mockSignInWithPassword.mockResolvedValue({
+      error: { message: "Invalid login credentials", code: "invalid_credentials" },
+    });
+    const { getByTestId, getByText, findByText } = render(<LoginScreen />);
+    expect(getByText("Zaloguj się na swoje konto Drafto")).toBeTruthy();
+
+    fireEvent.press(getByTestId("login-button"));
+    expect(getByTestId("email-input-error")).toHaveTextContent("Podaj swój adres e-mail.");
+
+    fireEvent.changeText(getByTestId("email-input"), "a@example.com");
+    fireEvent.changeText(getByTestId("password-input"), "secret");
+    fireEvent.press(getByTestId("login-button"));
+    expect(await findByText("Nieprawidłowy e-mail lub hasło.")).toBeTruthy();
   });
 });

@@ -1,8 +1,8 @@
 "use client";
 
+import { displayNoteTitle } from "@drafto/shared";
 import { use, useState, useCallback, useRef } from "react";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import { displayNoteTitle } from "@/lib/note-title";
 import { IconButton } from "@/components/ui/icon-button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { RelativeTime } from "@/components/notes/relative-time";

@@ -9,7 +9,6 @@ import { createClient } from "@/lib/supabase/client";
 import { Message } from "@/components/i18n/message";
 import { useTranslation } from "@/hooks/use-translation";
 import { describeApiError } from "@/lib/i18n/api-error-copy";
-import { displayNoteTitle } from "@/lib/note-title";
 import { parseEnexStream } from "@/lib/import/enex-stream-parser";
 import { ImportError, describeImportError } from "@/lib/import/import-error";
 import { handleAuthError } from "@/lib/handle-auth-error";
@@ -22,6 +21,7 @@ import {
   contentQuotaErrorFromResponse,
   storageQuotaErrorFromResponse,
   toAttachmentUrl,
+  displayNoteTitle,
   type PlainMessageKey,
   type Translator,
 } from "@drafto/shared";

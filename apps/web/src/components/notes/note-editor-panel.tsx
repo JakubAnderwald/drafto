@@ -9,7 +9,6 @@ import { useAutoSave } from "@/hooks/use-auto-save";
 import { useTranslation } from "@/hooks/use-translation";
 import { useNoteSync, type NoteSnapshot, type NoteSyncEvent } from "@/hooks/use-note-sync";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import { toStoredTitle, toTitleInputValue } from "@/lib/note-title";
 import { maxTimestamp } from "@/lib/timestamps";
 import type { Block } from "@blocknote/core";
 import type { BadgeVariant } from "@/components/ui/badge";
@@ -18,6 +17,8 @@ import {
   MAX_TITLE_LENGTH,
   formatRelativeTime,
   normalizeBlocks,
+  toStoredTitle,
+  toTitleInputValue,
   type BlockNoteBlock,
   type PlainMessageKey,
 } from "@drafto/shared";

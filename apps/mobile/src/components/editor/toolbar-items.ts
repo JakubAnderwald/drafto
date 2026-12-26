@@ -1,5 +1,6 @@
 import { DEFAULT_TOOLBAR_ITEMS, HEADING_ITEMS } from "@10play/tentap-editor";
 import type { ToolbarItem } from "@10play/tentap-editor";
+import type { NativeTranslator, PlainNativeMessageKey } from "@drafto/shared/i18n/native";
 
 /**
  * Buttons that only switch the toolbar to another bar (the link field, the
@@ -39,3 +40,42 @@ export const NOTE_TOOLBAR_ITEMS: ToolbarItem[] = DEFAULT_TOOLBAR_ITEMS.map(focus
 
 /** TenTap's heading row (H1 to H6), each button focusing the editor first. */
 export const NOTE_HEADING_ITEMS: ToolbarItem[] = HEADING_ITEMS.map(focusingToolbarItem);
+
+/** TenTap's fixed English labels, which screen readers read out. */
+const LABEL_KEYS: Readonly<Record<string, PlainNativeMessageKey>> = {
+  Bold: "native.toolbar.bold",
+  Italic: "native.toolbar.italic",
+  Link: "native.toolbar.link",
+  "Task list": "native.toolbar.taskList",
+  Heading: "native.toolbar.heading",
+  "Close headings": "native.toolbar.closeHeadings",
+  Code: "native.toolbar.code",
+  Underline: "native.toolbar.underline",
+  Strikethrough: "native.toolbar.strikethrough",
+  Quote: "native.toolbar.quote",
+  "Ordered list": "native.toolbar.orderedList",
+  "Bullet list": "native.toolbar.bulletList",
+  Indent: "native.toolbar.indent",
+  Outdent: "native.toolbar.outdent",
+  Undo: "native.toolbar.undo",
+  Redo: "native.toolbar.redo",
+};
+
+/** The label in the user's language; one TenTap adds later stays as TenTap wrote it. */
+export function toolbarLabel(label: string, { t }: NativeTranslator): string {
+  const level = /^Heading (\d)$/.exec(label)?.[1];
+  if (level) return t("native.toolbar.headingLevel", { level });
+  const key = LABEL_KEYS[label];
+  return key ? t(key) : label;
+}
+
+/**
+ * The items with their labels in the user's language. Applied last, because
+ * `focusingToolbarItem` recognises TenTap's items by their English labels.
+ */
+export function translateToolbarItems(items: ToolbarItem[], i18n: NativeTranslator): ToolbarItem[] {
+  if (i18n.locale === "en") return items;
+  return items.map((item) =>
+    item.label === undefined ? item : { ...item, label: toolbarLabel(item.label, i18n) },
+  );
+}

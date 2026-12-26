@@ -1,5 +1,6 @@
 "use client";
 
+import { displayNoteTitle } from "@drafto/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Alert } from "@/components/ui/alert";
@@ -9,7 +10,6 @@ import { Input } from "@/components/ui/input";
 import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import { displayNoteTitle } from "@/lib/note-title";
 import { reportError } from "@/lib/report-error";
 import { MAX_SEARCH_QUERY_LENGTH } from "@/lib/search-query";
 

@@ -97,10 +97,10 @@ describe("the pages", () => {
 
   it("dates the policy in its language", () => {
     expect(outline(<PolicyEn />).text).toContain(
-      "Effective date: March 8, 2026 · Last updated: December 23, 2026",
+      "Effective date: March 8, 2026 · Last updated: December 26, 2026",
     );
     expect(outline(<PolicyPl />).text).toContain(
-      "Obowiązuje od: 8 marca 2026 · Ostatnia aktualizacja: 23 grudnia 2026",
+      "Obowiązuje od: 8 marca 2026 · Ostatnia aktualizacja: 26 grudnia 2026",
     );
   });
 });

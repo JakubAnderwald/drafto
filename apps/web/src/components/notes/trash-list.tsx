@@ -1,9 +1,8 @@
 "use client";
 
 import { use, useState, useCallback } from "react";
-import { formatRelativeTime } from "@drafto/shared";
+import { formatRelativeTime, displayNoteTitle } from "@drafto/shared";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import { displayNoteTitle } from "@/lib/note-title";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useTranslation } from "@/hooks/use-translation";

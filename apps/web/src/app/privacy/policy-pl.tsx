@@ -140,7 +140,8 @@ export function PolicyPl() {
             Konto zakładasz za pomocą adresu e-mail i hasła albo przez Google lub Apple.
             Przechowujemy Twój <strong>adres e-mail</strong>, datę rejestracji, informację, czy
             konto jest aktywne, oraz <strong>język</strong> (polski lub angielski), w którym piszemy
-            do Ciebie e-maile: ten, w którym konto powstało, albo wybrany przez Ciebie później.
+            do Ciebie e-maile: ten, w którym konto powstało, język Twojej aplikacji albo wybrany
+            przez Ciebie później.
           </p>
           <ul>
             <li>
@@ -311,6 +312,11 @@ export function PolicyPl() {
             synchronizują się z naszymi serwerami, gdy masz połączenie. Ta sama lokalna baza
             przechowuje do 30 dni użycia, które nie zostały jeszcze wysłane, aż do następnej
             synchronizacji.
+          </p>
+          <p>
+            Aplikacje na iOS i Androida używają języka Twojego urządzenia. Jeśli wybierzesz inny w
+            ustawieniach, zapisują ten wybór na urządzeniu. Zapisują też język na Twoim koncie, na
+            potrzeby naszych e-maili do Ciebie.
           </p>
           <p>
             Aby obrazy w notatkach były widoczne bez połączenia, aplikacje przechowują na urządzeniu

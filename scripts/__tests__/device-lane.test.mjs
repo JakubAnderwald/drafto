@@ -2007,6 +2007,7 @@ describe("review fixes", () => {
         "09-password-visibility.yaml",
         "10-swipe-hint.yaml",
         "12-signup-email.yaml",
+        "13-polish.yaml",
         "ios-all.yaml",
         "android-all.yaml",
         "ios-only/08-fab-above-home-indicator.yaml",

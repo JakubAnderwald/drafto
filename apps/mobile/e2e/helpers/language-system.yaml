@@ -1,0 +1,25 @@
+appId: eu.drafto.mobile
+---
+# Subflow: put the app's Language setting back to the system language, from any signed-in state.
+# Does nothing when the app shows no tabs in Polish. Used by 13-polish.yaml, also when it fails.
+
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Ustawienia.*|Settings.*|Log In|Zaloguj się"
+    timeout: 60000
+- runFlow:
+    when:
+      visible: "Ustawienia.*"
+    commands:
+      - tapOn: "Ustawienia.*"
+      - scrollUntilVisible:
+          element:
+            id: "language-option-system"
+          direction: DOWN
+          timeout: 10000
+      - tapOn:
+          id: "language-option-system"
+      - extendedWaitUntil:
+          visible: "Settings.*"
+          timeout: 10000

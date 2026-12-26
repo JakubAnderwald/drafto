@@ -159,7 +159,7 @@ All UI code must use the design system defined in `apps/web/src/app/globals.css`
 
 ## Localization
 
-User-facing text lives in the shared catalogue, in English **and** Polish: `packages/shared/src/i18n/messages/{en,pl}/`. On the web, show it with `t("…")` from `useTranslation()` (client) or `getTranslator()` (server). A missing Polish text fails `pnpm typecheck`, and literal text in JSX fails lint. Never translate a stored value (`Untitled`, `Notes`) or an API/MCP response. How-to, glossary and which screens are still English: [`docs/features/localization.md`](./docs/features/localization.md).
+User-facing text lives in the shared catalogue, in English **and** Polish: `packages/shared/src/i18n/messages/{en,pl}/`. Texts only the native apps show go in `native.ts` there. Show a text with `t("…")` from `useTranslation()` (web client, iOS and Android) or `getTranslator()` (web server). A missing Polish text fails `pnpm typecheck`, and literal text in JSX fails lint. Never translate a stored value (`Untitled`, `Notes`) or an API/MCP response. How-to, glossary and which screens are still English: [`docs/features/localization.md`](./docs/features/localization.md).
 
 ## Testing Requirements
 

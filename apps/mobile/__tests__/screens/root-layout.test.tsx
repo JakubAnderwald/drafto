@@ -140,6 +140,11 @@ function headerLeftOf(options: Record<string, unknown> | undefined) {
   return headerLeft ? render(headerLeft()) : null;
 }
 
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn().mockResolvedValue(undefined),
+}));
+
 describe("RootLayout screen options", () => {
   beforeEach(() => {
     mockScreens.length = 0;
