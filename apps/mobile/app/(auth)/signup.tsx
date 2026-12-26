@@ -2,6 +2,7 @@ import { useState, useMemo } from "react";
 import { Text, View, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
 import { Link } from "expo-router";
 import { useHeaderHeight } from "@react-navigation/elements";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   MIN_PASSWORD_LENGTH,
   SIGNUP_EMAIL_REDIRECT_URL,
@@ -35,6 +36,7 @@ export default function SignupScreen() {
   // The keyboard is in window coordinates, so the offset is everything above this
   // view: the header (kept for its Back button) and, while offline, the banner below it.
   const keyboardOffset = useHeaderHeight() + useOfflineBannerHeight();
+  const { bottom: bottomInset } = useSafeAreaInsets();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -127,7 +129,12 @@ export default function SignupScreen() {
       keyboardVerticalOffset={keyboardOffset}
     >
       <ScrollView
-        contentContainerStyle={[styles.container, columnStyle]}
+        // Android's navigation buttons lie over the screen: the last link scrolls clear of them.
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: spacing["2xl"] + bottomInset },
+          columnStyle,
+        ]}
         keyboardShouldPersistTaps="handled"
       >
         <Text style={styles.title}>{t("native.auth.signupTitle")}</Text>

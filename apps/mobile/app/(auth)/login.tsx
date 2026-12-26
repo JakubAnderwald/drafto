@@ -33,7 +33,7 @@ export default function LoginScreen() {
   // The form sits in a narrow centred column on a wide window (ADR-0119).
   const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // No header above this screen, so it keeps its own content clear of the status bar.
-  const { top: topInset } = useSafeAreaInsets();
+  const { top: topInset, bottom: bottomInset } = useSafeAreaInsets();
   // Offline, the banner sits above this screen; the keyboard is in window coordinates.
   const offlineBannerHeight = useOfflineBannerHeight();
   const [email, setEmail] = useState("");
@@ -110,7 +110,12 @@ export default function LoginScreen() {
       keyboardVerticalOffset={offlineBannerHeight}
     >
       <ScrollView
-        contentContainerStyle={[styles.container, columnStyle]}
+        // Android's navigation buttons lie over the screen: the last link scrolls clear of them.
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: spacing["2xl"] + bottomInset },
+          columnStyle,
+        ]}
         keyboardShouldPersistTaps="handled"
       >
         <Text style={styles.title}>{t("auth.loginTitle")}</Text>
