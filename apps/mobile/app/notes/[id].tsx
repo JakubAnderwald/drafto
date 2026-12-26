@@ -29,6 +29,7 @@ import { buildEditorTheme } from "@/lib/editor-theme";
 import {
   ATTACHMENT_SIZES_CSS_TAG,
   buildAttachmentSizeCss,
+  toStoredTitle,
   toTitleInputValue,
   contentToTiptap,
   contentToBlocknote,
@@ -226,13 +227,12 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
     onSave: useCallback(
       async (text: string): Promise<boolean> => {
         if (!noteId) return false;
-        const trimmed = text.trim();
-        if (!trimmed) return false;
+        const stored = toStoredTitle(text.trim());
         const written = await database.write(async () => {
           const record = await database.get<Note>("notes").find(noteId);
-          if (record.title === trimmed) return false;
+          if (record.title === stored) return false;
           await record.update((r) => {
-            r.title = trimmed;
+            r.title = stored;
           });
           return true;
         });

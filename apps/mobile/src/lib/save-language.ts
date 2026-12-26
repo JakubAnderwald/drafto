@@ -2,9 +2,12 @@ import * as SecureStore from "expo-secure-store";
 import { hasSavedLanguage, isLocale, savedLanguageData, type Locale } from "@drafto/shared";
 
 import { supabase } from "@/lib/supabase";
+import { updateUserData } from "@/lib/update-user-data";
 
 // One entry per account, so a choice made offline by one user is never sent for another.
 const pendingKey = (userId: string) => `drafto_language_pending_${userId}`;
+/** Written over a choice the account has. It is no language, so it reads as nothing pending. */
+const SENT = "sent";
 
 /** Remembers a choice until the account has it, so one made offline survives a restart. */
 export function markLanguagePending(userId: string, locale: Locale): void {
@@ -26,8 +29,8 @@ let lastSave: Promise<void> = Promise.resolve();
 /**
  * Brings the account's language, which its emails use, in line with the app: sends a choice that
  * is still pending, or gives an account without a language the app's own. An account that has one
- * keeps it. Saves run one at a time, because Supabase's client doesn't order them and the last
- * choice has to win. Never call this from an `onAuthStateChange` listener: the client waits for
+ * keeps it. Saves run one at a time, because requests can overtake each other and the last choice
+ * has to win. Never call this from an `onAuthStateChange` listener: the client waits for
  * its listeners, so they would wait for each other.
  */
 export function saveAccountLanguage(userId: string, appLocale: Locale): Promise<void> {
@@ -37,8 +40,7 @@ export function saveAccountLanguage(userId: string, appLocale: Locale): Promise<
 
 async function save(userId: string, appLocale: Locale): Promise<void> {
   try {
-    // Without a session `updateUser()` fails, and that failure deletes the code verifier a
-    // password-reset link needs. The account may also have changed since this save was queued.
+    // The account may have changed, or signed out, since this save was queued.
     const { data, error: sessionError } = await supabase.auth.getSession();
     if (sessionError) throw sessionError;
     if (data.session?.user.id !== userId) return;
@@ -52,13 +54,11 @@ async function save(userId: string, appLocale: Locale): Promise<void> {
       if (hasSavedLanguage(fresh.user.user_metadata)) return;
     }
 
-    const { error } = await supabase.auth.updateUser({
-      data: savedLanguageData(pending ?? appLocale),
-    });
-    if (error) throw error;
-    // A choice made while this one was on its way stays pending for the save queued after it.
+    await updateUserData(data.session.access_token, savedLanguageData(pending ?? appLocale));
+    // A choice made while this one was on its way stays pending for the save queued after it. The
+    // check and the write are synchronous, so no choice can land between them and be lost.
     if (pending && readPendingLanguage(userId) === pending) {
-      await SecureStore.deleteItemAsync(pendingKey(userId));
+      SecureStore.setItem(pendingKey(userId), SENT);
     }
   } catch (error) {
     console.warn("[language] Could not save the language on the account:", error);

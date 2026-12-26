@@ -17,6 +17,7 @@ import {
   DEFAULT_NOTE_TITLE,
   dateLocale,
   displayNoteTitle,
+  toStoredTitle,
   toTitleInputValue,
 } from "@drafto/shared";
 
@@ -104,15 +105,17 @@ export default function NotesListScreen() {
   };
 
   const handleRename = async (id: string) => {
-    const trimmed = editTitle.trim();
-    if (!trimmed || submitting) return;
+    if (submitting) return;
+    const title = toStoredTitle(editTitle.trim());
 
     try {
       setSubmitting(true);
       const note = await database.get<Note>("notes").find(id);
       await database.write(async () => {
+        // An update without a change would still move the note up the list and sync it.
+        if (note.title === title) return;
         await note.update((record) => {
-          record.title = trimmed;
+          record.title = title;
         });
       });
       // The list keeps taps while the keyboard is up, so the keyboard is put away here.
@@ -174,6 +177,8 @@ export default function NotesListScreen() {
           <TextInput
             style={[styles.input, styles.editInput]}
             defaultValue={editTitle}
+            placeholder={t("notes.untitled")}
+            placeholderTextColor={semantic.fgSubtle}
             onChangeText={setEditTitle}
             autoFocus
             autoCorrect={false}

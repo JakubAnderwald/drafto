@@ -33,7 +33,7 @@ onFlowComplete:
 
 # --- The open screen changes at once ---
 - extendedWaitUntil:
-    visible: "Systemowy"
+    visible: "(?i)wygląd"
     timeout: 10000
 # Section titles can be uppercased on screen, so match them case-insensitively.
 - assertVisible: "(?i)język"
