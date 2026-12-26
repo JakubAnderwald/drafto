@@ -137,7 +137,7 @@ export function PolicyEn() {
             You create an account with an email address and password, or with Google or Apple. We
             store your <strong>email address</strong>, when you signed up, whether your account is
             active, and the <strong>language</strong> (English or Polish) to write our emails to you
-            in: the one you signed up in, or the one you chose later.
+            in: the one you signed up in, the one your app uses, or the one you chose later.
           </p>
           <ul>
             <li>
@@ -300,6 +300,12 @@ export function PolicyEn() {
             SQLite for offline access. This data stays on your device and syncs with our servers
             when you are online. The same local database holds up to 30 usage days that have not
             been sent yet, until the next sync.
+          </p>
+          <p>
+            The iOS and Android apps use your device&apos;s language, or English if they don&apos;t
+            support it. If you choose another one in Settings, they keep that choice on the device.
+            They save the language on your account too, for our emails to you: the one you choose,
+            or the app&apos;s if your account has none yet.
           </p>
           <p>
             So that the images in your notes show without a connection, these apps also keep a copy

@@ -11,7 +11,6 @@ vi.mock("@/lib/report-error", () => ({
 }));
 
 const { saveLanguage } = await import("@/lib/i18n/save-language");
-const { hasSavedLanguage, savedLanguage } = await import("@/lib/i18n/saved-language");
 
 describe("saveLanguage", () => {
   beforeEach(() => {
@@ -113,20 +112,5 @@ describe("saveLanguage", () => {
       [refused, "i18n:save-language", { level: "warning" }],
       [offline, "i18n:save-language", { level: "warning" }],
     ]);
-  });
-});
-
-describe("the saved language", () => {
-  it("is read from Drafto's own key, never from the one Google fills", () => {
-    expect(savedLanguage({ drafto_lang: "pl" })).toBe("pl");
-    expect(savedLanguage({ locale: "pl" })).toBe("en");
-    expect(hasSavedLanguage({ locale: "pl" })).toBe(false);
-  });
-
-  it("is English for a missing or unknown value", () => {
-    for (const metadata of [undefined, null, {}, { drafto_lang: 5 }, { drafto_lang: "de" }]) {
-      expect(savedLanguage(metadata)).toBe("en");
-      expect(hasSavedLanguage(metadata)).toBe(false);
-    }
   });
 });

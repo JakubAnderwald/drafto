@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, Suspense, type ReactNode } from "react";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createTranslator } from "@drafto/shared";
+import { createTranslator, displayNoteTitle } from "@drafto/shared";
 import { pl } from "@drafto/shared/i18n/messages/pl/index";
 import { LanguageProvider } from "@/components/i18n/language-provider";
 import { AppMenu } from "@/components/layout/app-menu";
@@ -12,7 +12,6 @@ import { NoteList } from "@/components/notes/note-list";
 import { RelativeTime } from "@/components/notes/relative-time";
 import { TrashList } from "@/components/notes/trash-list";
 import { SearchOverlay } from "@/components/search/search-overlay";
-import { displayNoteTitle } from "@/lib/note-title";
 
 vi.mock("@/env", () => ({
   env: {

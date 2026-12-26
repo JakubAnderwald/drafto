@@ -1,14 +1,17 @@
 import { useEffect } from "react";
 import { ActivityIndicator, LogBox, Platform, View, StyleSheet } from "react-native";
 import { Stack, useSegments, useRouter } from "expo-router";
-import { ACCOUNT_INACTIVE_TITLE } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 LogBox.ignoreAllLogs();
 
 import { AuthProvider, useAuth } from "@/providers/auth-provider";
 import { DatabaseProvider } from "@/providers/database-provider";
 import { configureGoogleSignIn } from "@/lib/oauth";
+import { LanguageProvider } from "@/providers/language-provider";
 import { ThemeProvider, useTheme } from "@/providers/theme-provider";
+import { useAccountLanguageSync } from "@/hooks/use-save-language";
+import { useTranslation } from "@/hooks/use-translation";
 import { OfflineBannerProvider } from "@/providers/offline-banner-provider";
 import { SystemBars } from "@/components/system-bars";
 import { HeaderCloseButton } from "@/components/navigation/header-close-button";
@@ -133,9 +136,9 @@ function closeIfAboveModal({ route, navigation }: StackScreenProps, testID: stri
 }
 
 // Search is the one modal route (MODAL_ROUTES in src/lib/sheet-presentation.ts).
-function searchScreenOptions() {
+function searchScreenOptions({ t }: NativeTranslator) {
   return {
-    title: "Search",
+    title: t("native.search"),
     presentation: "modal" as const,
     headerLeft: sheetCloseButton("search-close"),
   };
@@ -145,16 +148,24 @@ function notebookScreenOptions(props: StackScreenProps) {
   return { title: "", headerLeft: closeIfAboveModal(props, "notebook-sheet-close") };
 }
 
-function noteScreenOptions(props: StackScreenProps) {
+function noteScreenOptions(props: StackScreenProps, { t }: NativeTranslator) {
   return {
     title: "",
-    headerBackTitle: "Notes",
+    headerBackTitle: t("notes.title"),
     headerLeft: closeIfAboveModal(props, "note-sheet-close"),
   };
 }
 
+/** Keeps the account's language, which its emails use, in line with the app's. */
+function AccountLanguageSync() {
+  useAccountLanguageSync();
+  return null;
+}
+
 function ThemedStack() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
 
   return (
     <>
@@ -172,34 +183,46 @@ function ThemedStack() {
         >
           {/* The title is never shown as a header (headerShown: false), but iOS uses it as the
               back-button label on screens pushed from the tabs; without it that reads "(tabs)". */}
-          <Stack.Screen name="(tabs)" options={{ headerShown: false, title: "Notebooks" }} />
+          <Stack.Screen
+            name="(tabs)"
+            options={{ headerShown: false, title: t("notebooks.title") }}
+          />
           {/* Auth screens carry their own body headings, so a header title would repeat them.
               Login, reset and waiting have no header at all; sign-up and forgot-password keep an
               empty one for the back button. The titles stay: iOS uses them as the back label.
               Login replaces the app on sign-out, and "pop" makes that read as going back. */}
           <Stack.Screen
             name="(auth)/login"
-            options={{ title: "Log In", headerShown: false, animationTypeForReplace: "pop" }}
+            options={{
+              title: t("auth.loginTitle"),
+              headerShown: false,
+              animationTypeForReplace: "pop",
+            }}
           />
-          <Stack.Screen name="(auth)/signup" options={{ title: "Sign Up", headerTitle: "" }} />
+          <Stack.Screen
+            name="(auth)/signup"
+            options={{ title: t("native.auth.signupTitle"), headerTitle: "" }}
+          />
           <Stack.Screen
             name="(auth)/forgot-password"
-            options={{ title: "Forgot Password", headerTitle: "" }}
+            options={{ title: t("auth.forgotTitle"), headerTitle: "" }}
           />
           <Stack.Screen
             name="(auth)/reset-password"
-            options={{ title: "Reset Password", headerShown: false, gestureEnabled: false }}
+            options={{ title: t("auth.resetTitle"), headerShown: false, gestureEnabled: false }}
           />
           <Stack.Screen
             name="(auth)/waiting-for-approval"
-            options={{ title: ACCOUNT_INACTIVE_TITLE, headerShown: false, gestureEnabled: false }}
+            options={{ title: t("auth.inactiveTitle"), headerShown: false, gestureEnabled: false }}
           />
           {/* The notebook screen titles itself with the notebook's name once it loads. */}
           <Stack.Screen name="notebooks/[id]" options={notebookScreenOptions} />
           {/* The editor's title field is the title, so the header shows only the back
-              button. Its label stays "Notes" rather than the notebook's name. */}
-          <Stack.Screen name="notes/[id]" options={noteScreenOptions} />
-          <Stack.Screen name="search" options={searchScreenOptions} />
+              button. Its label is "Notes" rather than the notebook's name. */}
+          <Stack.Screen name="notes/[id]" options={(props) => noteScreenOptions(props, i18n)} />
+          {/* The screen's own text says what happened, so the header shows only the back button. */}
+          <Stack.Screen name="+not-found" options={{ title: "" }} />
+          <Stack.Screen name="search" options={() => searchScreenOptions(i18n)} />
         </Stack>
       </View>
     </>
@@ -208,27 +231,30 @@ function ThemedStack() {
 
 export default function RootLayout() {
   return (
-    <ThemeProvider>
-      <OfflineBannerProvider>
-        {/* Above RouteGuard, so the bars follow the theme on the launch loading screen too. */}
-        <SystemBars />
-        <AuthProvider>
-          <ToastProvider>
-            <DatabaseProvider>
-              {/* Where dialogs draw on Android: above the navigator, in the app's own
+    <LanguageProvider>
+      <ThemeProvider>
+        <OfflineBannerProvider>
+          {/* Above RouteGuard, so the bars follow the theme on the launch loading screen too. */}
+          <SystemBars />
+          <AuthProvider>
+            <AccountLanguageSync />
+            <ToastProvider>
+              <DatabaseProvider>
+                {/* Where dialogs draw on Android: above the navigator, in the app's own
                   window, so the system bars keep the in-app theme (ADR-0092). Inside
                   every app-wide provider, so a dialog reads the same contexts as in an
                   iOS Modal. */}
-              <ModalOverlayHost>
-                <RouteGuard>
-                  <ThemedStack />
-                </RouteGuard>
-              </ModalOverlayHost>
-            </DatabaseProvider>
-          </ToastProvider>
-        </AuthProvider>
-      </OfflineBannerProvider>
-    </ThemeProvider>
+                <ModalOverlayHost>
+                  <RouteGuard>
+                    <ThemedStack />
+                  </RouteGuard>
+                </ModalOverlayHost>
+              </DatabaseProvider>
+            </ToastProvider>
+          </AuthProvider>
+        </OfflineBannerProvider>
+      </ThemeProvider>
+    </LanguageProvider>
   );
 }
 

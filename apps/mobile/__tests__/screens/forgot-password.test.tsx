@@ -3,7 +3,7 @@ import { KeyboardAvoidingView, AccessibilityInfo, Platform } from "react-native"
 import { useHeaderHeight } from "@react-navigation/elements";
 import { AUTH_RATE_LIMITED_MESSAGE, INVALID_EMAIL_MESSAGE } from "@drafto/shared";
 
-import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/test-utils";
 import ForgotPasswordScreen from "../../app/(auth)/forgot-password";
 import { OfflineBannerHeightContext } from "@/hooks/use-offline-banner-height";
 
@@ -301,5 +301,23 @@ describe("ForgotPasswordScreen — VoiceOver announcements (PrimeTestLab 11035 r
       INVALID_EMAIL_MESSAGE,
     );
     expect(announced(INVALID_EMAIL_MESSAGE)).toBe(2);
+  });
+});
+
+describe("ForgotPasswordScreen in Polish", () => {
+  beforeEach(() => setDeviceLanguages("pl-PL"));
+  afterEach(() => setDeviceLanguages("en-US"));
+
+  it("puts the address inside the confirmation sentence", async () => {
+    mockResetPasswordForEmail.mockResolvedValue({ error: null });
+    mockUseNetworkStatus.mockReturnValue({ isConnected: true, isInternetReachable: true });
+    const { getByTestId, findByText } = render(<ForgotPasswordScreen />);
+    fireEvent.changeText(getByTestId("forgot-password-email-input"), "a@example.com");
+    fireEvent.press(getByTestId("forgot-password-submit"));
+    expect(
+      await findByText(
+        "Wysłaliśmy link do zresetowania hasła na adres a@example.com. Otwórz go na tym urządzeniu, aby ustawić nowe hasło.",
+      ),
+    ).toBeTruthy();
   });
 });

@@ -2,7 +2,7 @@ import React from "react";
 import { Alert, FlatList, Platform, type AlertButton } from "react-native";
 import * as SecureStore from "expo-secure-store";
 
-import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/test-utils";
 import { swipeActionLabels, triggerSwipeAction } from "../helpers/swipe-actions";
 import TrashScreen from "../../app/(tabs)/trash";
 
@@ -313,5 +313,33 @@ describe("TrashScreen", () => {
         expect.any(Array),
       );
     });
+  });
+});
+
+describe("TrashScreen in Polish", () => {
+  beforeEach(() => setDeviceLanguages("pl-PL"));
+  afterEach(() => setDeviceLanguages("en-US"));
+
+  it("translates the stored default title and the date, and leaves other titles alone", async () => {
+    mockLoading = false;
+    mockNotes.length = 0;
+    mockNotes.push(
+      { id: "n1", title: "Untitled", trashedAt: new Date(2026, 0, 2) },
+      { id: "n2", title: "Trash", trashedAt: null },
+    );
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const { getByText, queryByText } = render(<TrashScreen />);
+    await act(async () => {});
+
+    expect(queryByText("Untitled")).toBeNull();
+    expect(getByText("W koszu od 2.01.2026")).toBeTruthy();
+    expect(getByText("Trash")).toBeTruthy();
+
+    fireEvent.press(getByText("Bez tytułu"));
+    expect(alert.mock.calls.at(-1)?.[0]).toBe("Bez tytułu");
+    expect(lastAlertButtons(alert).map(({ text }) => text)).toEqual(
+      expect.arrayContaining(["Przywróć", "Usuń trwale", "Anuluj"]),
+    );
+    alert.mockRestore();
   });
 });

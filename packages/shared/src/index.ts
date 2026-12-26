@@ -338,6 +338,21 @@ export {
   localizeDecimal,
   pluralCategory,
 } from "./i18n";
+// The language of an account's emails, and the public pages' address in each language (ADR-0127).
+export {
+  SAVED_LANGUAGE_KEY,
+  hasSavedLanguage,
+  savedLanguage,
+  savedLanguageData,
+} from "./i18n/saved-language";
+export { PUBLIC_PAGE_PATHS, publicPageUrl, publicPath } from "./i18n/public-pages";
+export type { PublicPageId } from "./i18n/public-pages";
+export {
+  DEFAULT_NOTE_TITLE,
+  displayNoteTitle,
+  toStoredTitle,
+  toTitleInputValue,
+} from "./notes/note-title";
 export type {
   LanguagePreference,
   Locale,

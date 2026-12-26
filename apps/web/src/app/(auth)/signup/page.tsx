@@ -3,7 +3,12 @@
 import { useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
-import { MIN_PASSWORD_LENGTH, hasFieldErrors, validateCredentials } from "@drafto/shared";
+import {
+  MIN_PASSWORD_LENGTH,
+  hasFieldErrors,
+  validateCredentials,
+  savedLanguageData,
+} from "@drafto/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -17,7 +22,6 @@ import {
   type AuthFormErrors,
 } from "@/hooks/use-auth-form-errors";
 import { useTranslation } from "@/hooks/use-translation";
-import { savedLanguageData } from "@/lib/i18n/saved-language";
 
 export default function SignupPage() {
   const i18n = useTranslation();

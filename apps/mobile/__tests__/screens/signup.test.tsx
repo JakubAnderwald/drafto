@@ -176,7 +176,7 @@ describe("SignupScreen", () => {
       expect(mockSignUp).toHaveBeenCalledWith({
         email: "new@example.com",
         password: "secret123",
-        options: { emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL },
+        options: { emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL, data: { drafto_lang: "en" } },
       });
     });
   });

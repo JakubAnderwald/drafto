@@ -4,6 +4,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { displayNoteTitle } from "@drafto/shared";
+
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { useSearch } from "@/hooks/use-search";
 import { useReadableLayout } from "@/hooks/use-readable-layout";
@@ -18,6 +21,8 @@ export default function SearchScreen() {
   const [query, setQuery] = useState("");
   const { results, loading } = useSearch(query);
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const router = useRouter();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // A stack screen on Android and a sheet on iOS, both without a tab bar: pad
@@ -42,14 +47,14 @@ export default function SearchScreen() {
           />
           <View style={styles.rowContent}>
             <Text style={styles.rowTitle} numberOfLines={1}>
-              {item.title}
+              {displayNoteTitle(item.title, i18n)}
             </Text>
-            {item.isTrashed ? <Text style={styles.trashBadge}>Trash</Text> : null}
+            {item.isTrashed ? <Text style={styles.trashBadge}>{i18n.t("trash.title")}</Text> : null}
           </View>
         </View>
       </Pressable>
     ),
-    [router, styles, semantic.fgSubtle],
+    [router, styles, semantic.fgSubtle, i18n],
   );
 
   const trimmedQuery = query.trim();
@@ -60,7 +65,7 @@ export default function SearchScreen() {
         <ReadableColumn>
           <TextInput
             style={styles.searchInput}
-            placeholder="Search notes and notebooks..."
+            placeholder={t("search.placeholder")}
             placeholderTextColor={semantic.fgSubtle}
             value={query}
             onChangeText={setQuery}
@@ -74,8 +79,8 @@ export default function SearchScreen() {
       ) : results.length === 0 && trimmedQuery ? (
         <EmptyState
           icon="search-outline"
-          title="No notes found"
-          subtitle="Try a different search term"
+          title={t("search.noResults")}
+          subtitle={t("native.searchHint")}
         />
       ) : (
         <FlatList

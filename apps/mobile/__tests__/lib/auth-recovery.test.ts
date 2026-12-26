@@ -204,9 +204,7 @@ describe("completeRecoveryFromUrl", () => {
 
       expect(mockSetSession).not.toHaveBeenCalled();
       expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
-      expect(onRecoveryError).toHaveBeenCalledWith(
-        "This password reset link is missing its credentials. Request a new one.",
-      );
+      expect(onRecoveryError).toHaveBeenCalledWith({ key: "native.auth.resetLinkIncomplete" });
     },
   );
 
@@ -225,7 +223,10 @@ describe("completeRecoveryFromUrl", () => {
       { onRecoveryError },
     );
 
-    expect(onRecoveryError).toHaveBeenCalledWith("Email link is invalid or has expired");
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkInvalid",
+      detail: "Email link is invalid or has expired",
+    });
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
 
@@ -235,19 +236,16 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith("code expired");
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkFailed",
+      detail: "code expired",
+    });
   });
 
   it.each([
-    [
-      "pkce_code_verifier_not_found",
-      "Open this link on the device where you asked for the reset, or request a new one.",
-    ],
-    ["flow_state_expired", "This password reset link has expired. Request a new one."],
-    [
-      "flow_state_not_found",
-      "This password reset link has already been used or has expired. Request a new one.",
-    ],
+    ["pkce_code_verifier_not_found", { key: "native.auth.resetLinkOtherDevice" }],
+    ["flow_state_expired", { key: "native.auth.resetLinkExpired" }],
+    ["flow_state_not_found", { key: "native.auth.resetLinkUsed" }],
   ])("explains the %s exchange failure in plain words", async (code, message) => {
     mockExchangeCodeForSession.mockResolvedValue({
       data: {},
@@ -271,7 +269,10 @@ describe("completeRecoveryFromUrl", () => {
     );
 
     expect(onRecoveryError).toHaveBeenCalledTimes(1);
-    expect(onRecoveryError).toHaveBeenCalledWith("code expired");
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkFailed",
+      detail: "code expired",
+    });
   });
 
   it("reports a credential-less recovery link rather than hanging", async () => {
@@ -284,9 +285,7 @@ describe("completeRecoveryFromUrl", () => {
     });
 
     expect(onRecoveryDetected).toHaveBeenCalled();
-    expect(onRecoveryError).toHaveBeenCalledWith(
-      "This password reset link is missing its credentials. Request a new one.",
-    );
+    expect(onRecoveryError).toHaveBeenCalledWith({ key: "native.auth.resetLinkIncomplete" });
   });
 
   it("converts a thrown transport failure into a recovery error", async () => {
@@ -295,7 +294,10 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith("Network request failed");
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkFailed",
+      detail: "Network request failed",
+    });
   });
 
   it("does not require any callbacks", async () => {
@@ -399,7 +401,10 @@ describe("createRecoveryLinkHandler", () => {
     handler.handle(linkFor("a"));
     await flush();
 
-    expect(onRecoveryError).toHaveBeenCalledWith("code expired");
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkFailed",
+      detail: "code expired",
+    });
   });
 
   it("ignores a duplicate of a link still in flight, so a consumed code cannot mask success", async () => {
@@ -483,7 +488,9 @@ describe("createRecoveryLinkHandler", () => {
 
     expect(mockExchangeCodeForSession.mock.calls).toEqual([["a"], ["b"]]);
     // Reported once: the throw is logged, not fed back to the callback as a second error.
-    expect(onRecoveryError.mock.calls).toEqual([["expired"]]);
+    expect(onRecoveryError.mock.calls).toEqual([
+      [{ key: "native.auth.resetLinkFailed", detail: "expired" }],
+    ]);
     expect(errorSpy).toHaveBeenCalledWith(
       "[auth-recovery] Failed to handle a recovery link:",
       expect.any(Error),

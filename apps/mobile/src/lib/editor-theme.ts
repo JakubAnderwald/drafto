@@ -1,9 +1,10 @@
 import { darkEditorTheme } from "@10play/tentap-editor";
 import type { EditorTheme, RecursivePartial } from "@10play/tentap-editor";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 import type { SemanticColors } from "@/theme/tokens";
 
-// Mirrored in apps/desktop/src/lib/editor-theme.ts.
+// Mirrored in apps/desktop/src/lib/editor-theme.ts, except the link bar's translated texts.
 
 /** TenTap's toolbar row height (its RichText assumes 44 too). */
 export const EDITOR_TOOLBAR_HEIGHT = 44;
@@ -29,6 +30,7 @@ export const EDITOR_TOOLBAR_HEIGHT = 44;
 export function buildEditorTheme(
   semantic: SemanticColors,
   isDark: boolean,
+  { t }: NativeTranslator,
 ): RecursivePartial<EditorTheme> {
   const base: RecursivePartial<EditorTheme> = isDark ? darkEditorTheme : {};
   const fixedRow = {
@@ -54,6 +56,9 @@ export function buildEditorTheme(
         addLinkContainer: fixedRow,
         linkInput: { backgroundColor: semantic.bg, color: semantic.fg },
         placeholderTextColor: semantic.fgSubtle,
+        hintText: t("native.toolbar.linkPlaceholder"),
+        doneButtonLabel: t("native.toolbar.linkInsert"),
+        closeButtonLabel: t("native.toolbar.linkClose"),
       },
     },
     webview: { backgroundColor: semantic.bg },

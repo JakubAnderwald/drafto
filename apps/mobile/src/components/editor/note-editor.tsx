@@ -1,13 +1,18 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { RichText, Toolbar } from "@10play/tentap-editor";
 import type { EditorBridge } from "@10play/tentap-editor";
 import type { WebViewMessageEvent } from "react-native-webview";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { EDITOR_WEBVIEW_FILE_ACCESS_PROPS } from "@/lib/editor-webview";
 import { useEditorPage } from "@/hooks/use-editor-page";
-import { NOTE_HEADING_ITEMS, NOTE_TOOLBAR_ITEMS } from "@/components/editor/toolbar-items";
+import {
+  NOTE_HEADING_ITEMS,
+  NOTE_TOOLBAR_ITEMS,
+  translateToolbarItems,
+} from "@/components/editor/toolbar-items";
 
 interface NoteEditorProps {
   editor: EditorBridge;
@@ -29,6 +34,9 @@ interface NoteEditorProps {
 
 export function NoteEditor({ editor, accessory, onMessage }: NoteEditorProps) {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const items = useMemo(() => translateToolbarItems(NOTE_TOOLBAR_ITEMS, i18n), [i18n]);
+  const headingItems = useMemo(() => translateToolbarItems(NOTE_HEADING_ITEMS, i18n), [i18n]);
   // On iOS the page loads from a file in the attachment cache, with read
   // access to the cached images (ADR-0086); until that file is checked, the
   // body stays an empty view of the editor's colour.
@@ -60,12 +68,7 @@ export function NoteEditor({ editor, accessory, onMessage }: NoteEditorProps) {
         formatting was out of reach while reading a note. Each formatting
         button focuses the editor before it applies (toolbar-items.ts), which
         brings the keyboard up. */}
-      <Toolbar
-        editor={editor}
-        items={NOTE_TOOLBAR_ITEMS}
-        headingItems={NOTE_HEADING_ITEMS}
-        hidden={false}
-      />
+      <Toolbar editor={editor} items={items} headingItems={headingItems} hidden={false} />
     </>
   );
 }

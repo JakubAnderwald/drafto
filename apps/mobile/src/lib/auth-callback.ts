@@ -17,13 +17,16 @@
 import { type AppDeepLink, parseAppDeepLink, readPkceFlowId } from "@/lib/app-deep-link";
 import { clearAuthCallbackError, reportAuthCallbackError } from "@/lib/auth-callback-errors";
 import { supabase } from "@/lib/supabase";
+import type { UserMessage } from "@/lib/user-message";
 
 /** Where Supabase sends the browser back to after Apple sign-in on Android. */
 export const AUTH_CALLBACK_URL = "drafto://auth/callback";
 
 const AUTH_CALLBACK_PATH = "auth/callback";
 
-export const APPLE_SIGN_IN_FAILED_MESSAGE = "Apple Sign-In failed. Please try again.";
+export const APPLE_SIGN_IN_FAILED = {
+  key: "native.auth.appleFailed",
+} as const satisfies UserMessage;
 
 /**
  * Errors that mean the user backed out on Apple's own page. Apple reports
@@ -32,7 +35,7 @@ export const APPLE_SIGN_IN_FAILED_MESSAGE = "Apple Sign-In failed. Please try ag
 const APPLE_CANCEL_ERRORS = new Set(["user_cancelled_authorize", "access_denied"]);
 
 export interface AuthCallbackResult {
-  error: string | null;
+  error: UserMessage | null;
 }
 
 /**
@@ -68,9 +71,9 @@ async function exchangeCode(code: string, flowId: string | null): Promise<AuthCa
     if (!error) {
       clearAuthCallbackError();
     }
-    return { error: error ? error.message : null };
+    return { error: error ? { ...APPLE_SIGN_IN_FAILED, detail: error.message } : null };
   } catch {
-    return { error: APPLE_SIGN_IN_FAILED_MESSAGE };
+    return { error: APPLE_SIGN_IN_FAILED };
   }
 }
 
@@ -87,7 +90,10 @@ function resolveCallback(link: AppDeepLink): Promise<AuthCallbackResult> {
     return Promise.resolve({ error: null });
   }
   return Promise.resolve({
-    error: params.get("error_description") || APPLE_SIGN_IN_FAILED_MESSAGE,
+    error: {
+      ...APPLE_SIGN_IN_FAILED,
+      detail: params.get("error_description") || undefined,
+    },
   });
 }
 
@@ -168,7 +174,7 @@ export function claimAuthCallbackDelivery(url: string): boolean {
     }
     await browserSessionsIdle();
     if (!takenBySession.has(outcome)) {
-      reportAuthCallbackError(APPLE_SIGN_IN_FAILED_MESSAGE);
+      reportAuthCallbackError(APPLE_SIGN_IN_FAILED);
     }
   });
   return true;

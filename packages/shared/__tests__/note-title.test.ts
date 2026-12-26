@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  DEFAULT_NOTE_TITLE,
-  displayNoteTitle,
-  toStoredTitle,
-  toTitleInputValue,
-} from "@/lib/note-title";
+import { DEFAULT_NOTE_TITLE, displayNoteTitle, toStoredTitle, toTitleInputValue } from "../src";
 
 describe("DEFAULT_NOTE_TITLE", () => {
   it("matches the title new notes are created with", () => {

@@ -3,9 +3,9 @@ import { duplicateNotebookNameMessage, findDuplicateNotebook } from "@drafto/sha
 
 import type { Notebook } from "@/db";
 
-/** Thrown from inside a writer when a notebook name is taken; its message is the shared copy. */
+/** Thrown from inside a writer when a notebook name is taken; its message is the shared copy in English. */
 export class DuplicateNotebookNameError extends Error {
-  constructor(existingName: string) {
+  constructor(readonly existingName: string) {
     super(duplicateNotebookNameMessage(existingName));
     this.name = "DuplicateNotebookNameError";
   }

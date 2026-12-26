@@ -5,6 +5,8 @@ import { useHeaderHeight } from "@react-navigation/elements";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useEditorBridge, useBridgeState, TenTapStartKit, CoreBridge } from "@10play/tentap-editor";
 
+import { userMessageText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { useNote } from "@/hooks/use-note";
@@ -27,6 +29,8 @@ import { buildEditorTheme } from "@/lib/editor-theme";
 import {
   ATTACHMENT_SIZES_CSS_TAG,
   buildAttachmentSizeCss,
+  toStoredTitle,
+  toTitleInputValue,
   contentToTiptap,
   contentToBlocknote,
   migrateSignedUrlsToAttachmentUrls,
@@ -113,6 +117,7 @@ export default function EditorScreen() {
   const { note, loading, error } = useNote(id);
   const { sync } = useDatabase();
   const { semantic } = useTheme();
+  const i18n = useTranslation();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
   if (loading) {
@@ -122,9 +127,11 @@ export default function EditorScreen() {
   if (error || !note) {
     return (
       <View style={styles.centered}>
-        <Text style={styles.errorText}>{error ?? "Note not found"}</Text>
+        <Text style={styles.errorText}>
+          {userMessageText({ key: "errors.noteNotFound", detail: error ?? undefined }, i18n)}
+        </Text>
         <Pressable style={styles.retryButton} onPress={() => sync()}>
-          <Text style={styles.retryText}>Retry</Text>
+          <Text style={styles.retryText}>{i18n.t("notes.retry")}</Text>
         </Pressable>
       </View>
     );
@@ -178,6 +185,8 @@ function useResolvedContent(note: Note): { content: TipTapDoc; resolving: boolea
 function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   const { database, sync } = useDatabase();
   const { semantic, isDark } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const headerHeight = useHeaderHeight();
   // While offline the banner sits between the header and this view (Android's offset).
@@ -189,7 +198,7 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   // (EDITOR_COLUMN_CSS). Style only: a fold or an unfold never remounts the
   // title field or the editor WebView (ADR-0119).
   const { columnStyle, sideInsetStyle } = useReadableLayout();
-  const [title, setTitle] = useState(initialNote.title);
+  const [title, setTitle] = useState(() => toTitleInputValue(initialNote.title));
   const noteIdRef = useRef(noteId);
   // Gate autosave on TenTap's readiness. Without this, onChange emissions during
   // WebView bootstrap (before initialContent has actually hydrated the editor)
@@ -218,13 +227,12 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
     onSave: useCallback(
       async (text: string): Promise<boolean> => {
         if (!noteId) return false;
-        const trimmed = text.trim();
-        if (!trimmed) return false;
+        const stored = toStoredTitle(text.trim());
         const written = await database.write(async () => {
           const record = await database.get<Note>("notes").find(noteId);
-          if (record.title === trimmed) return false;
+          if (record.title === stored) return false;
           await record.update((r) => {
-            r.title = trimmed;
+            r.title = stored;
           });
           return true;
         });
@@ -267,7 +275,10 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   );
 
   // Memoised: TenTap re-merges its theme whenever this object changes.
-  const editorTheme = useMemo(() => buildEditorTheme(semantic, isDark), [semantic, isDark]);
+  const editorTheme = useMemo(
+    () => buildEditorTheme(semantic, isDark, i18n),
+    [semantic, isDark, i18n],
+  );
 
   // Pass initialContent so TipTap has the content when it first initializes
   // inside the WebView — no race condition with setContent.
@@ -350,8 +361,8 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   // back after a WebView reload, and queues it until the page can take it.
   const attachmentSizes = useNoteAttachmentSizes(noteId);
   const attachmentSizeCss = useMemo(
-    () => buildAttachmentSizeCss(attachmentSizes),
-    [attachmentSizes],
+    () => buildAttachmentSizeCss(attachmentSizes, i18n.locale),
+    [attachmentSizes, i18n.locale],
   );
   useEffect(() => {
     editorRef.current.injectCSS(attachmentSizeCss, ATTACHMENT_SIZES_CSS_TAG);
@@ -465,13 +476,19 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
               style={styles.titleInput}
               value={title}
               onChangeText={handleTitleChange}
-              placeholder="Untitled"
+              placeholder={t("notes.untitled")}
               placeholderTextColor={semantic.fgSubtle}
               returnKeyType="next"
             />
-            {saveStatus === "saving" && <Text style={styles.statusText}>Saving...</Text>}
-            {saveStatus === "saved" && <Text style={styles.statusTextSaved}>Saved</Text>}
-            {saveStatus === "error" && <Text style={styles.statusTextError}>Save failed</Text>}
+            {saveStatus === "saving" && (
+              <Text style={styles.statusText}>{t("native.notes.saving")}</Text>
+            )}
+            {saveStatus === "saved" && (
+              <Text style={styles.statusTextSaved}>{t("editor.statusSaved")}</Text>
+            )}
+            {saveStatus === "error" && (
+              <Text style={styles.statusTextError}>{t("native.notes.saveFailed")}</Text>
+            )}
           </View>
         </View>
         <View style={[styles.editorContainer, sideInsetStyle]}>

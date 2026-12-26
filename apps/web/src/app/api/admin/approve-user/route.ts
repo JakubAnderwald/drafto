@@ -1,3 +1,4 @@
+import { savedLanguage } from "@drafto/shared";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import * as Sentry from "@sentry/nextjs";
@@ -5,7 +6,6 @@ import { getAuthenticatedUserFast, errorResponse, isUuid } from "@/lib/api/utils
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendEmail } from "@/lib/email/client";
 import { accountActiveEmail } from "@/lib/email/templates";
-import { savedLanguage } from "@/lib/i18n/saved-language";
 import { translatorFor } from "@/lib/i18n/server";
 import { env } from "@/env";
 

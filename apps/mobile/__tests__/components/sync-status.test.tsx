@@ -1,6 +1,6 @@
 import React from "react";
 
-import { render, fireEvent, act } from "../helpers/test-utils";
+import { render, fireEvent, act, setDeviceLanguages } from "../helpers/test-utils";
 import { LAST_SYNCED_TICK_MS, SyncStatus } from "../../src/components/sync-status";
 
 const mockSync = jest.fn().mockResolvedValue(undefined);
@@ -180,5 +180,31 @@ describe("SyncStatus", () => {
     rerender(<SyncStatus />);
 
     expect(getByLabelText("Sync status: 3 pending changes")).toBeTruthy();
+  });
+});
+
+describe("SyncStatus in Polish", () => {
+  beforeEach(() => setDeviceLanguages("pl-PL"));
+  afterEach(() => setDeviceLanguages("en-US"));
+
+  it.each([
+    [1, "1 zmiana czeka na wysłanie"],
+    [2, "2 zmiany czekają na wysłanie"],
+    [5, "5 zmian czeka na wysłanie"],
+    [22, "22 zmiany czekają na wysłanie"],
+  ])("counts %i pending changes", (count, text) => {
+    mockIsConnected = true;
+    mockDatabaseContext = {
+      ...mockDatabaseContext,
+      isSyncing: false,
+      lastSyncError: null,
+      lastSyncedAt: null,
+      hasPendingChanges: true,
+      pendingChangesCount: count,
+    };
+    const { getByText, getByLabelText } = render(<SyncStatus />);
+    expect(getByText(text)).toBeTruthy();
+    expect(getByText("Ostatnia synchronizacja: nigdy")).toBeTruthy();
+    expect(getByLabelText(`Stan synchronizacji: ${text}`)).toBeTruthy();
   });
 });

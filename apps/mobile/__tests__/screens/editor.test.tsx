@@ -489,15 +489,17 @@ describe("EditorScreen", () => {
       expect(mockSync).toHaveBeenCalledTimes(1);
     });
 
-    it("never writes a blank title", async () => {
+    it("puts an emptied title back to the default, and never writes a blank one", async () => {
       const record = storeNote("Groceries", null);
       await renderEditor({ type: "doc", content: [{ type: "paragraph" }] });
 
       const { saveTitle } = latestSaveHandlers();
       await act(async () => {
-        await expect(saveTitle("   ")).resolves.toBe(false);
+        await expect(saveTitle("   ")).resolves.toBe(true);
+        await expect(saveTitle("")).resolves.toBe(false);
       });
-      expect(record.update).not.toHaveBeenCalled();
+      expect(record.title).toBe("Untitled");
+      expect(record.update).toHaveBeenCalledTimes(1);
     });
   });
 });

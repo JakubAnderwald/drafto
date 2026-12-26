@@ -12,7 +12,8 @@ import {
   formatStorageUsage,
 } from "@drafto/shared";
 
-import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages, within } from "../helpers/test-utils";
+import { markLanguagePending, saveAccountLanguage } from "@/lib/save-language";
 import SettingsScreen from "../../app/(tabs)/settings";
 
 const mockSignOut = jest.fn();
@@ -82,6 +83,11 @@ jest.mock("@/lib/open-external-url", () => ({
 }));
 
 const OFFLINE_NOTE = "Deleting your account needs an internet connection.";
+
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn().mockResolvedValue(undefined),
+}));
 
 describe("SettingsScreen", () => {
   beforeEach(() => {
@@ -515,5 +521,60 @@ describe("SettingsScreen", () => {
         );
       });
     });
+  });
+});
+
+describe("SettingsScreen language", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUseNetworkStatus.mockReturnValue({ isConnected: false, isInternetReachable: false });
+    mockFetchStorageUsage.mockResolvedValue(null);
+    mockFetchContentUsage.mockResolvedValue(null);
+    mockOpenExternalUrl.mockResolvedValue(true);
+  });
+
+  it("shows each language with its flag", () => {
+    const { getByTestId } = render(<SettingsScreen />);
+    expect(within(getByTestId("language-option-en")).getByTestId("flag-en")).toBeTruthy();
+    expect(within(getByTestId("language-option-pl")).getByTestId("flag-pl")).toBeTruthy();
+  });
+
+  it("applies a choice at once, offline too, and saves it on the account", async () => {
+    const { getByTestId, getByText, queryByText } = render(<SettingsScreen />);
+    expect(getByTestId("language-option-system")).toBeSelected();
+
+    fireEvent.press(getByTestId("language-option-pl"));
+    await act(async () => {});
+
+    expect(getByText("Wygląd")).toBeTruthy();
+    expect(getByText("Usuń konto")).toBeTruthy();
+    expect(queryByText("Appearance")).toBeNull();
+    expect(getByTestId("language-option-pl")).toBeSelected();
+    expect(markLanguagePending).toHaveBeenCalledWith("user-1", "pl");
+    expect(saveAccountLanguage).toHaveBeenCalledWith("user-1", "pl");
+  });
+
+  it("saves the device's language for the system choice", async () => {
+    setDeviceLanguages("pl-PL");
+    try {
+      const { getByTestId } = render(<SettingsScreen />);
+      fireEvent.press(getByTestId("language-option-system"));
+      await act(async () => {});
+      expect(markLanguagePending).toHaveBeenCalledWith("user-1", "pl");
+    } finally {
+      setDeviceLanguages("en-US");
+    }
+  });
+
+  it("opens the Polish public pages in Polish", async () => {
+    const { getByTestId } = render(<SettingsScreen />);
+    fireEvent.press(getByTestId("language-option-pl"));
+    fireEvent.press(getByTestId("about-privacy"));
+    fireEvent.press(getByTestId("about-support"));
+    await act(async () => {});
+    expect(mockOpenExternalUrl.mock.calls).toEqual([
+      ["https://drafto.eu/pl/polityka-prywatnosci"],
+      ["https://drafto.eu/pl/pomoc"],
+    ]);
   });
 });

@@ -3,6 +3,9 @@ import { View, Text, Pressable, StyleSheet, ActivityIndicator, Alert } from "rea
 import { Ionicons } from "@expo/vector-icons";
 import { storageFullMessage, wouldExceedQuota } from "@drafto/shared";
 
+import { errorText } from "@/lib/user-message";
+import { PhotoPermissionError } from "@/lib/photo-permission-error";
+import { useTranslation } from "@/hooks/use-translation";
 import {
   discardRefusedAttachment,
   fetchStorageUsage,
@@ -32,6 +35,8 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
   const { isConnected } = useNetworkStatus();
   const { showToast } = useToast();
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [uploading, setUploading] = useState(false);
 
@@ -50,7 +55,7 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
       if (isConnected) {
         const usage = await fetchStorageUsage();
         if (usage && wouldExceedQuota(usage, file.fileSize)) {
-          showToast(storageFullMessage(usage.usedBytes, usage.quotaBytes), "warning");
+          showToast(storageFullMessage(usage.usedBytes, usage.quotaBytes, i18n), "warning");
           return;
         }
       }
@@ -68,7 +73,8 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
       // retried, so the note doesn't reference it (same as desktop), and nothing
       // else needs the record or its local copy. Keep the message for the toast.
       const storageFullError = attachment.isStorageFull
-        ? (attachment.uploadError ?? storageFullMessage(null, null))
+        ? // The queue stored its message in English, with the numbers it read.
+          (i18n.locale === "en" && attachment.uploadError) || storageFullMessage(null, null, i18n)
         : null;
       if (storageFullError !== null) {
         await discardRefusedAttachment(attachment);
@@ -82,19 +88,19 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
       void sync();
 
       if (uploaded) {
-        showToast("Attachment uploaded", "success");
+        showToast(t("native.attachment.uploaded"), "success");
       } else if (storageFullError !== null) {
         // Refused for the storage quota: not retried, so don't promise a retry.
         showToast(storageFullError, "warning");
       } else if (isConnected) {
-        showToast("Upload failed — will retry automatically", "warning");
+        showToast(t("native.attachment.willRetry"), "warning");
       } else {
-        showToast("Attachment saved — will upload when online", "info");
+        showToast(t("native.attachment.savedOffline"), "info");
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to attach file";
-      if (message.includes("Permission")) {
-        Alert.alert("Permission Required", message);
+      const message = errorText(err, "native.attachment.failed", i18n);
+      if (err instanceof PhotoPermissionError) {
+        Alert.alert(t("native.attachment.permissionTitle"), message);
       } else {
         showToast(message, "warning");
       }
@@ -107,7 +113,7 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
     return (
       <View style={styles.container}>
         <ActivityIndicator size="small" color={semantic.accentSubtleText} />
-        <Text style={styles.uploadingText}>Saving...</Text>
+        <Text style={styles.uploadingText}>{t("native.notes.saving")}</Text>
       </View>
     );
   }
@@ -117,20 +123,20 @@ export function AttachmentPicker({ noteId, onAttachmentReady }: AttachmentPicker
       <Pressable
         style={styles.button}
         onPress={() => handlePick(pickImage)}
-        accessibilityLabel="Attach image"
+        accessibilityLabel={t("native.attachment.addImage")}
         accessibilityRole="button"
       >
         <Ionicons name="image-outline" size={20} color={semantic.accentSubtleText} />
-        <Text style={styles.buttonText}>Image</Text>
+        <Text style={styles.buttonText}>{t("native.attachment.image")}</Text>
       </Pressable>
       <Pressable
         style={styles.button}
         onPress={() => handlePick(pickDocument)}
-        accessibilityLabel="Attach file"
+        accessibilityLabel={t("native.attachment.addFile")}
         accessibilityRole="button"
       >
         <Ionicons name="document-outline" size={20} color={semantic.accentSubtleText} />
-        <Text style={styles.buttonText}>File</Text>
+        <Text style={styles.buttonText}>{t("native.attachment.file")}</Text>
       </Pressable>
     </View>
   );

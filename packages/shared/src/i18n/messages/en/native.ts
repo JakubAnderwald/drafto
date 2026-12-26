@@ -1,0 +1,178 @@
+/**
+ * Texts only the native apps show. They have their own entry point (`@drafto/shared/i18n/native`),
+ * because the web sends the whole Polish catalogue with every Polish page.
+ */
+export const native = {
+  "native.error": "Error",
+  "native.search": "Search",
+  "native.createHint": "Tap + to create one",
+  "native.tabLabel": "{name}, tab, {index} of {total}",
+  "native.dismissHint": "Dismiss hint",
+
+  "native.notebooks.emptyTitle": "No notebooks yet",
+  "native.notebooks.cannotDeleteTitle": "Cannot Delete Notebook",
+  "native.notebooks.deleteTitle": "Delete Notebook",
+  "native.notebooks.deleteMessage":
+    'Delete notebook "{name}"? Trashed notes inside will be permanently deleted.',
+  "native.notebooks.deleteAction": "Delete notebook",
+  "native.notebooks.swipeHint":
+    "Swipe left on a notebook to delete it. Long-press a notebook to rename it.",
+
+  "native.notes.emptyTitle": "No notes yet",
+  "native.notes.titlePlaceholder": "Note title (optional)",
+  "native.notes.trashTitle": "Move to Trash",
+  "native.notes.trashMessage": 'Are you sure you want to trash "{title}"?',
+  "native.notes.trashConfirm": "Trash",
+  "native.notes.trashAction": "Move note to Trash",
+  "native.notes.createFailed": "Failed to create note",
+  "native.notes.renameFailed": "Failed to rename note",
+  "native.notes.trashFailed": "Failed to trash note",
+  "native.notes.swipeHint":
+    "Swipe left on a note to move it to Trash. Long-press a note to rename it.",
+  "native.notes.saving": "Saving...",
+  "native.notes.saveFailed": "Save failed",
+
+  "native.trash.emptyTitle": "Trash is empty",
+  "native.trash.emptyHint": "Deleted notes will appear here",
+  "native.trash.trashedOn": "Trashed {date}",
+  "native.trash.restoreTitle": "Restore Note",
+  "native.trash.restoreMessage": 'Restore "{title}" from trash?',
+  "native.trash.restoreAction": "Restore note",
+  "native.trash.restoreFailed": "Failed to restore note",
+  "native.trash.deleteTitle": "Delete Permanently",
+  "native.trash.deleteMessage":
+    'Are you sure you want to permanently delete "{title}"? This cannot be undone.',
+  "native.trash.deleteMenuItem": "Delete permanently",
+  "native.trash.deleteAction": "Delete note permanently",
+  "native.trash.deleteFailed": "Failed to delete note",
+  "native.trash.swipeHint":
+    "Swipe right on a note to restore it, or left to delete it forever. You can also tap a note.",
+
+  "native.notFound.title": "Page not found",
+  "native.notFound.hint": "This link doesn't lead anywhere in Drafto",
+
+  "native.searchHint": "Try a different search term",
+
+  "native.auth.loginSubtitle": "Sign in to your Drafto account",
+  "native.auth.passwordPlaceholder": "Your password",
+  "native.auth.signupTitle": "Sign Up",
+  "native.auth.signupSubtitle": "Create your Drafto account",
+  "native.auth.forgotSubtitle": "We'll email you a link to set a new password",
+  "native.auth.resetLinkSent":
+    "We've sent a password reset link to {email}. Open it on this device to set a new password.",
+  "native.auth.offline": "You're offline. Reconnect to the internet and try again.",
+  "native.auth.resetSubtitle": "Choose a new password for your Drafto account",
+  "native.auth.repeatPasswordPlaceholder": "Re-enter your new password",
+  "native.auth.resetProblemTitle": "Reset Link Problem",
+  "native.auth.resetLinkInvalid":
+    "This password reset link is invalid or has expired. Request a new one from the login screen.",
+  "native.auth.resetLinkIncomplete":
+    "This password reset link is missing its credentials. Request a new one.",
+  "native.auth.resetLinkFailed": "Could not open this password reset link.",
+  "native.auth.resetLinkOtherDevice":
+    "Open this link on the device where you asked for the reset, or request a new one.",
+  "native.auth.resetLinkExpired": "This password reset link has expired. Request a new one.",
+  "native.auth.resetLinkUsed":
+    "This password reset link has already been used or has expired. Request a new one.",
+  "native.auth.verifyingLink": "Verifying your reset link…",
+  "native.auth.signingOut": "Signing out…",
+  "native.auth.signOutFailed": "Couldn't sign out. Check your connection and try again.",
+  "native.auth.continue": "Continue",
+  "native.auth.withGoogle": "Sign in with Google",
+  "native.auth.withApple": "Sign in with Apple",
+  "native.auth.googleFailed": "Google Sign-In failed. Please try again.",
+  "native.auth.googleFailedCode": "Google Sign-In failed (code {code}). Please try again.",
+  "native.auth.googleNotRegistered":
+    "Google Sign-In failed (code {code}): this build is not registered with Google. The Android OAuth client is missing, or its signing-certificate SHA-1 does not match.",
+  "native.auth.googleNoPlayServices":
+    "Google Sign-In failed (code {code}): Google Play services is unavailable or out of date on this device.",
+  "native.auth.googleNotConfigured":
+    "Google Sign-In failed: the Google client was not configured. Restart the app and try again.",
+  "native.auth.googleNotConfiguredCode":
+    "Google Sign-In failed (code {code}): the Google client was not configured. Restart the app and try again.",
+  "native.auth.googleNoToken": "Google Sign-In did not return an ID token.",
+  "native.auth.appleFailed": "Apple Sign-In failed. Please try again.",
+  "native.auth.appleNoToken": "Apple Sign-In did not return an identity token.",
+  "native.auth.appleStartFailed": "Failed to start Apple Sign-In.",
+
+  "native.settings.appearance": "Appearance",
+  "native.settings.themeSystem": "System",
+  "native.settings.themeLight": "Light",
+  "native.settings.themeDark": "Dark",
+  "native.settings.themeLabel": "{theme} theme",
+  "native.settings.languageLabel": "Language: {language}",
+  "native.settings.sync": "Sync",
+  "native.settings.account": "Account",
+  "native.settings.signOut": "Sign Out",
+  "native.settings.deleteOffline": "Deleting your account needs an internet connection.",
+  "native.settings.storageLoading": "Checking storage…",
+  "native.settings.storageUnavailable": "Storage usage is unavailable right now.",
+
+  "native.about.privacyPolicy": "Privacy policy",
+  "native.about.version": "Version",
+  "native.about.versionLabel": "Version {version}",
+  "native.about.versionUnknown": "Unknown",
+  "native.about.linkHint": "Opens drafto.eu in the browser",
+  "native.about.openFailedTitle": "Couldn't open the page",
+  "native.about.openFailedMessage": "Open {url} in your browser.",
+
+  "native.deleteAccount.title": "Delete account?",
+  "native.deleteAccount.label": "Delete account confirmation",
+
+  "native.signOut.saveFailedTitle": "Couldn't save your last edit",
+  "native.signOut.saveFailedMessage":
+    "You're still signed in. Signing out now would lose that edit.",
+  "native.signOut.failedTitle": "Couldn't sign out",
+  "native.signOut.failedMessage": "Check your connection and try again.",
+
+  "native.sync.syncing": "Syncing...",
+  "native.sync.offline": "Offline",
+  "native.sync.notesFull": "Notes full",
+  "native.sync.failed": "Sync failed",
+  "native.sync.pending": { one: "{count} pending change", other: "{count} pending changes" },
+  "native.sync.done": "All synced",
+  "native.sync.statusLabel": "Sync status: {status}",
+  "native.sync.hint": "Double tap to sync now",
+  "native.sync.last": "Last synced: {time}",
+  "native.sync.never": "Never",
+  "native.sync.justNow": "Just now",
+  "native.sync.secondsAgo": { one: "{count}s ago", other: "{count}s ago" },
+  "native.sync.updatedElsewhere": {
+    one: "A note was updated from another device",
+    other: "{count} items were updated from another device",
+  },
+  "native.banner.offline": "You are offline",
+  "native.banner.reconnected": "Back online — syncing...",
+
+  "native.attachment.addImage": "Attach image",
+  "native.attachment.image": "Image",
+  "native.attachment.addFile": "Attach file",
+  "native.attachment.file": "File",
+  "native.attachment.uploaded": "Attachment uploaded",
+  "native.attachment.willRetry": "Upload failed — will retry automatically",
+  "native.attachment.savedOffline": "Attachment saved — will upload when online",
+  "native.attachment.failed": "Failed to attach file",
+  "native.attachment.permissionTitle": "Permission Required",
+  "native.attachment.photosDenied": "Permission to access photos was denied",
+
+  "native.toolbar.bold": "Bold",
+  "native.toolbar.italic": "Italic",
+  "native.toolbar.link": "Link",
+  "native.toolbar.taskList": "Task list",
+  "native.toolbar.heading": "Heading",
+  "native.toolbar.headingLevel": "Heading {level}",
+  "native.toolbar.closeHeadings": "Close headings",
+  "native.toolbar.code": "Code",
+  "native.toolbar.underline": "Underline",
+  "native.toolbar.strikethrough": "Strikethrough",
+  "native.toolbar.quote": "Quote",
+  "native.toolbar.orderedList": "Ordered list",
+  "native.toolbar.bulletList": "Bullet list",
+  "native.toolbar.indent": "Indent",
+  "native.toolbar.outdent": "Outdent",
+  "native.toolbar.undo": "Undo",
+  "native.toolbar.redo": "Redo",
+  "native.toolbar.linkPlaceholder": "Type your URL here...",
+  "native.toolbar.linkInsert": "Insert",
+  "native.toolbar.linkClose": "Close link",
+} as const;

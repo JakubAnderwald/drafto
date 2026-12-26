@@ -2,15 +2,18 @@ import { useState, useMemo } from "react";
 import { Text, View, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
 import { Link } from "expo-router";
 import { useHeaderHeight } from "@react-navigation/elements";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  SIGNUP_CONFIRMATION_SENT,
+  MIN_PASSWORD_LENGTH,
   SIGNUP_EMAIL_REDIRECT_URL,
   describeAuthError,
   hasFieldErrors,
+  savedLanguageData,
   validateCredentials,
   type AuthFieldErrors,
 } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useOfflineBannerHeight } from "@/hooks/use-offline-banner-height";
 import { useErrorAnnouncement } from "@/hooks/use-error-announcement";
 import { supabase } from "@/lib/supabase";
@@ -25,12 +28,15 @@ import { PasswordInput } from "@/components/ui/password-input";
 
 export default function SignupScreen() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // The form sits in a narrow centred column on a wide window (ADR-0119).
   const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // The keyboard is in window coordinates, so the offset is everything above this
   // view: the header (kept for its Back button) and, while offline, the banner below it.
   const keyboardOffset = useHeaderHeight() + useOfflineBannerHeight();
+  const { bottom: bottomInset } = useSafeAreaInsets();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +68,7 @@ export default function SignupScreen() {
     const trimmedEmail = email.trim();
     // Both fields are checked on every submit, so the user sees every problem at once, and a
     // malformed address never reaches Supabase (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "signup");
+    const validation = validateCredentials({ email, password }, "signup", i18n);
     setFieldErrors(validation);
     if (hasFieldErrors(validation)) {
       setError(null);
@@ -76,11 +82,15 @@ export default function SignupScreen() {
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: trimmedEmail,
         password,
-        options: { emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL },
+        options: {
+          emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL,
+          // The confirmation email is already in this language.
+          data: savedLanguageData(i18n.locale),
+        },
       });
 
       if (signUpError) {
-        const copy = describeAuthError(signUpError);
+        const copy = describeAuthError(signUpError, i18n);
         if (copy.field) setFieldErrors({ [copy.field]: copy.message });
         else setError(copy.message);
         return;
@@ -101,12 +111,12 @@ export default function SignupScreen() {
     return (
       <View style={styles.confirmationContainer} testID="signup-check-email">
         <Text style={styles.title} accessibilityRole="header">
-          Check Your Email
+          {t("auth.checkEmailTitle")}
         </Text>
         <Text style={styles.sentTo}>{sentTo}</Text>
-        <Text style={styles.confirmationText}>{SIGNUP_CONFIRMATION_SENT}</Text>
+        <Text style={styles.confirmationText}>{t("auth.signupConfirmationSent")}</Text>
         <Link href="/(auth)/login" dismissTo style={styles.link}>
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </View>
     );
@@ -119,11 +129,16 @@ export default function SignupScreen() {
       keyboardVerticalOffset={keyboardOffset}
     >
       <ScrollView
-        contentContainerStyle={[styles.container, columnStyle]}
+        // Android's navigation buttons lie over the screen: the last link scrolls clear of them.
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: spacing["2xl"] + bottomInset },
+          columnStyle,
+        ]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>Sign Up</Text>
-        <Text style={styles.subtitle}>Create your Drafto account</Text>
+        <Text style={styles.title}>{t("native.auth.signupTitle")}</Text>
+        <Text style={styles.subtitle}>{t("native.auth.signupSubtitle")}</Text>
 
         {error && (
           <View
@@ -138,8 +153,8 @@ export default function SignupScreen() {
 
         <View style={styles.form}>
           <Input
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={fieldErrors.email}
@@ -154,8 +169,8 @@ export default function SignupScreen() {
           />
 
           <PasswordInput
-            label="Password"
-            placeholder="Min. 6 characters"
+            label={t("auth.password")}
+            placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             value={password}
             onChangeText={handlePasswordChange}
             errorText={fieldErrors.password}
@@ -171,13 +186,13 @@ export default function SignupScreen() {
           />
 
           <Button
-            title="Sign up"
+            title={t("auth.signup")}
             onPress={handleSignup}
             loading={loading}
             disabled={loading}
             fullWidth
             size="lg"
-            accessibilityLabel="Sign up"
+            accessibilityLabel={t("auth.signup")}
             testID="signup-submit"
             style={styles.submitButton}
           />
@@ -187,9 +202,9 @@ export default function SignupScreen() {
 
         <View style={styles.footer}>
           <Text style={styles.footerText}>
-            Already have an account?{" "}
+            {t("auth.haveAccount")}{" "}
             <Link href="/(auth)/login" dismissTo style={styles.link}>
-              Log in
+              {t("auth.login")}
             </Link>
           </Text>
         </View>
