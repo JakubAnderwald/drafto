@@ -1,5 +1,6 @@
 import { StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -15,6 +16,7 @@ export default function NotFoundScreen() {
   const { t } = useTranslation();
   const { semantic } = useTheme();
   const router = useRouter();
+  const { bottom: bottomInset } = useSafeAreaInsets();
 
   return (
     <View style={[styles.container, { backgroundColor: semantic.bgSubtle }]}>
@@ -29,7 +31,8 @@ export default function NotFoundScreen() {
         // Goes back to the tabs when they are open below this screen; after a cold start on the
         // link there is nothing below, and the tabs take this screen's place.
         onPress={() => router.dismissTo("/(tabs)")}
-        style={styles.button}
+        // Android's navigation buttons lie over the screen.
+        style={[styles.button, { marginBottom: spacing["3xl"] + bottomInset }]}
       />
     </View>
   );
@@ -41,6 +44,5 @@ const styles = StyleSheet.create({
   },
   button: {
     alignSelf: "center",
-    marginBottom: spacing["3xl"],
   },
 });

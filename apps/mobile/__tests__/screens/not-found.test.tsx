@@ -1,5 +1,8 @@
 import React from "react";
 
+import { StyleSheet } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+
 import { fireEvent, render, setDeviceLanguages } from "../helpers/test-utils";
 import NotFoundScreen from "../../app/+not-found";
 
@@ -16,6 +19,20 @@ describe("NotFoundScreen", () => {
 
     fireEvent.press(getByText("Back to notebooks"));
     expect(mockDismissTo).toHaveBeenCalledWith("/(tabs)");
+  });
+
+  it("keeps the button above Android's navigation buttons", () => {
+    const marginWith = (bottom: number) => {
+      const { getByTestId, unmount } = render(
+        <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom, left: 0 }}>
+          <NotFoundScreen />
+        </SafeAreaInsetsContext.Provider>,
+      );
+      const { marginBottom } = StyleSheet.flatten(getByTestId("not-found-home").props.style);
+      unmount();
+      return marginBottom;
+    };
+    expect(marginWith(48) - marginWith(0)).toBe(48);
   });
 
   it("is in Polish on a Polish device", () => {
