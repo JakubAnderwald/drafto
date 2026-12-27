@@ -14,6 +14,9 @@ require "open3"
 # plain Ruby file so scripts/__tests__/play-release.test.mjs can test them.
 require File.expand_path("play_release.rb", __dir__)
 
+# The release train's store texts, shared with apps/desktop/fastlane/Fastfile.
+require File.expand_path("../../../scripts/lib/store_texts.rb", __dir__)
+
 # App Review answers App Store Connect otherwise blocks a submission on. Drafto
 # integrates no ad framework (no IDFA), reaches the network only over HTTPS/TLS
 # provided by the OS (exempt encryption — the same claim as
@@ -1114,6 +1117,55 @@ rescue PlayRelease::Refused, ArgumentError => e
   UI.user_error!(e.message)
 end
 
+# ---------- store texts (ADR-0132) ----------
+
+# The approved texts named by the lane's texts: option (a sha256), or nil
+# without one. The release train writes the file and sets DRAFTO_STORE_TEXTS_DIR.
+def approved_store_texts(options, platform:, version: nil)
+  sha256 = options[:texts].to_s.strip
+  return nil if sha256.empty?
+
+  StoreTexts.load(dir: ENV.fetch("DRAFTO_STORE_TEXTS_DIR", nil), sha256: sha256, platform: platform, version: version)
+rescue ArgumentError => e
+  UI.user_error!(e.message)
+end
+
+# Runs the block, and turns a text the store can't take as approved into a
+# DRAFTO_RESULT line the train reads, then a failed lane.
+def refusing_store_texts(platform:)
+  yield
+rescue StoreTexts::Refused => e
+  emit_drafto_result("platform" => platform, "textsRefused" => e.reasons)
+  UI.user_error!("Nothing was submitted: #{e.message}")
+end
+
+# What App Store Connect holds for the texts lane. Read-only.
+def appstore_texts(asc_platform:, app_identifier:, platform:)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  UI.user_error!("#{app_identifier} not found in App Store Connect") if app.nil?
+
+  { "platform" => platform,
+    "texts" => StoreTexts.apple_read(
+      app: app, platform: Spaceship::ConnectAPI::Platform.map(asc_platform), app_infos: app_infos_of(app)
+    ) }
+end
+
+# Every app-information record of the app: on sale, in review and in preparation.
+def app_infos_of(app)
+  -> { Spaceship::ConnectAPI.get_app_infos(app_id: app.id).to_models }
+end
+
+# Saves the approved texts to the version being prepared and reads them back.
+def save_appstore_texts(approved, asc_platform:, app_identifier:, platform:, version:)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  refusing_store_texts(platform: platform) do
+    StoreTexts.apple_save!(
+      app: app, platform: Spaceship::ConnectAPI::Platform.map(asc_platform), app_infos: app_infos_of(app),
+      version: version, approved: approved, log: ->(message) { UI.message(message) }
+    )
+  end
+end
+
 # ---------- Android ----------
 
 platform :android do
@@ -1150,12 +1202,13 @@ platform :android do
   # promote tests in scripts/__tests__/post-release-notes-select.test.mjs find
   # that lane's body by searching for its declaration text. fastlane treats both
   # forms the same.
-  desc "Put an ALREADY-UPLOADED bundle on the Google Play production track as a staged rollout. Never builds or uploads. Options: version_code: (required), rollout: (0.2; 1 = everyone at once), require_tag: (true: refuse a version code without a mobile@<version>+android.<code> tag, i.e. a pre-merge build), dry_run: (false; true has Play validate the change without committing it), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
+  desc "Put an ALREADY-UPLOADED bundle on the Google Play production track as a staged rollout. Never builds or uploads. Options: version_code: (required), rollout: (0.2; 1 = everyone at once), require_tag: (true: refuse a version code without a mobile@<version>+android.<code> tag, i.e. a pre-merge build), texts: (the sha256 of the train's approved store texts, saved and read back before submitting), dry_run: (false; true has Play validate the change without committing it), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
   lane(:promote) do |options|
     code = play_option { PlayRelease.parse_version_code(options[:version_code]) }
     raw_rollout = options[:rollout].to_s.strip
     rollout = play_option { PlayRelease.parse_rollout(raw_rollout.empty? ? PLAY_PROMOTE_DEFAULT_ROLLOUT : raw_rollout) }
     dry_run = option_bool(options, :dry_run, false)
+    texts = approved_store_texts(options, platform: "android")
 
     # Before anything reaches Play: production must only ever get a build of
     # merged main, and Play's internal track serves the newest upload, which is
@@ -1170,16 +1223,20 @@ platform :android do
       UI.important("require_tag:false — not checking that version code #{code} is a tagged build of merged main")
     end
 
-    result = play_production(
-      :promote,
-      version_code: code,
-      rollout: rollout,
-      dry_run: dry_run,
-      cancel_review: option_bool(options, :cancel_review, false),
-      build_release: ->(**attrs) { AndroidPublisher::TrackRelease.new(**attrs) },
-      build_track: ->(**attrs) { AndroidPublisher::Track.new(**attrs) }
-    )
-    emit_drafto_result(result)
+    result = refusing_store_texts(platform: "android") do
+      play_production(
+        :promote,
+        version_code: code,
+        rollout: rollout,
+        dry_run: dry_run,
+        cancel_review: option_bool(options, :cancel_review, false),
+        texts: texts,
+        build_release: ->(**attrs) { AndroidPublisher::TrackRelease.new(**attrs) },
+        build_track: ->(**attrs) { AndroidPublisher::Track.new(**attrs) },
+        build_note: ->(**attrs) { AndroidPublisher::LocalizedText.new(**attrs) }
+      )
+    end
+    emit_drafto_result(texts ? result.merge("texts" => options[:texts].to_s) : result)
   end
 
   desc "Raise (or, at rollout:1, complete) the Google Play production staged rollout of a version code. Options: version_code: (required), rollout: (required, a fraction in (0, 1]), resume: (false; true resumes a halted release), dry_run: (false), cancel_review: (false; true cancels a Google review in progress and resubmits). Prints a DRAFTO_RESULT line."
@@ -1207,6 +1264,11 @@ platform :android do
   desc "Read-only: the Google Play production track's releases (version codes, status, rollout fraction). Prints a DRAFTO_RESULT line."
   lane :release_status do
     emit_drafto_result(play_production(:production_status))
+  end
+
+  desc "Read-only: the Google Play store listing per language and the newest production release's notes. Prints a DRAFTO_RESULT line."
+  lane :store_texts do
+    emit_drafto_result(play_production(:store_texts))
   end
 
   private_lane :build_and_submit do |options|
@@ -1302,9 +1364,10 @@ platform :ios do
     build_and_submit(destination: "appstore", submit: options[:submit])
   end
 
-  desc "Submit an ALREADY-UPLOADED TestFlight build for App Store review. Does not build — no expo prebuild, no CocoaPods, no gym — so it never touches native tooling. Options: build_number: (default: newest iOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), require_tag: (false; true needs build_number: and refuses a build without its mobile@<version>+ios.<build> tag, i.e. a pre-merge build). Prints a DRAFTO_RESULT line."
+  desc "Submit an ALREADY-UPLOADED TestFlight build for App Store review. Does not build — no expo prebuild, no CocoaPods, no gym — so it never touches native tooling. Options: build_number: (default: newest iOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), texts: (the sha256 of the train's approved store texts, saved and read back before submitting), require_tag: (false; true needs build_number: and refuses a build without its mobile@<version>+ios.<build> tag, i.e. a pre-merge build). Prints a DRAFTO_RESULT line."
   lane :promote do |options|
     app_version = package_json_version
+    texts = approved_store_texts(options, platform: "ios", version: app_version)
     submit = option_bool(options, :submit, true)
     phased_release = option_bool(options, :phased_release, true)
     automatic_release = option_bool(options, :automatic_release, false)
@@ -1348,13 +1411,18 @@ platform :ios do
     # before anything is submitted. Gated on submit: submit:false is a dry run and
     # must leave the version's release settings untouched.
     if submit
-      apply_appstore_release_settings(
+      version = apply_appstore_release_settings(
         asc_platform: "ios",
         app_identifier: PACKAGE_NAME,
         app_version: app_version,
         phased_release: phased_release,
         automatic_release: automatic_release
       )
+      if texts
+        save_appstore_texts(
+          texts, asc_platform: "ios", app_identifier: PACKAGE_NAME, platform: "ios", version: version
+        )
+      end
     end
 
     # automatic_release:/phased_release: are INERT on this call — deliver reads
@@ -1426,7 +1494,8 @@ platform :ios do
       "build" => build_number.to_s,
       "submitted" => submitted,
       "phasedRelease" => phased_release,
-      "automaticRelease" => automatic_release
+      "automaticRelease" => automatic_release,
+      **(texts ? { "texts" => options[:texts].to_s } : {})
     )
   end
 
@@ -1559,6 +1628,20 @@ platform :ios do
   #
   # Kept after build_and_submit so the App Store promote tests, which read the
   # promote lane up to the next private_lane, see only promote.
+
+  desc "Read-only: the store texts App Store Connect holds for iOS (listing, What's New of the version being prepared and of the one on sale). Prints a final DRAFTO_RESULT line."
+  lane :store_texts do
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_texts(asc_platform: "ios", app_identifier: PACKAGE_NAME, platform: "ios")
+    )
+  end
 
   desc "Read-only: the iOS App Store version's state, build, release type and phased-release progress. Options: version: (default: the package.json version). Prints a DRAFTO_RESULT line; appStoreState is null when App Store Connect has no such version."
   lane :release_status do |options|

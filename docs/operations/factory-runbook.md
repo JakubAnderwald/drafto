@@ -1486,7 +1486,8 @@ The production release train ([ADR-0109](../adr/0109-production-release-train.md
 - `scripts/lib/release-train.mjs`: the decision loop and the CLI.
 - `scripts/lib/release-train-decide.mjs`: its pure decisions, including the Release issue's body and comments.
 - `scripts/lib/release-train-state.mjs`: the state file and its lock.
-- `scripts/release-train.sh`: the runner, which runs the steps that need a build root.
+- `scripts/release-train.sh`: the runner, which runs the steps that need a build root, and the drafting session.
+- `scripts/lib/release-train-texts.mjs` and `scripts/lib/store-texts.mjs`: the store texts' step and rules ([ADR-0132](../adr/0132-release-train-writes-the-store-texts.md)). `scripts/lib/store_texts.rb` is the App Store half, which the Fastfiles load, and `scripts/store-texts-prompt.md` is the drafting prompt.
 - `scripts/lib/vercel-release.mjs`: the Vercel API.
 - `scripts/lib/release-version.mjs`: the version-bump PRs.
 - `assertTrainStoreLane` in `scripts/lib/dispatch-release.mjs`: the exact list of store lanes the train may run.
@@ -1503,6 +1504,7 @@ The runner:
 - skips the tick while the factory is paused (`factory:pause`), and runs one instance at a time (`logs/release-train.runner.lock`);
 - asks `release-train.mjs next` for one step at a time, up to `FACTORY_TRAIN_NEXT_MAX` times a tick. A GitHub-only step (a comment, a column move, a bump PR) needs no build root. At most one root step runs per tick: a candidate dispatch, or one store lane;
 - runs a store lane only after `node scripts/lib/dispatch-release.mjs assert-train-lane --cwd <dir> --command "<pnpm …>"` accepts it. That is the same allowlist `next` already applied. The lane runs in the beta build root at the train's commit, under `FACTORY_TRAIN_STORE_LANE_TIMEOUT_SEC`;
+- drafts "What's New" with one `claude -p` call. The session gets the prompt and the train's cards on stdin and nothing else: no tools, no browser, no MCP servers, an empty working folder and an environment without any credential. `record-draft` checks its answer; three failed drafts mean the general text;
 - starts candidate lanes detached through `dispatch-release.mjs dispatch`, like the pre-merge betas. A later tick reads their exit code;
 - stops dispatching once a lane's `record-dispatch` fails, comes back blocked or isn't recorded. A lane that started but wasn't recorded is kept in `release-train/pending-dispatch-<lane>.json`. The next tick replays that record before it asks `next` for anything, and does nothing else until the record lands (or `status` shows the train already has it);
 - unsets `DRAFTO_INTEST_ISSUE`, `DRAFTO_INTEST_PR`, `DRAFTO_INTEST_SHA` and `DRAFTO_RELEASE_ISSUES`, so the candidates are tagged `main` builds;
@@ -1527,6 +1529,7 @@ Each `next` call runs these in order, and stops at the first that has something 
 | `release-train-YYYY-MM-DD.log`                                         | The runner's log, with every `next` log line. Kept 30 days.                                                                                                                                                       |
 | `release-train/beta-lane-<lane>-train-<issue>-<sha12>-<lane>-a<n>.log` | A candidate lane's log, one per attempt, with its `.exit` file.                                                                                                                                                   |
 | `release-train/store-<platform>-<op>-<UTC time>-<pid>.log`             | A store lane's log. The train reads its last `DRAFTO_RESULT` line.                                                                                                                                                |
+| `release-train/store-texts-<sha256>.json`                              | The texts approved for one platform (kept 30 days). The promote lane gets the hash and refuses a file that doesn't match it.                                                                                      |
 | `release-train/wt-*`                                                   | A version-bump PR's temporary worktree, removed after the push.                                                                                                                                                   |
 | `release-train/pending-dispatch-<lane>.json`                           | A started candidate lane the train hasn't recorded yet (mode 600). The next tick replays it, then removes it.                                                                                                     |
 | `release-train/pending-store-<id>.json`                                | A store lane's receipt (mode 600), written before the lane runs. The next run, `run-ops` included, records the lane's result from it and then removes it. While one can't be recorded, the run does nothing else. |
@@ -1549,12 +1552,16 @@ In the plist's `EnvironmentVariables`. An invalid value logs a warning and uses 
 | `FACTORY_TRAIN_WEB_WAIT_MIN`           | `60`        | How long the train waits for a READY Vercel deployment of the cut before it blocks.                                                                                                                      |
 | `FACTORY_TRAIN_STORE_MAX_ATTEMPTS`     | `3`         | Failures allowed per store lane, Vercel promote, bump-PR open or merge, Play step and queued op.                                                                                                         |
 | `FACTORY_TRAIN_STORE_LANE_TIMEOUT_SEC` | `900`       | Wall cap of one store lane.                                                                                                                                                                              |
+| `FACTORY_TRAIN_TEXTS`                  | on          | `0`: the train doesn't draft, check or save store texts. Any other value leaves it on.                                                                                                                   |
+| `FACTORY_TRAIN_DRAFT_TIMEOUT_SEC`      | `360`       | Wall cap of the "What's New" drafting session.                                                                                                                                                           |
 | `FACTORY_TRAIN_NEXT_MAX`               | `5`         | `next` calls per tick.                                                                                                                                                                                   |
 | `FACTORY_TRAIN_NODE_TIMEOUT_SEC`       | `600`       | Wall cap of each `release-train.mjs` call, so a hung one can't hold the train's lock.                                                                                                                    |
 
 Fixed, not knobs:
 
 - A failed Play step is retried after 30 minutes.
+- A store whose texts can't be read is tried 3 times in a row, then every `FACTORY_TRAIN_POLL_MIN`; its platform is held meanwhile. A platform with a text problem is read again every `FACTORY_TRAIN_POLL_MIN`.
+- A listing link that worked counts as broken after 3 failed checks in a row, one per tick.
 - If the cut commit has no Vercel deployment after 10 minutes, the train takes the newest READY deployment of an ancestor with no web change since. That covers a commit Vercel skipped.
 - A "Now live" comment or card close that fails is retried 3 times.
 

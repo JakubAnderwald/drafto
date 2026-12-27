@@ -123,8 +123,10 @@ Release issue:                         On Beta: collecting → bumping → build
 3. **Collecting.** The train cuts once `main`'s newest commit is `FACTORY_TRAIN_QUIET_MIN` (30) minutes old, `main`'s required CI is green and at least one app changed. To cut now, comment `/cut` on the Release issue: the first line must start with `/cut`, and only the repo owner's comment counts. The factory answers "✂️ **Cutting now**". `/cut` skips the quiet and CI waits. A cut always waits for an open post-release version bump PR. A train with no app changes at all never cuts: the factory closes its cards out on the next tick, with no `/cut` and no drag, and closes the Release issue ([ADR-0116](../adr/0116-no-app-change-cards-skip-the-release-train.md)). With no Release issue open it doesn't open one for them: each card just gets a comment and moves to **Released**.
 4. **Bumping**, only when an app needs a new version. The factory opens a version-only `chore(release)` PR and merges it itself once its required checks are green, its review threads are resolved and it merges cleanly. The bump's merge commit becomes the cut. The minor version goes up when the train has `feat:` commits touching that app; otherwise the patch version goes up, if `main` is still on the released version.
 5. **Building.** The candidates are beta builds of the cut commit, built in the factory's beta build roots: TestFlight for iOS, Play internal testing for Android, TestFlight for macOS. The train records them from their release tags, never as "the newest build". A pre-merge beta holding a root makes them wait. The web candidate is Vercel's production deployment of the cut commit. With auto-assignment off it is staged: it runs with the production environment and database, behind Vercel's login, and drafto.eu doesn't serve it yet.
+   Then the train prepares the store texts (see [Store texts](#store-texts) below). The candidates count as ready only when the Release issue shows them.
+
 6. **Ready.** One "🚂 **Release candidates are ready.**" comment lists every build, a smoke-test checklist and any gate still open. Smoke-test the candidates: they use the **production** database, the same as users. When the train adds migrations (the Release issue lists them under **Gates**), push them to prod before you smoke-test ([migrations.md](../operations/migrations.md#migrations-and-the-release-train)), because a candidate that uses a new table fails without them.
-7. **You approve: drag the Release issue to Approved.** That one drag approves production for every platform in the train. Only the board drag counts, never a comment or an email reply. The factory then checks the gates:
+7. **You approve: drag the Release issue to Approved.** That one drag approves production for every platform in the train, and the store texts the issue shows at that moment. Only the board drag counts, never a comment or an email reply. The factory then checks the gates:
    - every candidate is ready;
    - the train adds migrations: `prod-migrated` on the Release issue, which you add once you have pushed them (step 6);
    - the train changes `supabase/config.toml`: apply it to both hosted projects, then add `hosted-config-applied` to the Release issue. It isn't needed there when every PR in the train that changed the file or `supabase/templates/` already has it, added after that PR's last change to them, and the cut has them as in the newest of those PRs ([ADR-0128](../adr/0128-train-accepts-pr-hosted-config-label.md)).
@@ -136,6 +138,35 @@ Release issue:                         On Beta: collecting → bumping → build
    - **Android:** the candidate goes to production as a staged rollout at 20%. The factory raises it to 50% and then 100%, a step every `FACTORY_TRAIN_PLAY_STEP_H` (24) hours, even after the train has closed.
    - **drafto.eu:** promoted to the staged web candidate once every store platform in the train has released (on sale on Apple, promoted on Play). A web-only train promotes at once.
 9. **Released.** Every card and support issue gets one "Now live" comment naming each platform it reached. A support issue's comment is forwarded to the customer. The factory tags the cut `prod/<platform>@…`, closes the cards' issues if they're still open and moves the cards to **Released**. It closes the Release issue with a "✅ **Released.**" comment and moves it to **Released** too. Released is the last column: there is nothing left to drag. Then it opens and merges the post-release patch bump, so TestFlight accepts the next betas.
+
+### Store texts
+
+The train writes the store texts itself ([ADR-0132](../adr/0132-release-train-writes-the-store-texts.md)): "What's New" and the listing texts, in English and Polish, for iOS, Android and macOS. The Release issue shows them under **What's New** and **Store listing texts**, and nothing is saved to a store before your drag.
+
+- **What's New** is drafted from the cards, support fixes and commits that reach each platform. When nothing in the train is noticeable there, it is a short general text.
+- **To change a text**, comment on the Release issue before you approve. The first line names the platform (`ios`, `android` or `macos`) and the language (`en` or `pl`), and the text goes below it:
+
+  ```text
+  /whatsnew ios pl
+  • Aplikacja jest dostępna po polsku.
+  ```
+
+  Only the repo owner's comments count, and the last one per platform and language wins. The command with no text below goes back to the draft. Wait until the issue shows your text, then drag. If a text changed just before your drag, the factory sends the issue back and asks you to check it and drag again.
+
+- **A re-cut** updates the drafts and never your text. The issue shows the new draft under your text, and one comment says what changed.
+- **A text typed by hand in App Store Connect or Play Console** for this version is used instead of the draft, unless you give another with `/whatsnew`. The issue shows the draft or the replaced text next to it.
+- **Listing texts** (name, subtitle, descriptions, keywords, promotional text, links) come from the repo: `apps/mobile/store/metadata/` for iOS and Google Play, `apps/desktop/store/metadata/` for what differs on the Mac. To change one, change the file in a PR. The issue shows each difference from the store, and your drag approves it. With no difference, nothing is written.
+- **After the drag** the texts are fixed: a later edit changes nothing for a platform that is going out.
+
+**A platform is held, and the others go on,** when one of its texts is missing in a language its listing has, is over the store's limit (4,000 characters on the App Store, 500 on Google Play), is identical to the previous version's, or reads back differently from the store, when a link doesn't answer 200, or when a text in the store changed after the issue showed it. The issue names the platform and the reason. Fix it with `/whatsnew` or in the store, which the train reads again about every half hour. When the issue shows the fixed texts, drag it to **Approved** again: that approves only the held platforms.
+
+- A listing text or link that needs a fix in the repo can't change in an approved train, because its texts come from the cut. Make the live page answer, or ship that platform with the next train.
+- drafto.eu is promoted after every store platform, so a held platform holds the web too. If the held link is a page that only this train's web version adds, run `node scripts/lib/release-train.mjs promote-web` first.
+- Before you approve a train with an Android listing change, discard any listing draft saved in Play Console. Play's API can't show it, and a release sends every ready Console change for review.
+
+`FACTORY_TRAIN_TEXTS=0` turns all of this off; you then write the texts in the stores by hand. A train that was approved without them finishes without them.
+
+### Around a train
 
 **Before approval, `main` can move on.** A commit that changes an app after the cut re-cuts the train: one "🔁 **Re-cutting.**" comment, the issue back in **On Beta**, new candidates, and a fresh Approved drag needed. A card that reaches On Beta with no app change since the cut just joins the train, and a card you drag out of On Beta leaves it. Once a train is approved it is never re-cut: anything merged later goes in the next train.
 
@@ -166,7 +197,7 @@ The halt and the pause run on the next tick. To run them at once, run `/bin/bash
 
 **Driving a card yourself.** `/drive-issue` merges into On Beta too, and runs no post-merge betas: the train builds them ([interactive-driving.md](./interactive-driving.md#stage-4-with-the-release-train)).
 
-**Dry run.** `FACTORY_TRAIN_DRY_RUN=1` runs the train on the real board, on a Release issue with a **DRY RUN** banner. It builds, submits, promotes, bumps and tags nothing, and moves no card but the Release issue. The newest existing release tags stand in for the candidates. Merged cards still go to On Beta, and a real run afterwards re-cuts with real builds.
+**Dry run.** `FACTORY_TRAIN_DRY_RUN=1` runs the train on the real board, on a Release issue with a **DRY RUN** banner. It builds, submits, promotes, bumps and tags nothing, and moves no card but the Release issue. The newest existing release tags stand in for the candidates. It drafts and shows the store texts, but reads and writes no store. Merged cards still go to On Beta, and a real run afterwards re-cuts with real builds.
 
 ## Kill switches
 
@@ -479,6 +510,7 @@ That's `FACTORY_IMPLEMENT_DETACHED=1` working: the run goes on in the background
 
 - [ADR-0026](../adr/0026-dark-factory-pipeline.md) — decision record.
 - [ADR-0109](../adr/0109-production-release-train.md) — the production release train.
+- [ADR-0132](../adr/0132-release-train-writes-the-store-texts.md) — the store texts it writes.
 - [factory-verification.md](./factory-verification.md) and [ADR-0053](../adr/0053-pre-in-test-verification-stage.md) — the Testing column (pre-In-Test verification).
 - [`docs/operations/factory-runbook.md`](../operations/factory-runbook.md) — phase promotion criteria, rollback drills, on-call response.
 - [`docs/dark-factory-proposal.md`](../dark-factory-proposal.md) — original proposal (lifecycle table, household autopilot details, implementation waves).

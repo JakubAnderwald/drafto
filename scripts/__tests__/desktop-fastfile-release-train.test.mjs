@@ -105,7 +105,7 @@ describe("desktop Fastfile release-train lanes (source)", () => {
     // Nothing but the call's own arguments and the lane's `end` after it.
     assert.match(
       lane.slice(emitAt),
-      /^emit_drafto_result\(\n(?: {6}\w+: [^\n]+\n)+ {4}\)\n {2}end\n?$/,
+      /^emit_drafto_result\(\n(?: {6}\w+: [^\n]+\n)+ {6}\*\*\(texts [^\n]+\)\n {4}\)\n {2}end\n?$/,
     );
   });
 
@@ -431,6 +431,10 @@ describe(
     function makeProject(dir) {
       mkdirSync(join(dir, "fastlane"), { recursive: true });
       copyFileSync(FASTFILE, join(dir, "fastlane", "Fastfile"));
+      // The Fastfile requires it from the repo's scripts/lib, two levels up.
+      const lib = join(dir, "..", "..", "scripts", "lib");
+      mkdirSync(lib, { recursive: true });
+      copyFileSync(join(REPO, "scripts/lib/store_texts.rb"), join(lib, "store_texts.rb"));
       writeFileSync(
         join(dir, "package.json"),
         JSON.stringify({ name: "@drafto/desktop", version: VERSION }),
@@ -446,8 +450,8 @@ describe(
 
       const origin = join(tmp, "origin.git");
       git(tmp, "init", "--bare", "-q", origin);
-      project = join(tmp, "project");
-      mkdirSync(project);
+      project = join(tmp, "project", "apps", "desktop");
+      mkdirSync(project, { recursive: true });
       git(project, "init", "-q");
       makeProject(project);
       git(project, "add", ".");
@@ -470,8 +474,8 @@ describe(
       git(project, "tag", `desktop@${VERSION}+1160`);
       git(project, "push", "-q", "origin", "--tags");
 
-      broken = join(tmp, "broken");
-      mkdirSync(broken);
+      broken = join(tmp, "broken", "apps", "desktop");
+      mkdirSync(broken, { recursive: true });
       git(broken, "init", "-q");
       makeProject(broken);
       git(broken, "add", ".");

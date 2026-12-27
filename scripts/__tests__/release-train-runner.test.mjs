@@ -273,10 +273,25 @@ function layout() {
   writeFileSync(join(lib, "state-cli.mjs"), STUB_STATE_CLI);
   writeFileSync(join(lib, "beta-build-root.sh"), STUB_ROOT_LIB);
   symlinkSync(REAL_TIMEOUT, join(lib, "run-with-timeout.mjs"));
+  for (const f of ["run-claude.mjs", "is-main.mjs"])
+    copyFileSync(resolve(HERE, "..", "lib", f), join(lib, f));
+  writeFileSync(join(scripts, "store-texts-prompt.md"), "THE PROMPT\n");
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "pnpm"), STUB_PNPM);
   chmodSync(join(bin, "pnpm"), 0o755);
+  // Records what the drafting session gets; it has no STUB_DIR to find.
+  writeFileSync(
+    join(bin, "claude"),
+    `#!/bin/sh
+{ env; } >"${dir}/claude-env.txt"
+printf '%s\\n' "$@" >"${dir}/claude-args.txt"
+ls -A . >"${dir}/claude-cwd.txt"
+cat >"${dir}/claude-in.txt"
+echo '{"ios":{"en":"a","pl":"b"}}'
+`,
+  );
+  chmodSync(join(bin, "claude"), 0o755);
   mkdirSync(join(dir, "home"));
   return { dir, repo: join(dir, "repo"), bin };
 }
@@ -1473,5 +1488,77 @@ describe("release-train.sh: the loop", () => {
     const logs = readdirSync(join(t.repo, "logs")).filter((f) => f.startsWith("release-train-"));
     assert.equal(logs.length, 1);
     assert.equal(statSync(join(t.repo, "logs", logs[0])).mode & 0o777, 0o600);
+  });
+});
+
+describe("release-train.sh: drafting What's New", () => {
+  const draft = (over = {}) => ({
+    action: {
+      type: "draft-texts",
+      issue: 900,
+      key: "0123456789abcdef",
+      input: { cards: [{ title: "$(touch pwned) `id`" }] },
+      ...over,
+    },
+    log: [],
+  });
+
+  it("gives the session the prompt and the input, no tools, an empty folder and no secret", () => {
+    const t = layout();
+    const r = runRunner(t, {
+      next: [draft()],
+      env: {
+        ASC_API_KEY_P8: "secret-asc",
+        GH_TOKEN: "secret-gh",
+        VERCEL_TOKEN: "secret-vercel",
+        PLAY_JSON_KEY: "secret-play",
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const read = (f) => readFileSync(join(t.dir, f), "utf8");
+    const env = read("claude-env.txt");
+    assert.doesNotMatch(env, /secret-|STUB_DIR|TOKEN|ASC_/);
+    assert.match(env, /^DRAFTO_UNATTENDED=1$/m);
+    assert.match(env, /^DISABLE_AUTOUPDATER=1$/m);
+    const args = read("claude-args.txt").split("\n");
+    assert.equal(args[args.indexOf("--tools") + 1], "");
+    for (const a of ["-p", "--no-chrome", "--strict-mcp-config"]) assert.ok(args.includes(a), a);
+    assert.equal(args.includes("--dangerously-skip-permissions"), false);
+    assert.equal(read("claude-cwd.txt").trim(), "");
+    const input = read("claude-in.txt");
+    assert.match(input, /^THE PROMPT/);
+    assert.ok(input.includes(JSON.stringify(draft().action.input)));
+    const rec = r.train.find((a) => a[0] === "record-draft");
+    assert.equal(flagOf(rec, "key"), "0123456789abcdef");
+    assert.equal(flagOf(rec, "rc"), "0");
+    assert.equal(existsSync(flagOf(rec, "file")), false, "the output is removed once recorded");
+  });
+
+  it("needs no build root, so a store lane still runs in the same tick", () => {
+    const t = layout();
+    const r = runRunner(t, { next: [draft(), storeLane()] });
+    assert.equal(r.pnpm.length, 1);
+  });
+
+  it("stops on a malformed action and in run-ops", () => {
+    for (const [next, args] of [
+      [[draft({ key: "../x" }), storeLane()], []],
+      [[draft(), storeLane()], ["run-ops"]],
+    ]) {
+      const t = layout();
+      const r = runRunner(t, { next, args });
+      assert.equal(existsSync(join(t.dir, "claude-in.txt")), false);
+      assert.equal(r.pnpm.length, 0);
+    }
+  });
+
+  it("tells every store lane where the approved texts are", () => {
+    const t = layout();
+    writeFileSync(
+      join(t.bin, "pnpm"),
+      `#!/bin/sh\necho "$DRAFTO_STORE_TEXTS_DIR" >"${t.dir}/texts-dir.txt"\n`,
+    );
+    runRunner(t, { next: [storeLane()] });
+    assert.match(readFileSync(join(t.dir, "texts-dir.txt"), "utf8"), /logs\/release-train\n$/);
   });
 });

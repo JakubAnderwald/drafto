@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require File.expand_path("../../../scripts/lib/store_texts.rb", __dir__)
+
 # Pure helpers for the Android (Google Play) lanes in ./Fastfile. They hold no
 # fastlane state, so scripts/__tests__/play-release.test.mjs loads this file with
 # plain `ruby` and checks them without fastlane, a Play account or a build.
@@ -298,8 +300,26 @@ module PlayRelease
   # and reports its current state, so a retried promote is safe. A draft of the
   # code is reused (keeping its name and notes) only when it holds that code
   # alone; see refuse_other_codes!.
+  #
+  # With `texts` (StoreTexts.load), the same edit also saves the store listing
+  # and the release's "What's new" and compares both before it commits, so Play
+  # gets the build and its texts together or neither. They are read back once
+  # more after the commit; a difference then can't be undone here, so it is
+  # reported as "textsMismatch". `build_note` builds a LocalizedText.
   def self.promote(client:, package_name:, version_code:, rollout:, build_release:, build_track:, cancel_review: false,
-                   dry_run: false, log: nil)
+                   dry_run: false, texts: nil, build_note: nil, log: nil)
+    result = promote_in_edit(
+      client: client, package_name: package_name, version_code: version_code, rollout: rollout,
+      build_release: build_release, build_track: build_track, cancel_review: cancel_review, dry_run: dry_run,
+      texts: texts, build_note: build_note, log: log
+    )
+    return result if texts.nil? || dry_run
+
+    result.merge("textsMismatch" => committed_text_problems(client, package_name, result["versionCode"], texts["locales"]))
+  end
+
+  def self.promote_in_edit(client:, package_name:, version_code:, rollout:, build_release:, build_track:, cancel_review:,
+                           dry_run:, texts:, build_note:, log:)
     code = parse_version_code(version_code)
     fraction = parse_rollout(rollout)
     status = release_status_for(fraction)
@@ -332,8 +352,23 @@ module PlayRelease
       say(log, "Replacing the unfinished production rollout of #{superseded.join(', ')}") unless superseded.empty?
 
       release = existing || build_release.call(version_codes: [code.to_s])
+      if texts
+        # Before the draft's own status changes: its notes count as typed by hand.
+        refuse_repeated_notes!(live, texts["locales"])
+        refuse_unseen_texts!(client, releases, texts)
+      end
       apply_status(release, status, fraction, log)
+      if texts
+        save_listings(client, texts["locales"], log)
+        release.release_notes = texts["locales"].map do |language, fields|
+          build_note.call(language: language, text: StoreTexts.normalise(fields["whatsNew"]))
+        end
+      end
       write_track(client, track, release, build_track)
+      if texts
+        problems = text_problems(client, code, texts["locales"])
+        raise StoreTexts::Refused, problems unless problems.empty?
+      end
       finish_edit(client, edit, dry_run, log, in_review: in_review_behavior(cancel_review))
       say(log, "#{dry_run ? 'Validated (not committed)' : 'Committed'}: version code #{code} → production, " \
                "#{status}#{status == IN_PROGRESS ? " at #{fraction}" : ''}")
@@ -342,6 +377,113 @@ module PlayRelease
         "dryRun" => dry_run, "superseded" => superseded
       }
     end
+  end
+
+  # The store listing's fields => Supply::Listing's readers.
+  LISTING_FIELDS = {
+    "title" => :title, "shortDescription" => :short_description, "fullDescription" => :full_description
+  }.freeze
+
+  # What the texts lane reports, read-only: the listing per language, and the
+  # "What's new" of the newest production release and of a production draft, if
+  # there is one. A listing draft saved in the Play Console is not in it: no API
+  # call shows one.
+  def self.store_texts(client:, package_name:, log: nil)
+    in_edit(client, package_name) do |_edit|
+      releases = Array(client.tracks(PRODUCTION_TRACK).first&.releases)
+      newest = newest_live_release(releases)
+      draft = draft_notes(releases)
+      say(log, "Read the store listing and the newest production release's notes")
+      {
+        "platform" => "android",
+        "texts" => {
+          "version" => nil,
+          "editable" => !draft.empty?,
+          "listing" => client.listings.to_h { |listing| [listing.language, listing_fields(listing)] },
+          "whatsNew" => draft,
+          "previousVersion" => newest&.name,
+          "previousWhatsNew" => release_notes(newest)
+        }
+      }
+    end
+  end
+
+  def self.listing_fields(listing)
+    LISTING_FIELDS.to_h { |field, reader| [field, StoreTexts.normalise(listing&.public_send(reader))] }
+  end
+
+  def self.release_notes(release)
+    Array(release&.release_notes).to_h { |note| [note.language, StoreTexts.normalise(note.text)] }
+  end
+
+  # The notes typed on production drafts, which the promote replaces.
+  def self.draft_notes(releases)
+    releases.select { |release| release.status == DRAFT }.map { |release| release_notes(release) }.reduce({}, :merge)
+  end
+
+  # Refuses to replace a listing text or draft notes the Release issue didn't show.
+  def self.refuse_unseen_texts!(client, releases, approved)
+    held = client.listings.to_h { |listing| [listing.language, listing_fields(listing)] }
+    draft_notes(releases).each { |language, text| (held[language] ||= {})["whatsNew"] = text }
+    unseen = StoreTexts.unseen_changes(approved, held.slice(*approved["locales"].keys))
+    raise StoreTexts::Refused, unseen unless unseen.empty?
+  end
+
+  def self.newest_live_release(releases)
+    releases.reject { |release| release.status == DRAFT }
+            .max_by { |release| Array(release.version_codes).map(&:to_i).max || 0 }
+  end
+
+  def self.refuse_repeated_notes!(live, texts)
+    previous = release_notes(newest_live_release(live))
+    same = texts.keys.select do |language|
+      !previous[language].to_s.empty? && previous[language] == StoreTexts.normalise(texts[language]["whatsNew"])
+    end
+    return if same.empty?
+
+    raise StoreTexts::Refused, same.map { |language| "the #{language} \"What's New\" is identical to the previous release's" }
+  end
+
+  # Writes the listings that differ, creating a missing language. The listing's
+  # promo video is not one of our texts, so it is sent back as it is.
+  def self.save_listings(client, texts, log)
+    listings = client.listings
+    extra = listings.map(&:language) - texts.keys
+    raise StoreTexts::Refused, extra.map { |l| "the listing has #{l}, and no texts were approved for it" } unless extra.empty?
+
+    texts.each do |language, fields|
+      current = listings.find { |listing| listing.language == language }
+      wanted = LISTING_FIELDS.keys.to_h { |field| [field, StoreTexts.normalise(fields[field])] }
+      next if current && listing_fields(current) == wanted
+
+      client.update_listing_for_language(
+        language: language, title: wanted["title"], short_description: wanted["shortDescription"],
+        full_description: wanted["fullDescription"], video: current&.video
+      )
+      say(log, "#{current ? 'Changed' : 'Created'} the #{language} store listing")
+    end
+  end
+
+  # How what the open edit holds differs from `texts`: [] when it is the same.
+  def self.text_problems(client, code, texts)
+    release = find_release(Array(client.tracks(PRODUCTION_TRACK).first&.releases), code)
+    notes = release_notes(release)
+    listings = client.listings
+    texts.flat_map do |language, fields|
+      listing = listing_fields(listings.find { |other| other.language == language })
+      held = listing.merge("whatsNew" => notes[language].to_s)
+      held.filter_map do |field, text|
+        "the #{language} #{field} Google Play holds is not the approved one" if text != StoreTexts.normalise(fields[field])
+      end
+    end
+  end
+
+  # text_problems in a fresh edit. The release is out by now, so a failed read
+  # is reported like a difference instead of failing the lane.
+  def self.committed_text_problems(client, package_name, code, texts)
+    in_edit(client, package_name) { |_edit| text_problems(client, code, texts) }
+  rescue StandardError => e
+    ["the texts could not be read back after the release (#{e.class})"]
   end
 
   # Raises (or completes, at 1) the staged rollout of `version_code` on
@@ -583,7 +725,9 @@ module PlayRelease
     log&.call(message)
   end
 
-  private_class_method :refuse_other_codes!, :refuse_serving_fallback!, :newer_live_releases, :drop_country_targeting,
+  private_class_method :promote_in_edit, :listing_fields, :release_notes, :draft_notes, :refuse_unseen_texts!, :newest_live_release, :refuse_repeated_notes!,
+                       :save_listings, :text_problems, :committed_text_problems,
+                       :refuse_other_codes!, :refuse_serving_fallback!, :newer_live_releases, :drop_country_targeting,
                        :in_edit, :finish_edit, :in_review_behavior, :apply_status, :write_track, :result_for, :say
 
   # Extends a Supply::Client (play_production in ./Fastfile) so its

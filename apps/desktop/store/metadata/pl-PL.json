@@ -1,0 +1,7 @@
+{
+  "description": "Drafto to szybka aplikacja do notatek, która działa także bez internetu i synchronizuje notatki na Macu, iPhonie, iPadzie i w przeglądarce.\n\nPorządkuj myśli w notatnikach, pisz w wygodnym edytorze i nie trać ani słowa, nawet bez połączenia. Gdy wróci internet, zmiany zsynchronizują się same.\n\nNAJWAŻNIEJSZE FUNKCJE\n  • Edytor z nagłówkami, listami, listami zadań i blokami kodu\n  • Notatki uporządkowane w notatnikach\n  • Praca bez internetu: czytaj, pisz i edytuj offline\n  • Automatyczna synchronizacja między urządzeniami i z wersją w przeglądarce na drafto.eu\n  • Wyszukiwanie we wszystkich notatkach i notatnikach oraz w treści otwartej notatki\n  • Obrazy i pliki dołączane do notatek\n  • Skróty klawiszowe do nowych notatek i wyszukiwania\n  • Jasny i ciemny motyw, zgodny z systemem lub wybrany ręcznie\n  • Kosz z możliwością przywracania, więc nic nie zginie przez przypadek\n  • Usunięcie konta i wszystkich danych z poziomu aplikacji w dowolnej chwili",
+  "keywords": "notatki,notatnik,notes,offline,synchronizacja,edytor,pisanie,markdown,organizer,zapiski,drafto",
+  "promotionalText": "Pisz wszędzie, także bez internetu. Drafto synchronizuje notatki i notatniki na Macu, iPhonie, iPadzie i w przeglądarce. Prosto, szybko i bez rozpraszania.",
+  "supportUrl": "https://drafto.eu/pl/pomoc",
+  "marketingUrl": "https://drafto.eu/pl"
+}

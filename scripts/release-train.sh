@@ -42,6 +42,13 @@
 #                        mid-lane) is recorded as failed (exit 75, LOST_LANE_RC):
 #                        node then reads the store's state with a status lane
 #                        before it promotes again.
+#   draft-texts          have "What's New" drafted (ADR-0132): one claude call
+#                        with no tools, no MCP server, no browser, an empty
+#                        working folder and an environment of a few named
+#                        variables, so it holds no store credential. It gets the
+#                        action's input on stdin after
+#                        scripts/store-texts-prompt.md. `record-draft` hands its
+#                        output to node, which checks every text. Needs no root.
 #   continue             a GitHub-only step happened: ask again.
 #   null                 nothing to do this tick.
 #
@@ -98,6 +105,12 @@ if [[ "$MODE" == "tick" && "${FACTORY_TRAIN:-0}" != "1" ]]; then
 fi
 
 export PATH="$HOME/.local/bin:$PATH:/usr/sbin:/sbin"
+# The drafting session runs the Mac mini's stable claude copy (ADR-0115).
+if [[ -f "$SCRIPT_DIR/lib/claude-stable.sh" ]]; then
+  # shellcheck source=lib/claude-stable.sh
+  source "$SCRIPT_DIR/lib/claude-stable.sh"
+  prefer_stable_claude
+fi
 export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 # Unattended session marker; interactive-only tools refuse under it.
@@ -116,7 +129,7 @@ chmod 600 "$LOG_FILE" 2>/dev/null || true
 find "$LOG_DIR" -maxdepth 1 -type f -name 'release-train-*.log' -mtime +30 -delete 2>/dev/null || true
 # Store-lane logs and candidate-lane logs: 30 days; the tiny .exit markers 90,
 # well past any lane the train still watches.
-find "$TRAIN_LOG_DIR" -maxdepth 1 -type f \( -name 'store-*.log' -o -name 'beta-lane-*.log' \) \
+find "$TRAIN_LOG_DIR" -maxdepth 1 -type f \( -name 'store-*.log' -o -name 'store-texts-*.json' -o -name 'beta-lane-*.log' \) \
   -mtime +30 -delete 2>/dev/null || true
 find "$TRAIN_LOG_DIR" -maxdepth 1 -type f -name 'beta-lane-*.log.exit' -mtime +90 -delete 2>/dev/null || true
 
@@ -128,10 +141,11 @@ logerr() { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >>"$LOG_FILE" 2>/dev/nu
 # ── Knobs ──
 INSTALL_TIMEOUT_SEC="${FACTORY_INSTALL_TIMEOUT_SEC:-600}"
 STORE_LANE_TIMEOUT_SEC="${FACTORY_TRAIN_STORE_LANE_TIMEOUT_SEC:-900}"
+DRAFT_TIMEOUT_SEC="${FACTORY_TRAIN_DRAFT_TIMEOUT_SEC:-360}"
 NEXT_MAX="${FACTORY_TRAIN_NEXT_MAX:-5}"
 # Every node call is bounded, so a hung one can't hold the train's lock.
 NODE_TIMEOUT_SEC="${FACTORY_TRAIN_NODE_TIMEOUT_SEC:-600}"
-for _knob in INSTALL_TIMEOUT_SEC:600 STORE_LANE_TIMEOUT_SEC:900 NEXT_MAX:5 NODE_TIMEOUT_SEC:600; do
+for _knob in INSTALL_TIMEOUT_SEC:600 STORE_LANE_TIMEOUT_SEC:900 DRAFT_TIMEOUT_SEC:360 NEXT_MAX:5 NODE_TIMEOUT_SEC:600; do
   _name="${_knob%%:*}"
   _default="${_knob##*:}"
   if ! [[ "${!_name}" =~ ^[1-9][0-9]*$ ]]; then
@@ -521,6 +535,8 @@ STORE_SCOPE_JQ='
   elif ($id | startswith("op:")) then [.ops[]? | select((.id | tostring) == $id[3:])] | first
   elif ($id | startswith("train:")) then
     {issue: .train.issue, state: .train.state, store: .train.stores[$platform]}
+    + ({texts: .train.texts.reads[$platform], held: .train.textsHeld[$platform]}
+       | with_entries(select(.value != null)))
   else {train: .train, rollouts: .rollouts, ops: .ops}
   end'
 
@@ -700,7 +716,8 @@ run_store_lane() {
     return 0
   fi
   log "release train: running '$cmdline' in $root_dir/$cwd at ${sha:0:12} (cap ${STORE_LANE_TIMEOUT_SEC}s); log $lane_log"
-  ( cd "$root_dir/$cwd" && exec node "$TIMEOUT_CLI" "$STORE_LANE_TIMEOUT_SEC" pnpm "${args[@]}" ) \
+  ( cd "$root_dir/$cwd" && export DRAFTO_STORE_TEXTS_DIR="$TRAIN_LOG_DIR" \
+      && exec node "$TIMEOUT_CLI" "$STORE_LANE_TIMEOUT_SEC" pnpm "${args[@]}" ) \
     >"$lane_log" 2>&1 &
   lane_pid=$!
   # The root is the lane's while it runs, even if this run is stopped.
@@ -722,6 +739,37 @@ run_store_lane() {
   rm -f "$receipt"
   log_lines "$rec"
   return 0
+}
+
+# ── The "What's New" draft ──
+
+# Runs one draft-texts action and records its output. The card texts in the
+# input are data from GitHub, so the session can do nothing but print: no tools,
+# no MCP server, an empty folder, and only the variables named here.
+run_draft_texts() {
+  local out="$1" key input work rc=0 rec
+  key=$(jq -r '.action.key // empty' <<<"$out" 2>/dev/null || echo "")
+  input=$(jq -c '.action.input // empty' <<<"$out" 2>/dev/null || echo "")
+  if ! [[ "$key" =~ ^[0-9a-f]{16}$ ]] || [[ -z "$input" ]]; then
+    log "ERROR: release train: malformed draft-texts action; stopping"
+    return 1
+  fi
+  work=$(mktemp -d -t release-train-draft.XXXXXX) || return 1
+  mkdir "$work/cwd"
+  { cat "$SCRIPT_DIR/store-texts-prompt.md"; printf '\n\n## Input\n\n```json\n%s\n```\n' "$input"; } >"$work/in.md"
+  log "release train: drafting What's New (model ${FACTORY_MODEL:-opus[1m]}, cap ${DRAFT_TIMEOUT_SEC}s)"
+  ( cd "$work/cwd" && exec env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" \
+      TMPDIR="${TMPDIR:-/tmp}" LANG="$LANG" LC_ALL="$LC_ALL" DRAFTO_UNATTENDED=1 DISABLE_AUTOUPDATER=1 \
+      CLAUDE_CALL_TIMEOUT_SEC="$DRAFT_TIMEOUT_SEC" \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p --no-chrome --strict-mcp-config --tools "" \
+      --model "${FACTORY_MODEL:-opus[1m]}" ) <"$work/in.md" >"$work/out.txt" 2>>"$LOG_FILE" || rc=$?
+  rec=$(train_node record-draft --key "$key" --rc "$rc" --file "$work/out.txt" 2>>"$LOG_FILE") || rec=""
+  rm -rf "$work"
+  if [[ -z "$rec" ]]; then
+    log "ERROR: release train: could not record the draft (see $LOG_FILE); the next run drafts it again"
+    return 1
+  fi
+  log_lines "$rec"
 }
 
 # ── The loop ──
@@ -788,6 +836,12 @@ while [[ "$pass" -lt "$NEXT_MAX" ]]; do
       break
       ;;
     continue)
+      ;;
+    draft-texts)
+      if [[ "$MODE" == "run-ops" ]] || ! run_draft_texts "$out"; then
+        ended=error
+        break
+      fi
       ;;
     dispatch-candidates|store-lane)
       if [[ "$MODE" == "run-ops" ]]; then
