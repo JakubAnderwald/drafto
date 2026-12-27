@@ -1,6 +1,6 @@
 {
   "name": "@drafto/mobile",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
@@ -51,6 +51,7 @@
     "expo-haptics": "~55.0.18",
     "expo-image-picker": "^55.0.24",
     "expo-linking": "~55.0.17",
+    "expo-localization": "~55.0.19",
     "expo-navigation-bar": "~55.0.17",
     "expo-router": "55.0.18",
     "expo-secure-store": "^55.0.18",

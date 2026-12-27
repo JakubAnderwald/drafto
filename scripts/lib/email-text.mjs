@@ -62,7 +62,3 @@ export function wrapEmail(text) {
   }
   return `<email>${body.replace(/<(?=\s*\/?\s*email\b)/giu, "<\u200b")}</email>`;
 }
-
-export function emailContentFromHtml(html) {
-  return wrapEmail(htmlToText(html));
-}

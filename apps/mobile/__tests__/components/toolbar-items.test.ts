@@ -1,10 +1,17 @@
 import type { ArgsToolbarCB, ToolbarItem } from "@10play/tentap-editor";
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
+import { toolbarLabel, translateToolbarItems } from "@drafto/shared/i18n/toolbar-labels";
 
 import {
   focusingToolbarItem,
   NOTE_HEADING_ITEMS,
   NOTE_TOOLBAR_ITEMS,
 } from "@/components/editor/toolbar-items";
+
+interface ReadFs {
+  readFileSync(path: string, encoding: "utf8"): string;
+}
+const TENTAP_ACTIONS = "../../node_modules/@10play/tentap-editor/src/RichText/Toolbar/actions.ts";
 
 const mockCalls: string[] = [];
 
@@ -99,5 +106,35 @@ describe("PrimeTestLab 11035 E2E note toolbar items", () => {
     focusingToolbarItem(unlabelled).onPress(argsFor(false))();
 
     expect(mockCalls).toEqual(["focus", "press:x"]);
+  });
+});
+
+describe("toolbar labels", () => {
+  const polish = nativeTranslator("pl");
+
+  it("stay TenTap's own in English", () => {
+    expect(translateToolbarItems(NOTE_TOOLBAR_ITEMS, englishNativeTranslator)).toBe(
+      NOTE_TOOLBAR_ITEMS,
+    );
+  });
+
+  it("are translated, and the buttons keep working", () => {
+    const items = translateToolbarItems(NOTE_TOOLBAR_ITEMS, polish);
+    expect(items.map(({ label }) => label)).toEqual(["Pogrubienie", "Link", "Nagłówek", "Cofnij"]);
+    press(items, "Pogrubienie", argsFor(false));
+    press(items, "Nagłówek", argsFor(false));
+    expect(mockCalls).toEqual(["focus", "press:Bold", "press:Heading"]);
+  });
+
+  it("cover every label in TenTap's source", () => {
+    const { readFileSync } = jest.requireActual<ReadFs>("fs");
+    const source = readFileSync(TENTAP_ACTIONS, "utf8");
+    const labels = [...source.matchAll(/label: '([^']+)'/g)].map(([, label]) => label);
+    expect(labels).toContain("Bold");
+    // "Link" is the same word in Polish.
+    const untranslated = labels.filter((label) => toolbarLabel(label, polish) === label);
+    expect([...new Set(untranslated)]).toEqual(["Link"]);
+    expect(toolbarLabel("Heading 3", polish)).toBe("Nagłówek 3");
+    expect(toolbarLabel("Something new", polish)).toBe("Something new");
   });
 });

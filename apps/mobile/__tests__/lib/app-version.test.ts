@@ -29,9 +29,9 @@ describe("app version (PrimeTestLab 11035 S-01)", () => {
       expect(formatAppVersion("1.7.0", "")).toBe("1.7.0");
     });
 
-    it("says Unknown without a version", () => {
-      expect(formatAppVersion(undefined, "82")).toBe("Unknown");
-      expect(formatAppVersion("", null)).toBe("Unknown");
+    it("is null without a version", () => {
+      expect(formatAppVersion(undefined, "82")).toBeNull();
+      expect(formatAppVersion("", null)).toBeNull();
     });
   });
 
@@ -50,8 +50,8 @@ describe("app version (PrimeTestLab 11035 S-01)", () => {
       expect(getAppVersionLabel()).toBe("1.7.0");
     });
 
-    it("says Unknown when the config can't be read", () => {
-      expect(getAppVersionLabel()).toBe("Unknown");
+    it("is null when the config can't be read", () => {
+      expect(getAppVersionLabel()).toBeNull();
     });
   });
 });

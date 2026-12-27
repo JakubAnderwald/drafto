@@ -6,15 +6,22 @@ import {
   NONCE_HEADER,
   setsOwnContentSecurityPolicy,
 } from "@/lib/security/content-security-policy";
+import { LOCALE_HEADER } from "@/lib/i18n/config";
 import { updateSession } from "@/lib/supabase/middleware";
 import type { NextRequest } from "next/server";
 
-// The request headers that choose the nonce a page renders with. Next.js falls back to the
-// report-only policy when there is no enforced one, so a client's copy of any of them goes.
-const CLIENT_NONCE_HEADERS = [NONCE_HEADER, CSP_HEADER, "content-security-policy-report-only"];
+// The request headers only middleware may set, so a client's copy of any of them goes. The first
+// three choose the nonce a page renders with: Next.js falls back to the report-only policy when
+// there is no enforced one. The last names the language of a public page's address.
+const INTERNAL_HEADERS = [
+  NONCE_HEADER,
+  CSP_HEADER,
+  "content-security-policy-report-only",
+  LOCALE_HEADER,
+];
 
 export async function middleware(request: NextRequest) {
-  for (const name of CLIENT_NONCE_HEADERS) {
+  for (const name of INTERNAL_HEADERS) {
     request.headers.delete(name);
   }
 

@@ -23,7 +23,7 @@ import { APP_ID, sanitizeLine } from "./device-lane.mjs";
 
 // The login screen's test IDs (apps/mobile/app/(auth)/login.tsx and
 // PasswordInput's `${testID}-toggle`) and the toggle's label while the
-// password is shown (PASSWORD_VISIBILITY_LABELS.hide in @drafto/shared).
+// password is shown (auth.hidePassword in @drafto/shared's catalogue).
 export const LOGIN_IDS = Object.freeze({
   email: "email-input",
   password: "password-input",

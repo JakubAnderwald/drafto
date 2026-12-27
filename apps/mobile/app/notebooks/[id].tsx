@@ -13,6 +13,16 @@ import {
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
+import {
+  DEFAULT_NOTE_TITLE,
+  dateLocale,
+  displayNoteTitle,
+  toStoredTitle,
+  toTitleInputValue,
+} from "@drafto/shared";
+
+import { errorText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { useAuth } from "@/providers/auth-provider";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
@@ -25,7 +35,7 @@ import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { generateId } from "@/lib/generate-id";
 import { ReadableColumn } from "@/components/layout/readable-column";
 import { SwipeableRow } from "@/components/swipeable-row";
-import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
+import { SwipeHint } from "@/components/swipe-hint";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Fab, useFabLayout } from "@/components/ui/fab";
@@ -43,6 +53,8 @@ export default function NotesListScreen() {
   const { notes, loading } = useNotes(notebookId);
   const notebookName = useNotebookName(notebookId);
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const haptics = useHaptics();
   const swipeHint = useSwipeHint("notes", notes[0]?.id);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
@@ -76,7 +88,7 @@ export default function NotesListScreen() {
           record.remoteId = id;
           record.notebookId = notebookId;
           record.userId = user.id;
-          record.title = trimmed || "Untitled";
+          record.title = trimmed || DEFAULT_NOTE_TITLE;
           record.isTrashed = false;
         });
       });
@@ -86,22 +98,24 @@ export default function NotesListScreen() {
       setCreating(false);
       sync();
     } catch (err) {
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to create note");
+      Alert.alert(i18n.t("native.error"), errorText(err, "native.notes.createFailed", i18n));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleRename = async (id: string) => {
-    const trimmed = editTitle.trim();
-    if (!trimmed || submitting) return;
+    if (submitting) return;
+    const title = toStoredTitle(editTitle.trim());
 
     try {
       setSubmitting(true);
       const note = await database.get<Note>("notes").find(id);
       await database.write(async () => {
+        // An update without a change would still move the note up the list and sync it.
+        if (note.title === title) return;
         await note.update((record) => {
-          record.title = trimmed;
+          record.title = title;
         });
       });
       // The list keeps taps while the keyboard is up, so the keyboard is put away here.
@@ -110,7 +124,7 @@ export default function NotesListScreen() {
       setEditTitle("");
       sync();
     } catch (err) {
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to rename note");
+      Alert.alert(i18n.t("native.error"), errorText(err, "native.notes.renameFailed", i18n));
     } finally {
       setSubmitting(false);
     }
@@ -118,35 +132,42 @@ export default function NotesListScreen() {
 
   const handleTrash = useCallback(
     (id: string, title: string) => {
-      Alert.alert("Move to Trash", `Are you sure you want to trash "${title}"?`, [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Trash",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              const note = await database.get<Note>("notes").find(id);
-              await database.write(async () => {
-                await note.update((record) => {
-                  record.isTrashed = true;
-                  record.trashedAt = new Date();
+      Alert.alert(
+        i18n.t("native.notes.trashTitle"),
+        i18n.t("native.notes.trashMessage", { title: displayNoteTitle(title, i18n) }),
+        [
+          { text: i18n.t("common.cancel"), style: "cancel" },
+          {
+            text: i18n.t("native.notes.trashConfirm"),
+            style: "destructive",
+            onPress: async () => {
+              try {
+                const note = await database.get<Note>("notes").find(id);
+                await database.write(async () => {
+                  await note.update((record) => {
+                    record.isTrashed = true;
+                    record.trashedAt = new Date();
+                  });
                 });
-              });
-              sync();
-            } catch (err) {
-              Alert.alert("Error", err instanceof Error ? err.message : "Failed to trash note");
-            }
+                sync();
+              } catch (err) {
+                Alert.alert(
+                  i18n.t("native.error"),
+                  errorText(err, "native.notes.trashFailed", i18n),
+                );
+              }
+            },
           },
-        },
-      ]);
+        ],
+      );
     },
-    [database, sync],
+    [database, sync, i18n],
   );
 
   const startEditing = (note: Note) => {
     haptics.medium();
     setEditingId(note.id);
-    setEditTitle(note.title);
+    setEditTitle(toTitleInputValue(note.title));
   };
 
   const renderNote = ({ item }: { item: Note }) => {
@@ -156,6 +177,8 @@ export default function NotesListScreen() {
           <TextInput
             style={[styles.input, styles.editInput]}
             defaultValue={editTitle}
+            placeholder={t("notes.untitled")}
+            placeholderTextColor={semantic.fgSubtle}
             onChangeText={setEditTitle}
             autoFocus
             autoCorrect={false}
@@ -188,7 +211,7 @@ export default function NotesListScreen() {
     const rightActions: SwipeAction[] = [
       {
         icon: "trash-outline",
-        label: "Move note to Trash",
+        label: t("native.notes.trashAction"),
         color: colors.white,
         backgroundColor: colors.error,
         onPress: () => handleTrash(item.id, item.title),
@@ -221,10 +244,10 @@ export default function NotesListScreen() {
             />
             <View style={styles.rowContent}>
               <Text style={styles.rowText} numberOfLines={1}>
-                {item.title}
+                {displayNoteTitle(item.title, i18n)}
               </Text>
               <Text style={styles.rowDate} numberOfLines={1}>
-                {item.updatedAt.toLocaleDateString()}
+                {item.updatedAt.toLocaleDateString(dateLocale(i18n.locale))}
               </Text>
             </View>
           </Pressable>
@@ -255,7 +278,7 @@ export default function NotesListScreen() {
           <ReadableColumn style={styles.createRow}>
             <TextInput
               style={[styles.input, styles.createInput]}
-              placeholder="Note title (optional)"
+              placeholder={t("native.notes.titlePlaceholder")}
               placeholderTextColor={semantic.fgSubtle}
               value={newTitle}
               onChangeText={setNewTitle}
@@ -285,8 +308,8 @@ export default function NotesListScreen() {
       {notes.length === 0 && !creating ? (
         <EmptyState
           icon="document-text-outline"
-          title="No notes yet"
-          subtitle="Tap + to create one"
+          title={t("native.notes.emptyTitle")}
+          subtitle={t("native.createHint")}
         />
       ) : (
         <FlatList
@@ -299,7 +322,7 @@ export default function NotesListScreen() {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             swipeHint.visible && notes.length > 0 ? (
-              <SwipeHint text={SWIPE_HINT_TEXT.notes} onDismiss={swipeHint.dismiss} />
+              <SwipeHint list="notes" onDismiss={swipeHint.dismiss} />
             ) : null
           }
           contentContainerStyle={listContentStyle}
@@ -317,7 +340,7 @@ export default function NotesListScreen() {
       {!creating && (
         <Fab
           testID="add"
-          accessibilityLabel="New note"
+          accessibilityLabel={t("notes.new")}
           onPress={() => {
             haptics.light();
             setCreating(true);

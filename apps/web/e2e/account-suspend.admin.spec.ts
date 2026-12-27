@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import type { Database } from "@drafto/shared";
-import { ACCOUNT_INACTIVE_TITLE } from "@drafto/shared/constants";
+import { englishTranslator } from "@drafto/shared";
 import { ADMIN_E2E_SKIP_REASON, getAdminCredentials } from "./helpers/admin-credentials";
 import { assertNotProduction } from "./helpers/e2e-supabase";
 import { fillSecret } from "./helpers/secret-fields";
@@ -130,7 +130,9 @@ test.describe("Admin suspends and reactivates an account", () => {
     // calls are refused.
     await member.goto("/");
     await expect(member).toHaveURL(/\/waiting-for-approval/, { timeout: 10000 });
-    await expect(member.getByRole("heading", { name: ACCOUNT_INACTIVE_TITLE })).toBeVisible();
+    await expect(
+      member.getByRole("heading", { name: englishTranslator.t("auth.inactiveTitle") }),
+    ).toBeVisible();
     await expect(member.getByText(/support@drafto\.eu/)).toBeVisible();
     const refused = await member.request.get("/api/notebooks");
     expect(refused.status()).toBe(403);

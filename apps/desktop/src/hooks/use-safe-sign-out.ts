@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState } from "react";
 import { Alert } from "react-native";
-import { SIGN_OUT_CONFIRM_TITLE, describeSignOut, withTimeout } from "@drafto/shared";
+import { describeSignOut, withTimeout } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { countUnsyncedChanges } from "@/lib/data/unsynced-changes";
 import { countSavesWritten, flushPendingSaves, forgetFailedSaves } from "@/lib/pending-saves";
 import { useAuth } from "@/providers/auth-provider";
@@ -11,14 +13,14 @@ import { useDatabase } from "@/providers/database-provider";
 export const PRE_SIGN_OUT_SYNC_TIMEOUT_MS = 10_000;
 
 /** Resolves true only when the user picks the destructive confirm button. */
-function confirmSignOut(pending: number | null): Promise<boolean> {
-  const { message, confirmLabel } = describeSignOut(pending);
+function confirmSignOut(pending: number | null, i18n: NativeTranslator): Promise<boolean> {
+  const { message, confirmLabel } = describeSignOut(pending, i18n);
   return new Promise((resolve) => {
     Alert.alert(
-      SIGN_OUT_CONFIRM_TITLE,
+      i18n.t("common.signOutTitle"),
       message,
       [
-        { text: "Cancel", style: "cancel", onPress: () => resolve(false) },
+        { text: i18n.t("common.cancel"), style: "cancel", onPress: () => resolve(false) },
         { text: confirmLabel, style: "destructive", onPress: () => resolve(true) },
       ],
       // Android: tapping outside the dialog or the back key counts as Cancel.
@@ -67,6 +69,7 @@ export interface SafeSignOut {
  * never rejecting (ADR-0048), so awaiting it also covers a sync in flight.
  */
 export function useSafeSignOut(): SafeSignOut {
+  const i18n = useTranslation();
   const { signOut } = useAuth();
   const { database, sync } = useDatabase();
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -111,7 +114,7 @@ export function useSafeSignOut(): SafeSignOut {
       const shown = saved ? pending : null;
 
       busyRef.current = false;
-      const confirmed = await confirmSignOut(shown);
+      const confirmed = await confirmSignOut(shown, i18n);
       // A newer attempt superseded this one: its own confirmation is the one that counts.
       if (!isCurrent() || !confirmed) return;
       busyRef.current = true;
@@ -122,8 +125,8 @@ export function useSafeSignOut(): SafeSignOut {
         // An editor save failed after the dialog showed a count it is not part of: signing out
         // would wipe that edit without the user having been told.
         Alert.alert(
-          "Couldn't save your last edit",
-          "You're still signed in. Signing out now would lose that edit.",
+          i18n.t("native.signOut.saveFailedTitle"),
+          i18n.t("native.signOut.saveFailedMessage"),
         );
         return;
       }
@@ -141,14 +144,14 @@ export function useSafeSignOut(): SafeSignOut {
       forgetFailedSaves();
     } catch (error) {
       console.error("Sign-out failed:", error);
-      Alert.alert("Couldn't sign out", "Check your connection and try again.");
+      Alert.alert(i18n.t("native.signOut.failedTitle"), i18n.t("native.signOut.failedMessage"));
     } finally {
       if (isCurrent()) {
         busyRef.current = false;
         setIsSigningOut(false);
       }
     }
-  }, [database, sync, signOut]);
+  }, [database, sync, signOut, i18n]);
 
   return { signOut: safeSignOut, isSigningOut };
 }

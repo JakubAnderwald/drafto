@@ -29,7 +29,7 @@ describe("OAuthButtons", () => {
     ["Google", mockSignInWithGoogle],
     ["Apple", mockSignInWithApple],
   ])("drops a held Apple callback error when a %s sign-in starts", async (label, signIn) => {
-    reportAuthCallbackError("Apple Sign-In failed. Please try again.");
+    reportAuthCallbackError({ key: "native.auth.appleFailed" });
     const { getByText } = render(<OAuthButtons />);
 
     fireEvent.press(getByText(label));

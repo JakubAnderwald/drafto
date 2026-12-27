@@ -1,6 +1,8 @@
 import { useMemo, useCallback } from "react";
 import { View, Text, Pressable, StyleSheet, ActivityIndicator, ScrollView } from "react-native";
+import { dateLocale, displayNoteTitle } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useTrashedNotes } from "@/hooks/use-trashed-notes";
 import { database, Note } from "@/db";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
@@ -10,6 +12,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 
 export function TrashList() {
   const { notes, loading } = useTrashedNotes();
+  const i18n = useTranslation();
+  const { t, locale } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
@@ -48,9 +52,13 @@ export function TrashList() {
     return (
       <View style={styles.container}>
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Trash</Text>
+          <Text style={styles.headerTitle}>{t("trash.title")}</Text>
         </View>
-        <EmptyState icon="🗑️" title="Trash is empty" subtitle="Deleted notes will appear here" />
+        <EmptyState
+          icon="🗑️"
+          title={t("native.trash.emptyTitle")}
+          subtitle={t("native.trash.emptyHint")}
+        />
       </View>
     );
   }
@@ -58,7 +66,7 @@ export function TrashList() {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Trash</Text>
+        <Text style={styles.headerTitle}>{t("trash.title")}</Text>
         <Text style={styles.headerCount}>{notes.length}</Text>
       </View>
 
@@ -66,23 +74,27 @@ export function TrashList() {
         {notes.map((note) => (
           <View key={note.id} style={styles.noteItem}>
             <Text style={styles.noteTitle} numberOfLines={1}>
-              {note.title || "Untitled"}
+              {displayNoteTitle(note.title, i18n)}
             </Text>
             {note.trashedAt && (
-              <Text style={styles.noteDate}>Deleted {note.trashedAt.toLocaleDateString()}</Text>
+              <Text style={styles.noteDate}>
+                {t("native.mac.trashedOn", {
+                  date: note.trashedAt.toLocaleDateString(dateLocale(locale)),
+                })}
+              </Text>
             )}
             <View style={styles.actions}>
               <Pressable
                 style={({ pressed }) => [styles.restoreButton, pressed && styles.buttonPressed]}
                 onPress={() => handleRestore(note)}
               >
-                <Text style={styles.restoreText}>Restore</Text>
+                <Text style={styles.restoreText}>{t("trash.restore")}</Text>
               </Pressable>
               <Pressable
                 style={({ pressed }) => [styles.deleteButton, pressed && styles.buttonPressed]}
                 onPress={() => handleDeletePermanently(note)}
               >
-                <Text style={styles.deleteText}>Delete</Text>
+                <Text style={styles.deleteText}>{t("native.mac.deleteFromTrash")}</Text>
               </Pressable>
             </View>
           </View>

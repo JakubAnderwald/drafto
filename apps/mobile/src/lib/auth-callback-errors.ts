@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import type { UserMessage } from "@/lib/user-message";
+
 /**
  * The error from an auth callback that no screen started waiting for (see
  * `claimAuthCallbackDelivery`), held for the login screen.
@@ -10,7 +12,7 @@ import { useSyncExternalStore } from "react";
  * until a new sign-in attempt starts or one succeeds.
  */
 
-let current: string | null = null;
+let current: UserMessage | null = null;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -24,11 +26,11 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function getAuthCallbackError(): string | null {
+export function getAuthCallbackError(): UserMessage | null {
   return current;
 }
 
-export function reportAuthCallbackError(message: string): void {
+export function reportAuthCallbackError(message: UserMessage): void {
   current = message;
   notify();
 }
@@ -39,6 +41,6 @@ export function clearAuthCallbackError(): void {
   notify();
 }
 
-export function useAuthCallbackError(): string | null {
+export function useAuthCallbackError(): UserMessage | null {
   return useSyncExternalStore(subscribe, getAuthCallbackError, getAuthCallbackError);
 }

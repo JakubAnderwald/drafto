@@ -2,6 +2,7 @@
 
 import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "@/lib/cn";
+import { useTranslation } from "@/hooks/use-translation";
 import { Button } from "@/components/ui/button";
 
 export interface ConfirmDialogProps extends HTMLAttributes<HTMLDivElement> {
@@ -20,8 +21,8 @@ export interface ConfirmDialogProps extends HTMLAttributes<HTMLDivElement> {
 export const ConfirmDialog = forwardRef<HTMLDivElement, ConfirmDialogProps>(function ConfirmDialog(
   {
     title,
-    confirmLabel = "Confirm",
-    cancelLabel = "Cancel",
+    confirmLabel,
+    cancelLabel,
     onConfirm,
     onCancel,
     variant = "danger",
@@ -34,6 +35,7 @@ export const ConfirmDialog = forwardRef<HTMLDivElement, ConfirmDialogProps>(func
   },
   ref,
 ) {
+  const { t } = useTranslation();
   const confirmVariant = variant === "danger" ? "danger" : "primary";
 
   return (
@@ -59,10 +61,10 @@ export const ConfirmDialog = forwardRef<HTMLDivElement, ConfirmDialogProps>(func
           loading={loading}
           disabled={confirmDisabled}
         >
-          {confirmLabel}
+          {confirmLabel ?? t("common.confirm")}
         </Button>
         <Button size="sm" variant="secondary" onClick={onCancel}>
-          {cancelLabel}
+          {cancelLabel ?? t("common.cancel")}
         </Button>
       </div>
     </div>

@@ -13,6 +13,7 @@ vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn() }));
 vi.mock("@/lib/report-error", () => ({ reportError: vi.fn() }));
 
 const { updateSession } = await import("@/lib/supabase/middleware");
+const { PUBLIC_PAGES } = await import("@/lib/i18n/public-pages");
 
 // `import.meta.url` is an http: URL under jsdom, so resolve from the file path instead.
 const APP_DIR = path.resolve(__dirname, "../../src/app");
@@ -48,6 +49,11 @@ describe("Middleware and the app's routes", () => {
     expect(APP_ROUTES).toContain("/");
     expect(APP_ROUTES).toContain("/settings");
     expect(APP_ROUTES).toContain("/api/notes/sample");
+  });
+
+  it("finds the route file behind every public page", () => {
+    // Middleware rewrites the Polish addresses to these; a moved page would answer them with a 404.
+    for (const { route } of Object.values(PUBLIC_PAGES)) expect(APP_ROUTES).toContain(route);
   });
 
   it.each(APP_ROUTES)("does not answer a signed-out request for %s with a 404", async (route) => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input, type InputProps } from "@/components/ui/input";
@@ -21,6 +21,7 @@ export interface PasswordInputProps extends Omit<InputProps, "type"> {
  */
 export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
   function PasswordInput({ wrapperClassName, className, disabled, id, ...props }, ref) {
+    const { t } = useTranslation();
     const [visible, setVisible] = useState(false);
     const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -44,7 +45,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           size="sm"
           variant="ghost"
           className="absolute top-1/2 right-1 -translate-y-1/2"
-          aria-label={visible ? PASSWORD_VISIBILITY_LABELS.hide : PASSWORD_VISIBILITY_LABELS.show}
+          aria-label={visible ? t("auth.hidePassword") : t("auth.showPassword")}
           aria-controls={id}
           data-testid={id ? `${id}-toggle` : undefined}
           disabled={disabled}

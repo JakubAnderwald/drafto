@@ -66,6 +66,23 @@ function nonceIn(policy: string | null): string | undefined {
   return scriptSrc?.match(NONCE_SOURCE)?.[1];
 }
 
+describe("the page language header", () => {
+  it("drops a client's own copy", async () => {
+    signOut();
+    const response = await middleware(
+      request("/support", { headers: { "x-drafto-locale": "pl" } }),
+    );
+    expect(response.headers.get("x-middleware-request-x-drafto-locale")).toBeNull();
+  });
+
+  it("reaches a Polish page together with the nonce", async () => {
+    signOut();
+    const response = await middleware(request("/pl/pomoc"));
+    expect(response.headers.get("x-middleware-request-x-drafto-locale")).toBe("pl");
+    expect(response.headers.get("x-middleware-request-x-nonce")).toBeTruthy();
+  });
+});
+
 describe("middleware CSP", () => {
   beforeEach(() => {
     vi.clearAllMocks();

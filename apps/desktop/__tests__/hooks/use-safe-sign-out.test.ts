@@ -1,6 +1,6 @@
 import { Alert, type AlertButton } from "react-native";
 import { renderHook, act, waitFor } from "@testing-library/react-native";
-import { SIGN_OUT_SYNCED_MESSAGE, SIGN_OUT_UNKNOWN_MESSAGE } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 
 import { PRE_SIGN_OUT_SYNC_TIMEOUT_MS, useSafeSignOut } from "@/hooks/use-safe-sign-out";
 import {
@@ -66,7 +66,7 @@ describe("useSafeSignOut", () => {
 
     expect(alert).toHaveBeenCalledWith(
       "Sign out?",
-      SIGN_OUT_SYNCED_MESSAGE,
+      englishTranslator.t("common.signOutSynced"),
       expect.any(Array),
       expect.objectContaining({ cancelable: true }),
     );
@@ -244,7 +244,7 @@ describe("useSafeSignOut", () => {
     await waitFor(() => {
       expect(alert).toHaveBeenCalledTimes(1);
     });
-    expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+    expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutSynced"));
 
     await act(async () => {
       alertButtons(alert)[1].onPress?.();
@@ -355,7 +355,7 @@ describe("useSafeSignOut", () => {
     expect(mockCountUnsyncedChanges).toHaveBeenCalledTimes(3);
     // The last sync pushed everything, so the one confirmation says so.
     expect(alert).toHaveBeenCalledTimes(1);
-    expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+    expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutSynced"));
     expect(mockSignOut).toHaveBeenCalledWith({ skipFinalSync: true });
   });
 
@@ -462,7 +462,7 @@ describe("useSafeSignOut", () => {
 
     expect(alert).toHaveBeenCalledWith(
       "Sign out?",
-      SIGN_OUT_UNKNOWN_MESSAGE,
+      englishTranslator.t("common.signOutUnknown"),
       expect.any(Array),
       expect.objectContaining({ cancelable: true }),
     );
@@ -490,7 +490,7 @@ describe("useSafeSignOut", () => {
 
     expect(alert).toHaveBeenCalledWith(
       "Sign out?",
-      SIGN_OUT_UNKNOWN_MESSAGE,
+      englishTranslator.t("common.signOutUnknown"),
       expect.any(Array),
       expect.objectContaining({ cancelable: true }),
     );
@@ -563,7 +563,7 @@ describe("useSafeSignOut", () => {
     });
 
     expect(alert).toHaveBeenCalledTimes(1);
-    expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_UNKNOWN_MESSAGE);
+    expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutUnknown"));
     // The user was told unsynced changes would be lost and confirmed.
     expect(mockSignOut).toHaveBeenCalledWith({ skipFinalSync: true });
     // The wiped database's failed saves no longer count against the next account.
@@ -580,7 +580,7 @@ describe("useSafeSignOut", () => {
     await waitFor(() => {
       expect(alert).toHaveBeenCalledTimes(1);
     });
-    expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+    expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutSynced"));
     recordSaveFailed({});
 
     await act(async () => {
@@ -601,7 +601,7 @@ describe("useSafeSignOut", () => {
     await waitFor(() => {
       expect(alert).toHaveBeenCalledTimes(3);
     });
-    expect(alert.mock.calls[2][1]).toBe(SIGN_OUT_UNKNOWN_MESSAGE);
+    expect(alert.mock.calls[2][1]).toBe(englishTranslator.t("common.signOutUnknown"));
     await act(async () => {
       alertButtons(alert, 2)[1].onPress?.();
     });

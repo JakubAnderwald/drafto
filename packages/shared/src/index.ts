@@ -31,25 +31,11 @@ export {
   SIGNED_URL_EXPIRY_SECONDS,
   ATTACHMENT_URL_PREFIX,
   ACCOUNT_DELETE_CONFIRMATION,
-  ACCOUNT_DELETED_MESSAGE,
   SIGNUP_EMAIL_REDIRECT_URL,
-  SIGNUP_CONFIRMATION_SENT,
   SUPPORT_EMAIL,
-  ACCOUNT_INACTIVE_TITLE,
-  ACCOUNT_INACTIVE_MESSAGE,
-  ACCOUNT_STILL_INACTIVE,
-  ACCOUNT_STATUS_CHECK_FAILED,
-  ACCOUNT_STATUS_CHECK_LABEL,
-  EMAIL_CONFIRMED,
   DRAFTO_CLIENT_TAGS,
   ACTIVITY_QUEUE_MAX_DAYS,
   RECORD_ACTIVITY_MAX_DAYS,
-  PASSWORD_VISIBILITY_LABELS,
-  SIGN_OUT_CONFIRM_TITLE,
-  SIGN_OUT_SYNCED_MESSAGE,
-  SIGN_OUT_UNKNOWN_MESSAGE,
-  SIGN_OUT_CONFIRM_LABEL,
-  SIGN_OUT_ANYWAY_LABEL,
 } from "./constants";
 export type { DraftoClientTag } from "./constants";
 export {
@@ -262,29 +248,10 @@ export {
 export type { OfflineBannerEvent, OfflineBannerVariant } from "./network/offline-banner";
 
 // Auth form validation and error copy (PrimeTestLab 11035 M-02, M-03)
-export {
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  isValidEmail,
-  validateEmailField,
-} from "./auth/email";
-export {
-  MIN_PASSWORD_LENGTH,
-  PASSWORD_REQUIRED_MESSAGE,
-  PASSWORD_TOO_SHORT_MESSAGE,
-  validateCredentials,
-  hasFieldErrors,
-} from "./auth/credentials";
+export { isValidEmail, validateEmailField } from "./auth/email";
+export { MIN_PASSWORD_LENGTH, validateCredentials, hasFieldErrors } from "./auth/credentials";
 export type { AuthField, AuthFieldErrors, Credentials, CredentialsMode } from "./auth/credentials";
-export {
-  INVALID_CREDENTIALS_MESSAGE,
-  USER_ALREADY_EXISTS_MESSAGE,
-  EMAIL_NOT_CONFIRMED_MESSAGE,
-  AUTH_RATE_LIMITED_MESSAGE,
-  WEAK_PASSWORD_MESSAGE,
-  AUTH_GENERIC_ERROR_MESSAGE,
-  describeAuthError,
-} from "./auth/auth-error-copy";
+export { describeAuthError } from "./auth/auth-error-copy";
 export type { AuthErrorLike, AuthErrorCopy } from "./auth/auth-error-copy";
 export { oauthQueryParams } from "./auth/oauth-query-params";
 
@@ -320,3 +287,49 @@ export {
   cssString,
 } from "./editor/attachment-link-css";
 export type { AttachmentSizeInfo } from "./editor/attachment-link-css";
+export { PLACEHOLDER_CSS_TAG, buildPlaceholderCss } from "./editor/placeholder-css";
+
+// Translations (docs/features/localization.md). The Polish messages have their own entry point,
+// `@drafto/shared/i18n/messages/pl/index`, so a client bundle carries them only when it asks to.
+export {
+  DEFAULT_LOCALE,
+  LANGUAGE_PREFERENCES,
+  LOCALES,
+  createTranslator,
+  dateLocale,
+  englishTranslator,
+  isLanguagePreference,
+  isLocale,
+  localeFromAcceptLanguage,
+  localeFromTag,
+  localeFromTags,
+  localizeDecimal,
+  pluralCategory,
+} from "./i18n";
+// The language of an account's emails, and the public pages' address in each language (ADR-0127).
+export {
+  SAVED_LANGUAGE_KEY,
+  hasSavedLanguage,
+  savedLanguage,
+  savedLanguageData,
+} from "./i18n/saved-language";
+export { PUBLIC_PAGE_PATHS, publicPageUrl, publicPath } from "./i18n/public-pages";
+export type { PublicPageId } from "./i18n/public-pages";
+export {
+  DEFAULT_NOTE_TITLE,
+  displayNoteTitle,
+  toStoredTitle,
+  toTitleInputValue,
+} from "./notes/note-title";
+export type {
+  LanguagePreference,
+  Locale,
+  MessageKey,
+  MessageParam,
+  MessageParams,
+  Messages,
+  PlainMessageKey,
+  PluralCategory,
+  PluralMessage,
+  Translator,
+} from "./i18n";

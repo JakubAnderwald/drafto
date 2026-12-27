@@ -1,29 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from "react-native";
+import { dateLocale } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { useNetworkStatus } from "@/hooks/use-network-status";
+import { useTranslation } from "@/hooks/use-translation";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-function formatLastSynced(date: Date | null): string {
-  if (!date) return "Never";
+function formatLastSynced(date: Date | null, { t, locale }: NativeTranslator): string {
+  if (!date) return t("native.mac.syncNever");
 
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
   const diffSec = Math.floor(diffMs / 1000);
 
-  if (diffSec < 10) return "Just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 10) return t("native.sync.justNow");
+  if (diffSec < 60) return t("native.sync.secondsAgo", { count: diffSec });
 
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return t("time.minutesAgo", { count: diffMin });
 
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h ago`;
+  if (diffHour < 24) return t("time.hoursAgo", { count: diffHour });
 
-  return date.toLocaleDateString();
+  return date.toLocaleDateString(dateLocale(locale));
 }
 
 /** How often the last-synced time is recomputed while the status is on screen. */
@@ -49,6 +52,8 @@ export function SyncStatus() {
     hasPendingChanges,
   } = useDatabase();
   const { isConnected } = useNetworkStatus();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   useTick(LAST_SYNCED_TICK_MS);
@@ -63,16 +68,16 @@ export function SyncStatus() {
         : colors.success;
 
   const statusText = isSyncing
-    ? "Syncing..."
+    ? t("native.sync.syncing")
     : !isConnected
-      ? "Offline"
+      ? t("native.sync.offline")
       : hasSyncError
         ? isContentFull
-          ? "Notes full"
-          : "Sync failed"
+          ? t("native.sync.notesFull")
+          : t("native.sync.failed")
         : hasPendingChanges
-          ? `${pendingChangesCount} pending`
-          : "Synced";
+          ? t("native.mac.syncPending", { count: pendingChangesCount })
+          : t("native.mac.syncDone");
 
   return (
     <Pressable
@@ -83,7 +88,7 @@ export function SyncStatus() {
         }
       }}
       accessibilityRole="button"
-      accessibilityLabel="Sync status"
+      accessibilityLabel={t("native.mac.syncStatus")}
       accessibilityHint={statusText}
     >
       <View style={styles.row}>
@@ -94,7 +99,7 @@ export function SyncStatus() {
         )}
         <Text style={styles.statusText}>{statusText}</Text>
       </View>
-      <Text style={styles.lastSynced}>{formatLastSynced(lastSyncedAt)}</Text>
+      <Text style={styles.lastSynced}>{formatLastSynced(lastSyncedAt, i18n)}</Text>
     </Pressable>
   );
 }

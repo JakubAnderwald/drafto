@@ -1,5 +1,6 @@
 import { parseAppDeepLink, readPkceFlowId } from "@/lib/app-deep-link";
 import { supabase } from "@/lib/supabase";
+import type { UserMessage } from "@/lib/user-message";
 
 /**
  * Password-recovery deep links for the mobile app.
@@ -64,30 +65,31 @@ export interface RecoveryCallbacks {
    */
   onRecoveryDetected?: () => void;
   /** Fired when the link cannot be turned into a usable session. */
-  onRecoveryError?: (message: string) => void;
+  onRecoveryError?: (message: UserMessage) => void;
 }
 
-const MISSING_CREDENTIALS_MESSAGE =
-  "This password reset link is missing its credentials. Request a new one.";
+const MISSING_CREDENTIALS: UserMessage = { key: "native.auth.resetLinkIncomplete" };
 
-const EXCHANGE_FAILED_MESSAGE = "Could not open this password reset link.";
+/** A failure without a message of our own; `detail` is what Supabase or the network said. */
+const exchangeFailed = (detail?: string): UserMessage => ({
+  key: "native.auth.resetLinkFailed",
+  detail,
+});
 
 /**
  * Plain-language messages for the code-exchange failures PKCE makes common.
  * supabase-js's own wording for these is aimed at web developers.
  */
-const EXCHANGE_ERROR_MESSAGES: Record<string, string> = {
+const EXCHANGE_ERRORS: Readonly<Record<string, UserMessage>> = {
   // The verifier is not on this device: another phone, an iPad, or a reinstall.
-  pkce_code_verifier_not_found:
-    "Open this link on the device where you asked for the reset, or request a new one.",
+  pkce_code_verifier_not_found: { key: "native.auth.resetLinkOtherDevice" },
   // Supabase times a reset from when it was requested, not from when the email arrived.
-  flow_state_expired: "This password reset link has expired. Request a new one.",
-  flow_state_not_found:
-    "This password reset link has already been used or has expired. Request a new one.",
+  flow_state_expired: { key: "native.auth.resetLinkExpired" },
+  flow_state_not_found: { key: "native.auth.resetLinkUsed" },
 };
 
-function describeExchangeError(error: { message: string; code?: string }): string {
-  return (error.code && EXCHANGE_ERROR_MESSAGES[error.code]) || error.message;
+function describeExchangeError(error: { message: string; code?: string }): UserMessage {
+  return (error.code && EXCHANGE_ERRORS[error.code]) || exchangeFailed(error.message);
 }
 
 /**
@@ -113,10 +115,10 @@ export function isRecoveryUrl(url: string): boolean {
 }
 
 /** The error to report for `link`, or `null` once its session is established. */
-async function establishRecoverySession(link: RecoveryLink): Promise<string | null> {
-  if (link.errorMessage) return link.errorMessage;
+async function establishRecoverySession(link: RecoveryLink): Promise<UserMessage | null> {
+  if (link.errorMessage) return { key: "native.auth.resetLinkInvalid", detail: link.errorMessage };
   // No code: session tokens in the URL are not credentials (see the module comment).
-  if (!link.code) return MISSING_CREDENTIALS_MESSAGE;
+  if (!link.code) return MISSING_CREDENTIALS;
 
   try {
     // With a flow id, auth-js reads only that flow's verifier and never falls
@@ -126,7 +128,7 @@ async function establishRecoverySession(link: RecoveryLink): Promise<string | nu
       : await supabase.auth.exchangeCodeForSession(link.code);
     return error ? describeExchangeError(error) : null;
   } catch (error) {
-    return error instanceof Error ? error.message : EXCHANGE_FAILED_MESSAGE;
+    return exchangeFailed(error instanceof Error ? error.message : undefined);
   }
 }
 
@@ -134,8 +136,8 @@ async function completeRecovery(link: RecoveryLink, callbacks: RecoveryCallbacks
   callbacks.onRecoveryDetected?.();
   // Called outside the exchange's try/catch, so a throwing callback is never
   // reported back to itself as a second recovery error.
-  const errorMessage = await establishRecoverySession(link);
-  if (errorMessage) callbacks.onRecoveryError?.(errorMessage);
+  const failure = await establishRecoverySession(link);
+  if (failure) callbacks.onRecoveryError?.(failure);
 }
 
 /**

@@ -2,9 +2,11 @@ import { useState, useMemo } from "react";
 import { Text, View, Pressable, StyleSheet } from "react-native";
 import { describeAuthError, validateEmailField } from "@drafto/shared";
 
+import { Message } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useNetworkStatus } from "@/hooks/use-network-status";
+import { useTranslation } from "@/hooks/use-translation";
 import { RECOVERY_REDIRECT_URL } from "@/lib/auth-recovery";
 import { useAccessibilityAnnouncement } from "@/hooks/use-accessibility-announcement";
 import { cryptoReady, supabase } from "@/lib/supabase";
@@ -12,13 +14,13 @@ import { useTheme } from "@/providers/theme-provider";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-const OFFLINE_MESSAGE = "You're offline. Reconnect to the internet and try again.";
-
 interface ForgotPasswordScreenProps {
   onNavigateToLogin?: () => void;
 }
 
 export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreenProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const { isConnected } = useNetworkStatus();
@@ -45,7 +47,7 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
     // An empty or malformed address is refused here, under the field (PrimeTestLab 11035 M-02).
     // Set in the same batch as the attempt bump, so a field error left by the last try (one the
     // server sent) is cleared now rather than spoken again while this request is in flight.
-    const invalid = validateEmailField(email);
+    const invalid = validateEmailField(email, i18n);
     setEmailError(invalid);
     if (invalid) {
       setRetryable(false);
@@ -56,7 +58,7 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
     // Offline is a retry, not a failure — the request never left the device.
     if (!isConnected) {
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
       return;
     }
 
@@ -72,7 +74,7 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
       });
 
       if (resetError) {
-        const copy = describeAuthError(resetError);
+        const copy = describeAuthError(resetError, i18n);
         if (copy.field === "email") setEmailError(copy.message);
         else setError(copy.message);
         return;
@@ -84,7 +86,7 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
       // offer the same retry rather than a dead end.
       console.error("Password reset request failed:", err);
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
     } finally {
       setLoading(false);
     }
@@ -93,13 +95,15 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
   if (sentTo) {
     return (
       <View style={styles.container}>
-        <Text style={styles.title}>Check Your Email</Text>
+        <Text style={styles.title}>{t("auth.checkEmailTitle")}</Text>
         <Text style={styles.confirmationText}>
-          We&apos;ve sent a password reset link to <Text style={styles.strong}>{sentTo}</Text>. Open
-          it on this Mac to set a new password.
+          <Message
+            id="native.mac.resetLinkSent"
+            values={{ email: <Text style={styles.strong}>{sentTo}</Text> }}
+          />
         </Text>
         <Pressable onPress={onNavigateToLogin} disabled={!onNavigateToLogin}>
-          <Text style={styles.link}>Back to login</Text>
+          <Text style={styles.link}>{t("auth.backToLogin")}</Text>
         </Pressable>
       </View>
     );
@@ -107,8 +111,8 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Forgot Password</Text>
-      <Text style={styles.subtitle}>We&apos;ll email you a link to set a new password</Text>
+      <Text style={styles.title}>{t("auth.forgotTitle")}</Text>
+      <Text style={styles.subtitle}>{t("native.auth.forgotSubtitle")}</Text>
 
       {error && (
         <View
@@ -124,8 +128,8 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
         <View style={styles.field}>
           <Input
             testID="forgot-password-email-input"
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={emailError}
@@ -140,7 +144,7 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
         </View>
 
         <Button
-          title={retryable ? "Try again" : "Send reset link"}
+          title={retryable ? t("errors.tryAgain") : t("auth.sendResetLink")}
           onPress={handleSubmit}
           loading={loading}
           fullWidth
@@ -151,13 +155,11 @@ export function ForgotPasswordScreen({ onNavigateToLogin }: ForgotPasswordScreen
 
       {/* The desktop client uses the PKCE flow, so the code verifier only exists
           in this install — a link opened on another device cannot complete. */}
-      <Text style={styles.hint}>
-        Open the link on this Mac — it won&apos;t work on another device.
-      </Text>
+      <Text style={styles.hint}>{t("native.mac.resetLinkHint")}</Text>
 
       <View style={styles.footer}>
         <Pressable onPress={onNavigateToLogin} disabled={!onNavigateToLogin}>
-          <Text style={styles.link}>Back to login</Text>
+          <Text style={styles.link}>{t("auth.backToLogin")}</Text>
         </Pressable>
       </View>
     </View>

@@ -1,15 +1,20 @@
+"use client";
+
 import Image from "next/image";
+import type { PlainMessageKey } from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 import { APP_STORE_URL, GOOGLE_PLAY_PUBLIC, GOOGLE_PLAY_URL } from "@/lib/store-links";
 
 /*
  * Official store artwork, served unmodified from `public/badges/`. Apple's SVGs are cropped to
  * the badge edge and drawn at Apple's 40px onscreen minimum. Apple publishes a black badge and a
  * white one, shown in the light and dark theme respectively (`.theme-*-only` in globals.css).
- * Google publishes one badge, legible on both backdrops.
+ * Google publishes one badge, legible on both backdrops. The artwork is the English one in every
+ * language; the links' names are translated.
  */
 
 interface AppleBadge {
-  label: string;
+  labelKey: PlainMessageKey;
   lightSrc: string;
   darkSrc: string;
   width: number;
@@ -17,13 +22,13 @@ interface AppleBadge {
 
 const APPLE_BADGES: readonly AppleBadge[] = [
   {
-    label: "Download Drafto on the App Store",
+    labelKey: "landing.appStore",
     lightSrc: "/badges/app-store-black.svg",
     darkSrc: "/badges/app-store-white.svg",
     width: 119.66,
   },
   {
-    label: "Download Drafto on the Mac App Store",
+    labelKey: "landing.macAppStore",
     lightSrc: "/badges/mac-app-store-black.svg",
     darkSrc: "/badges/mac-app-store-white.svg",
     width: 156.1,
@@ -41,11 +46,15 @@ export interface StoreBadgesProps {
 }
 
 export function StoreBadges({ googlePlayPublic = GOOGLE_PLAY_PUBLIC }: StoreBadgesProps) {
+  const { t } = useTranslation();
   return (
-    <ul aria-label="Get the app" className="mt-8 flex flex-wrap items-center justify-center gap-3">
+    <ul
+      aria-label={t("landing.getTheApp")}
+      className="mt-8 flex flex-wrap items-center justify-center gap-3"
+    >
       {APPLE_BADGES.map((badge) => (
-        <li key={badge.label}>
-          <a href={APP_STORE_URL} aria-label={badge.label} className={badgeLinkClassName}>
+        <li key={badge.labelKey}>
+          <a href={APP_STORE_URL} aria-label={t(badge.labelKey)} className={badgeLinkClassName}>
             <Image
               src={badge.lightSrc}
               alt=""
@@ -69,7 +78,7 @@ export function StoreBadges({ googlePlayPublic = GOOGLE_PLAY_PUBLIC }: StoreBadg
         <li>
           <a
             href={GOOGLE_PLAY_URL}
-            aria-label="Get Drafto on Google Play"
+            aria-label={t("landing.googlePlay")}
             className={`${badgeLinkClassName} flow-root`}
           >
             {/*

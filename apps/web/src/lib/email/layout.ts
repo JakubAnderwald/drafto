@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, type Locale } from "@drafto/shared";
+
 /**
  * The shared frame of every transactional email: palette, escaping and layout.
  */
@@ -46,10 +48,14 @@ const baseStyles = `
   padding: 32px 24px;
 `;
 
-export function renderEmailLayout(args: { title: string; bodyHtml: string }): string {
-  const { title, bodyHtml } = args;
+export function renderEmailLayout(args: {
+  title: string;
+  bodyHtml: string;
+  locale?: Locale;
+}): string {
+  const { title, bodyHtml, locale = DEFAULT_LOCALE } = args;
   return `<!doctype html>
-<html>
+<html lang="${locale}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />

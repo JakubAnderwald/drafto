@@ -90,6 +90,7 @@ describe("release-train-state: shape", () => {
       "migrations",
       "hostedConfig",
       "hostedConfigHash",
+      "hostedConfigPrs",
       "gateLabels",
       "shownCoverage",
       "armedAt",

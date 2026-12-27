@@ -1,3 +1,5 @@
+import { englishTranslator, type Translator } from "../i18n/translator";
+
 /**
  * Notebook names are unique per user, ignoring case and spacing (PrimeTestLab 11035 M-01).
  *
@@ -51,11 +53,14 @@ export function findDuplicateNotebook<T extends NamedNotebook>(
 }
 
 /** What every platform shows when a name is taken. `name` is the existing notebook's name. */
-export function duplicateNotebookNameMessage(name: string): string {
-  return `A notebook named "${name.trim()}" already exists. Choose a different name.`;
+export function duplicateNotebookNameMessage(
+  name: string,
+  i18n: Translator = englishTranslator,
+): string {
+  return i18n.t("notebooks.duplicateName", { name: name.trim() });
 }
 
 /** "1 note", "3 notes": the count beside each notebook (PrimeTestLab 11035 S-03). */
-export function formatNoteCount(count: number): string {
-  return count === 1 ? "1 note" : `${count} notes`;
+export function formatNoteCount(count: number, i18n: Translator = englishTranslator): string {
+  return i18n.t("notebooks.noteCount", { count });
 }

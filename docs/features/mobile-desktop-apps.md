@@ -160,8 +160,8 @@ version and links to the privacy policy and support. Each platform shows them:
   redirect and the Apple revocation origin also derive from.
 - **macOS: no change.** The desktop app has no settings window. The standard
   Drafto → About Drafto panel already shows the version and build, and
-  Help → Drafto Help opens the support page (`supportUrl` in
-  `apps/desktop/src/lib/config.ts`). The support page links the privacy policy.
+  Help → Drafto Help opens the support page
+  (`publicPageUrl` from `@drafto/shared`, in the app's language). The support page links the privacy policy.
   So the app already gives everything the About section shows, in the places
   macOS users look for it. A Settings… item would need a new settings window
   for three rows that would only repeat those menus.

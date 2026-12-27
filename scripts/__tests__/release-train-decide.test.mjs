@@ -31,6 +31,7 @@ import {
   unmetGates,
   GATE_LABELS,
   gateCoverage,
+  configVouchers,
   staleGateComment,
   earlyApprovalComment,
   haltFailedComment,
@@ -1148,6 +1149,33 @@ describe("gate labels", () => {
       gateCoverage(fullTrain({ migrations: names, migrationsHash: null }))["prod-migrated"],
     );
     assert.equal(gateCoverage(fullTrain({ migrationsHash: "stale" }))["prod-migrated"], null);
+  });
+
+  it("take the PRs' own hosted-config-applied, only when each is current and the cut matches", () => {
+    const pr = (number, o = {}) => ({
+      number,
+      labels: ["hosted-config-applied"],
+      labelledAt: 2,
+      changedAt: 1,
+      ...o,
+    });
+    const vouch = (...prs) => configVouchers({ prs, cutMatches: true });
+    assert.deepEqual(vouch(pr(42), pr(41), pr(42)), [41, 42]);
+    assert.deepEqual(vouch(pr(42), pr(41, { labels: [] })), []);
+    assert.deepEqual(vouch(pr(42), null), []);
+    assert.deepEqual(vouch(pr(42, { changedAt: 3 })), [], "labelled before the last change");
+    assert.deepEqual(vouch(pr(42, { labelledAt: null })), []);
+    assert.deepEqual(vouch(pr(42, { changedAt: null })), []);
+    assert.deepEqual(vouch(), []);
+    assert.deepEqual(configVouchers({ prs: [pr(42)], cutMatches: false }), []);
+  });
+
+  it("don't ask for hosted-config-applied again once the PRs vouch for the cut", () => {
+    const t = fullTrain({ hostedConfig: true, hostedConfigPrs: [41] });
+    assert.deepEqual(unmetGates({ train: t, labels: [] }), []);
+    assert.equal(unmetGates({ train: { ...t, hostedConfigPrs: [] }, labels: [] }).length, 1);
+    assert.equal(unmetGates({ train: { ...t, hostedConfigPrs: null }, labels: [] }).length, 1);
+    assert.match(staleGateComment("hosted-config-applied", t), /Nothing to do: .* on #41/);
   });
 
   it("explain a label the train took off, and an issue moved back from Approved", () => {

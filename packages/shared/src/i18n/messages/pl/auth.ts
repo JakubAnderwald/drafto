@@ -1,0 +1,91 @@
+import type { TranslationOf } from "../catalogue";
+import type { auth as source } from "../en/auth";
+
+export const auth: TranslationOf<typeof source> = {
+  "auth.email": "E-mail",
+  "auth.emailPlaceholder": "ty@example.com",
+  "auth.password": "Hasło",
+  "auth.passwordPlaceholder": "Min. {min} znaków",
+  "auth.showPassword": "Pokaż hasło",
+  "auth.hidePassword": "Ukryj hasło",
+  "auth.loginPageTitle": "Logowanie — Drafto",
+  "auth.loginTitle": "Logowanie",
+  "auth.login": "Zaloguj się",
+  "auth.loggingIn": "Logowanie...",
+  "auth.logout": "Wyloguj się",
+  "auth.noAccount": "Nie masz konta?",
+  "auth.forgotLink": "Nie pamiętasz hasła?",
+  "auth.backToLogin": "Wróć do logowania",
+  "auth.signupPageTitle": "Rejestracja — Drafto",
+  "auth.signupTitle": "Utwórz konto",
+  "auth.signup": "Zarejestruj się",
+  "auth.signingUp": "Tworzenie konta...",
+  "auth.haveAccount": "Masz już konto?",
+  "auth.checkEmailTitle": "Sprawdź pocztę",
+  "auth.signupConfirmationSent":
+    "Jeśli ten adres jest nowy w Drafto, wysłaliśmy na niego link do potwierdzenia konta. Otwórz go, a potem się zaloguj. Jeśli masz już konto, po prostu się zaloguj.",
+  "auth.emailConfirmed":
+    "Adres e-mail potwierdzony. Zaloguj się, aby przejść dalej, tutaj lub w aplikacji Drafto.",
+  "auth.accountDeleted": "Twoje konto zostało usunięte.",
+  "auth.callbackError":
+    "Nie udało się zalogować za pomocą tego linku. Mógł wygasnąć albo został otwarty w innej przeglądarce niż ta, w której o niego poproszono. Zaloguj się poniżej.",
+  "auth.forgotTitle": "Resetowanie hasła",
+  "auth.sendResetLink": "Wyślij link",
+  "auth.sending": "Wysyłanie...",
+  "auth.resetLinkSent":
+    "Wysłaliśmy link do zresetowania hasła na adres {email}. Sprawdź pocztę i otwórz link, aby ustawić nowe hasło.",
+  "auth.resetLinkFailed": "Nie udało się wysłać linku",
+  "auth.resetTitle": "Ustaw nowe hasło",
+  "auth.newPassword": "Nowe hasło",
+  "auth.confirmPassword": "Powtórz hasło",
+  "auth.resetPassword": "Ustaw hasło",
+  "auth.resetting": "Zapisywanie...",
+  "auth.passwordsDontMatch": "Hasła nie są takie same.",
+  "auth.orContinueWith": "lub kontynuuj przez",
+  "auth.redirecting": "Przekierowywanie...",
+  "auth.emailRequired": "Podaj swój adres e-mail.",
+  "auth.emailInvalid": "Podaj prawidłowy adres e-mail, na przykład imie@example.com.",
+  "auth.passwordRequired": "Podaj hasło.",
+  "auth.passwordTooShort": "Hasło musi mieć co najmniej {min} znaków.",
+  "auth.invalidCredentials": "Nieprawidłowy e-mail lub hasło.",
+  "auth.userExists": "Konto z tym adresem e-mail już istnieje. Zaloguj się.",
+  "auth.emailNotConfirmed":
+    "Najpierw potwierdź adres e-mail: otwórz link, który Ci wysłaliśmy, a potem się zaloguj.",
+  "auth.rateLimited": "Zbyt wiele prób. Odczekaj minutę i spróbuj ponownie.",
+  "auth.weakPassword": "Wybierz silniejsze hasło.",
+  "auth.samePassword": "Nowe hasło musi różnić się od poprzedniego.",
+  "auth.inactiveTitle": "Konto nieaktywne",
+  "auth.inactiveMessage":
+    "To konto jest nieaktywne, więc nie ma dostępu do swoich notatek. Jeśli to pomyłka, napisz na {email}.",
+  "auth.stillInactive": "To konto nadal jest nieaktywne.",
+  "auth.statusCheckFailed": "Nie udało się sprawdzić konta. Spróbuj ponownie.",
+  "auth.statusCheck": "Sprawdź ponownie",
+  "handoff.pageTitle": "Otwieranie Drafto",
+  "handoff.pending": "Otwieranie Drafto…",
+  "handoff.open": "Otwórz Drafto",
+  "handoff.fallback": "Drafto się nie otwiera? Użyj przycisku powyżej.",
+  "handoff.callback.successTitle": "Dokończ logowanie w Drafto",
+  "handoff.callback.successBody":
+    "Wróć do Drafto, aby dokończyć logowanie. Możesz zamknąć tę kartę.",
+  "handoff.callback.notMacTitle": "Dokończ logowanie w Drafto",
+  "handoff.callback.notMacBody":
+    "Logowanie kończy się w aplikacji Drafto na Macu. Wróć do Maca, na którym je zaczęto.",
+  "handoff.callback.errorTitle": "Nie udało się zalogować",
+  "handoff.callback.errorMessage": "Logowanie zostało anulowane lub przerwane.",
+  "handoff.callback.errorHint": "Wróć do Drafto i spróbuj ponownie.",
+  "handoff.callback.emptyTitle": "Brak danych logowania",
+  "handoff.callback.emptyBody":
+    "Ta strona kończy logowanie do aplikacji Drafto na Macu. Zacznij logowanie w aplikacji.",
+  "handoff.recovery.successTitle": "Otwieranie Drafto, aby ustawić nowe hasło",
+  "handoff.recovery.successBody":
+    "Ustaw nowe hasło w aplikacji Drafto. Ten link działa tylko na Macu, na którym poproszono o reset. Możesz zamknąć tę kartę.",
+  "handoff.recovery.notMacTitle": "Otwórz ten link na Macu",
+  "handoff.recovery.notMacBody":
+    "Ten link do resetowania hasła działa tylko na Macu, na którym poproszono o reset. Otwórz na nim wiadomość i kliknij link.",
+  "handoff.recovery.errorTitle": "Nie udało się zresetować hasła",
+  "handoff.recovery.errorMessage": "Ten link wygasł lub został już użyty.",
+  "handoff.recovery.errorHint": "Poproś o nowy link w aplikacji Drafto na Macu.",
+  "handoff.recovery.emptyTitle": "Ten link jest niekompletny",
+  "handoff.recovery.emptyBody":
+    "Otwórz link z wiadomości o resetowaniu hasła na Macu, na którym poproszono o reset.",
+};

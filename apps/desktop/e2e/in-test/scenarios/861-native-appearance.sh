@@ -212,6 +212,7 @@ preflight() {
   else
     pf ok "screen unlocked"
     preflight_testflight_pages
+    preflight_english
     # The running process must be the installed bundle, started after that
     # bundle was last written: a TestFlight update replaces the bundle under a
     # still-running old process (same check as harness.sh).

@@ -1,4 +1,5 @@
 import { Linking } from "react-native";
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
 
 const mockExchangeCodeForSession = jest.fn();
 const mockSetSession = jest.fn();
@@ -51,7 +52,7 @@ describe("signInWithOAuthBrowser", () => {
   });
 
   it("asks Supabase for the provider URL with the hand-off redirect and opens it", async () => {
-    const result = await signInWithOAuthBrowser("google");
+    const result = await signInWithOAuthBrowser("google", englishNativeTranslator);
 
     expect(mockSignInWithOAuth).toHaveBeenCalledWith({
       provider: "google",
@@ -71,7 +72,7 @@ describe("signInWithOAuthBrowser", () => {
       settle = resolve;
     });
 
-    const pending = signInWithOAuthBrowser("google");
+    const pending = signInWithOAuthBrowser("google", englishNativeTranslator);
     await new Promise((resolve) => setImmediate(resolve));
     expect(mockSignInWithOAuth).not.toHaveBeenCalled();
 
@@ -81,7 +82,7 @@ describe("signInWithOAuthBrowser", () => {
   });
 
   it("passes the provider through for Apple", async () => {
-    await signInWithOAuthBrowser("apple");
+    await signInWithOAuthBrowser("apple", englishNativeTranslator);
 
     expect(mockSignInWithOAuth).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "apple" }),
@@ -89,12 +90,12 @@ describe("signInWithOAuthBrowser", () => {
   });
 
   it("PrimeTestLab 11035 M-03: asks Google for its account chooser, and only Google", async () => {
-    await signInWithOAuthBrowser("google");
+    await signInWithOAuthBrowser("google", englishNativeTranslator);
     expect(mockSignInWithOAuth.mock.calls[0][0].options.queryParams).toEqual({
       prompt: "select_account",
     });
 
-    await signInWithOAuthBrowser("apple");
+    await signInWithOAuthBrowser("apple", englishNativeTranslator);
     expect(mockSignInWithOAuth.mock.calls[1][0].options).not.toHaveProperty("queryParams");
   });
 
@@ -104,16 +105,27 @@ describe("signInWithOAuthBrowser", () => {
       error: { message: "Provider is not enabled" },
     });
 
-    const result = await signInWithOAuthBrowser("google");
+    const result = await signInWithOAuthBrowser("google", englishNativeTranslator);
 
     expect(result).toEqual({ error: "Provider is not enabled" });
     expect(openURL).not.toHaveBeenCalled();
   });
 
+  it("shows a Polish reader Drafto's own text instead of Supabase's", async () => {
+    mockSignInWithOAuth.mockResolvedValue({
+      data: { url: null },
+      error: { message: "Provider is not enabled" },
+    });
+
+    await expect(signInWithOAuthBrowser("google", nativeTranslator("pl"))).resolves.toEqual({
+      error: "Nie udało się rozpocząć logowania.",
+    });
+  });
+
   it("reports a generic error when Supabase returns no URL", async () => {
     mockSignInWithOAuth.mockResolvedValue({ data: { url: null }, error: null });
 
-    const result = await signInWithOAuthBrowser("google");
+    const result = await signInWithOAuthBrowser("google", englishNativeTranslator);
 
     expect(result).toEqual({ error: "Failed to start sign-in." });
     expect(openURL).not.toHaveBeenCalled();
@@ -122,7 +134,7 @@ describe("signInWithOAuthBrowser", () => {
   it("reports a retryable error when the browser cannot be opened", async () => {
     openURL.mockRejectedValue(new Error("no handler"));
 
-    const result = await signInWithOAuthBrowser("google");
+    const result = await signInWithOAuthBrowser("google", englishNativeTranslator);
 
     expect(result).toEqual({ error: "Failed to open sign-in. Please try again." });
   });

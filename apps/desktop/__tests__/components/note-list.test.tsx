@@ -1,4 +1,4 @@
-import { render, fireEvent, waitFor } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, setMacLanguages } from "../helpers/test-utils";
 import { NoteList } from "@/components/notes/note-list";
 
 // The native focus command, as the row's press dispatches it.
@@ -138,5 +138,25 @@ describe("NoteList — delete without a mouse (#864)", () => {
 
     expect(stale.update).not.toHaveBeenCalled();
     expect(mockWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe("NoteList in Polish", () => {
+  beforeEach(() => {
+    mockNotes.length = 0;
+    setMacLanguages("pl-PL");
+  });
+
+  it("translates the pane and shows an untitled note as Bez tytułu", () => {
+    addNote("n1", "Untitled");
+    const { getByText, getByLabelText } = renderList();
+    expect(getByText("NOTATKI")).toBeTruthy();
+    expect(getByText("Bez tytułu")).toBeTruthy();
+    expect(getByLabelText("Nowa notatka")).toBeTruthy();
+  });
+
+  it("translates the empty notebook", () => {
+    const { getByText } = renderList();
+    expect(getByText("Utwórz pierwszą notatkę")).toBeTruthy();
   });
 });

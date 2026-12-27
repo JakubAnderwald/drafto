@@ -362,9 +362,10 @@ describe("per-flow PKCE verifiers on mobile (ADR-0045)", () => {
     // The behaviour before this change: the fixed key, which the Apple flow overwrote.
     expect(server.tokenRequests).toHaveLength(1);
     expect(server.tokenRequests[0].code_verifier).toBe(flows.secondVerifier);
-    expect(onRecoveryError).toHaveBeenCalledWith(
-      "code challenge does not match previously saved code verifier",
-    );
+    expect(onRecoveryError).toHaveBeenCalledWith({
+      key: "native.auth.resetLinkFailed",
+      detail: "code challenge does not match previously saved code verifier",
+    });
   });
 
   it("still completes a reset requested before the update, whose link has no flow id", async () => {
@@ -407,9 +408,7 @@ describe("per-flow PKCE verifiers on mobile (ADR-0045)", () => {
 
     // A mismatched verifier would burn the single-use code, so nothing is sent.
     expect(server.tokenRequests).toHaveLength(0);
-    expect(onRecoveryError).toHaveBeenCalledWith(
-      "Open this link on the device where you asked for the reset, or request a new one.",
-    );
+    expect(onRecoveryError).toHaveBeenCalledWith({ key: "native.auth.resetLinkOtherDevice" });
     expect(verifierIn(storage, slotKey(flows.secondFlowId))).toBe(flows.secondVerifier);
   });
 });

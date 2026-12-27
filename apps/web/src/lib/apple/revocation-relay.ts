@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import {
   buildAppleRevocationDeepLink,
+  englishTranslator,
   isAppleAuthorizationCode,
   isAppleErrorCode,
   parseAppleRevocationState,
   type AppleRevocationPlatform,
   type AppleRevocationRelayFields,
+  type Translator,
 } from "@drafto/shared";
 
 /**
@@ -92,24 +94,28 @@ export function escapeHtmlAttribute(value: string): string {
 /**
  * The macOS relay page. The deep link appears only HTML-attribute-escaped in the
  * anchor's `href`; the static script opens it, and the link is the fallback when
- * the browser asks before opening the app.
+ * the browser asks before opening the app. The texts are Drafto's own and hold no HTML.
  */
-export function renderAppleRevocationRelayPage(deepLink: string): string {
+export function renderAppleRevocationRelayPage(
+  deepLink: string,
+  { locale, t }: Translator = englishTranslator,
+): string {
+  const title = t("relay.title");
   return [
     "<!doctype html>",
-    '<html lang="en">',
+    `<html lang="${locale}">`,
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<meta name="robots" content="noindex">',
-    "<title>Return to Drafto</title>",
+    `<title>${title}</title>`,
     `<style>${APPLE_RELAY_STYLE}</style>`,
     "</head>",
     "<body>",
     "<main>",
-    "<h1>Return to Drafto</h1>",
-    "<p>Drafto is opening to finish deleting your account. If it does not open, use the button.</p>",
-    `<a id="${RETURN_LINK_ID}" href="${escapeHtmlAttribute(deepLink)}">Return to Drafto</a>`,
+    `<h1>${title}</h1>`,
+    `<p>${t("relay.body")}</p>`,
+    `<a id="${RETURN_LINK_ID}" href="${escapeHtmlAttribute(deepLink)}">${title}</a>`,
     "</main>",
     `<script>${APPLE_RELAY_SCRIPT}</script>`,
     "</body>",

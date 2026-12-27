@@ -35,8 +35,9 @@
 # rather than through its shebang, for the _dyld_start hang described in
 # factory-agent-loop.sh's header.
 #
-# Knobs: FACTORY_WATCHDOG=0 makes every run a no-op. FACTORY_WATCHDOG_STUCK_MIN
-# and FACTORY_WATCHDOG_LOCK_DIR are read by tick-watchdog.mjs.
+# Knobs: FACTORY_WATCHDOG=0 makes every run a no-op. FACTORY_WATCHDOG_STUCK_MIN,
+# FACTORY_WATCHDOG_DIALOG_STUCK_MIN and FACTORY_WATCHDOG_LOCK_DIR are read by
+# tick-watchdog.mjs.
 
 set -euo pipefail
 

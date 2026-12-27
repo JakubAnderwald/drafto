@@ -1,34 +1,35 @@
 import { useMemo } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { PRIVACY_POLICY_URL, SUPPORT_URL } from "@drafto/shared";
+import { publicPageUrl, type PublicPageId } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { getAppVersionLabel } from "@/lib/app-version";
 import { openExternalUrl } from "@/lib/open-external-url";
 import { useTheme } from "@/providers/theme-provider";
 import { fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-interface AboutLink {
-  label: string;
-  url: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  testID: string;
-}
-
-const ABOUT_LINKS: readonly AboutLink[] = [
+const ABOUT_LINKS = [
   {
-    label: "Privacy policy",
-    url: PRIVACY_POLICY_URL,
+    label: "native.about.privacyPolicy",
+    page: "privacy",
     icon: "shield-checkmark-outline",
     testID: "about-privacy",
   },
-  { label: "Support", url: SUPPORT_URL, icon: "help-circle-outline", testID: "about-support" },
-];
+  {
+    label: "common.support",
+    page: "support",
+    icon: "help-circle-outline",
+    testID: "about-support",
+  },
+] as const;
 
-async function openLink(link: AboutLink): Promise<void> {
-  if (await openExternalUrl(link.url)) return;
-  Alert.alert("Couldn't open the page", `Open ${link.url} in your browser.`);
+async function openLink(page: PublicPageId, { t, locale }: NativeTranslator): Promise<void> {
+  const url = publicPageUrl(page, locale);
+  if (await openExternalUrl(url)) return;
+  Alert.alert(t("native.about.openFailedTitle"), t("native.about.openFailedMessage", { url }));
 }
 
 /**
@@ -37,19 +38,21 @@ async function openLink(link: AboutLink): Promise<void> {
  */
 export function AboutSection() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
-  const version = useMemo(() => getAppVersionLabel(), []);
+  const version = getAppVersionLabel() ?? t("native.about.versionUnknown");
 
   return (
     <View style={styles.card} testID="about-section">
       <View
         style={styles.row}
         accessible
-        accessibilityLabel={`Version ${version}`}
+        accessibilityLabel={t("native.about.versionLabel", { version })}
         testID="about-version"
       >
         <Ionicons name="information-circle-outline" size={20} color={semantic.fgMuted} />
-        <Text style={styles.label}>Version</Text>
+        <Text style={styles.label}>{t("native.about.version")}</Text>
         <Text style={styles.value} selectable>
           {version}
         </Text>
@@ -59,15 +62,15 @@ export function AboutSection() {
           key={link.testID}
           style={({ pressed }) => [styles.row, styles.divided, pressed && styles.rowPressed]}
           onPress={() => {
-            void openLink(link);
+            void openLink(link.page, i18n);
           }}
           accessibilityRole="link"
-          accessibilityLabel={link.label}
-          accessibilityHint="Opens drafto.eu in the browser"
+          accessibilityLabel={t(link.label)}
+          accessibilityHint={t("native.about.linkHint")}
           testID={link.testID}
         >
           <Ionicons name={link.icon} size={20} color={semantic.fgMuted} />
-          <Text style={styles.label}>{link.label}</Text>
+          <Text style={styles.label}>{t(link.label)}</Text>
           <Ionicons name="open-outline" size={16} color={semantic.fgSubtle} />
         </Pressable>
       ))}

@@ -5,11 +5,11 @@ import { UsageSection, type UsageSectionConfig } from "@/components/settings/usa
 import { fetchContentUsage } from "@/lib/storage/fetch-storage-usage";
 
 const CONTENT_USAGE_CONFIG: UsageSectionConfig = {
-  title: "Notes",
-  description: "The text of your notes counts toward it, notes in the trash included.",
-  loadingText: "Notes: loading…",
-  unavailableText: "Notes usage unavailable",
-  progressLabel: "Notes space used",
+  titleKey: "usage.notesTitle",
+  descriptionKey: "usage.notesDescription",
+  loadingKey: "usage.notesLoading",
+  unavailableKey: "usage.notesUnavailable",
+  progressLabelKey: "usage.notesProgress",
   testIdPrefix: "content-usage",
   fetchUsage: fetchContentUsage,
   formatUsage: formatContentUsage,

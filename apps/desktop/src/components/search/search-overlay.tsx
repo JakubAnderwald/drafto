@@ -8,8 +8,11 @@ import {
   ActivityIndicator,
   ScrollView,
 } from "react-native";
+import { dateLocale, displayNoteTitle } from "@drafto/shared";
+import { userMessageText } from "@drafto/shared/i18n/user-message";
 
 import { useSearch } from "@/hooks/use-search";
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
@@ -23,6 +26,8 @@ interface SearchOverlayProps {
 export function SearchOverlay({ visible, onClose, onSelectNote }: SearchOverlayProps) {
   const [query, setQuery] = useState("");
   const { results, loading, error } = useSearch(query);
+  const i18n = useTranslation();
+  const { t, locale } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const inputRef = useRef<TextInput>(null);
@@ -56,7 +61,7 @@ export function SearchOverlay({ visible, onClose, onSelectNote }: SearchOverlayP
             style={styles.input}
             value={query}
             onChangeText={setQuery}
-            placeholder="Search notes..."
+            placeholder={t("native.mac.searchPlaceholder")}
             placeholderTextColor={semantic.fgSubtle}
             // AppKit turns Escape into cancelOperation:, which a single-line macOS field
             // reports as an "Escape" onKeyPress, never as onKeyDown.
@@ -72,9 +77,11 @@ export function SearchOverlay({ visible, onClose, onSelectNote }: SearchOverlayP
         {query.trim() !== "" && (
           <ScrollView style={styles.results}>
             {error ? (
-              <Text style={styles.noResults}>{error}</Text>
+              <Text style={styles.noResults}>
+                {userMessageText({ key: "search.failed", detail: error }, i18n)}
+              </Text>
             ) : results.length === 0 && !loading ? (
-              <Text style={styles.noResults}>No results found</Text>
+              <Text style={styles.noResults}>{t("native.mac.searchNoResults")}</Text>
             ) : (
               results.map((note) => (
                 <Pressable
@@ -83,9 +90,11 @@ export function SearchOverlay({ visible, onClose, onSelectNote }: SearchOverlayP
                   onPress={() => handleSelect(note.id)}
                 >
                   <Text style={styles.resultTitle} numberOfLines={1}>
-                    {note.title || "Untitled"}
+                    {displayNoteTitle(note.title, i18n)}
                   </Text>
-                  <Text style={styles.resultDate}>{note.updatedAt.toLocaleDateString()}</Text>
+                  <Text style={styles.resultDate}>
+                    {note.updatedAt.toLocaleDateString(dateLocale(locale))}
+                  </Text>
                 </Pressable>
               ))
             )}

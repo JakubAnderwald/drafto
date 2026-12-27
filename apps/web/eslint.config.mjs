@@ -84,6 +84,38 @@ const designSystemRestrictedSyntax = [
   },
 ];
 
+// Localization guardrail — see docs/features/localization.md. User-facing text belongs in the shared
+// catalogue (packages/shared/src/i18n/messages), so it exists in every language. Names that read
+// the same in every language are allowed.
+const TEXT = "^(?!\\s*(?:Drafto|Google|Apple|English|Polski|dev|v\\.)\\s*$)[\\s\\S]*[A-Za-z]{2}";
+const TEXT_PROPS =
+  "/^(?:aria-label|title|placeholder|alt|label|description|confirmLabel|cancelLabel)$/";
+const HARDCODED_TEXT_MESSAGE =
+  'Put user-facing text in the shared catalogue and show it with `t("…")` from `useTranslation()`. See docs/features/localization.md.';
+// A text written straight into JSX, directly or as a branch of `a ? "x" : "y"` / `a && "x"`.
+const TEXT_LITERAL = `:matches(Literal[value=/${TEXT}/], TemplateLiteral:has(> TemplateElement[value.raw=/${TEXT}/]))`;
+const JSX_VALUES = [
+  `> JSXExpressionContainer > ${TEXT_LITERAL}`,
+  `> JSXExpressionContainer > :matches(ConditionalExpression, LogicalExpression) > ${TEXT_LITERAL}`,
+];
+
+const localizationRestrictedSyntax = [
+  `JSXText[value=/${TEXT}/]`,
+  ...JSX_VALUES.map((value) => `:matches(JSXElement, JSXFragment) ${value}`),
+  `JSXAttribute[name.name=${TEXT_PROPS}] > Literal[value=/${TEXT}/]`,
+  ...JSX_VALUES.map((value) => `JSXAttribute[name.name=${TEXT_PROPS}] ${value}`),
+].map((selector) => ({ selector, message: HARDCODED_TEXT_MESSAGE }));
+
+// Internal pages stay in English. The long public documents keep each language in its own file.
+const NOT_IN_CATALOGUE_FILES = [
+  "src/app/(app)/admin/**",
+  "src/app/design-system/**",
+  "src/app/sentry-example-page/**",
+  "src/app/privacy/policy-{en,pl}.tsx",
+  "src/app/support/support-{en,pl}.tsx",
+  "src/app/account/delete/delete-{en,pl}.tsx",
+];
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -105,6 +137,18 @@ const eslintConfig = defineConfig([
     files: ["src/**/*.{ts,tsx,js,jsx}"],
     rules: {
       "no-restricted-syntax": ["error", ...designSystemRestrictedSyntax],
+    },
+  },
+  {
+    files: ["src/**/*.tsx"],
+    ignores: NOT_IN_CATALOGUE_FILES,
+    rules: {
+      // Replaces the block above for these files, so it repeats the design-system rules.
+      "no-restricted-syntax": [
+        "error",
+        ...designSystemRestrictedSyntax,
+        ...localizationRestrictedSyntax,
+      ],
     },
   },
   {

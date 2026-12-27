@@ -482,6 +482,120 @@ describe("Auth middleware", () => {
     );
   });
 
+  describe("public pages with an address per language", () => {
+    const PAGES = [
+      ["/", "/pl", "/welcome"],
+      ["/signup", "/pl/rejestracja", "/signup"],
+      ["/privacy", "/pl/polityka-prywatnosci", "/privacy"],
+      ["/support", "/pl/pomoc", "/support"],
+      ["/account/delete", "/pl/usun-konto", "/account/delete"],
+    ];
+    const visit = (path: string, headers: Record<string, string>, method = "GET") =>
+      updateSession(new NextRequest(new URL(path, "http://localhost:3000"), { headers, method }));
+    const POLISH = { "accept-language": "pl-PL,pl;q=0.9,en;q=0.8" };
+
+    it.each(PAGES)("sends a Polish browser from %s to %s", async (english, polish) => {
+      const response = await visit(`${english}?utm_source=store`, POLISH);
+
+      expect(response.status).toBe(307);
+      expect(response.headers.get("location")).toBe(
+        `http://localhost:3000${polish}?utm_source=store`,
+      );
+      // A cache that kept this would send English visitors to Polish too.
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(response.headers.get("vary")).toBe("Accept-Language, Cookie");
+    });
+
+    it.each(PAGES)("answers %s in English without a redirect otherwise", async (english) => {
+      const visitors: Record<string, string>[] = [
+        {}, // Googlebot sends no Accept-Language.
+        { "accept-language": "en-US,en;q=0.9,pl;q=0.5" },
+        { "accept-language": "de" },
+        { ...POLISH, cookie: "drafto_lang=en" },
+      ];
+      for (const headers of visitors) {
+        const response = await visit(english, headers);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("location")).toBeNull();
+      }
+    });
+
+    it.each(PAGES)("%s: renders %s from %s, in Polish for everyone", async (_en, polish, route) => {
+      const visitors: Record<string, string>[] = [{}, POLISH, { cookie: "drafto_lang=en" }];
+      for (const headers of visitors) {
+        const response = await visit(`${polish}?a=1`, headers);
+        expect(response.status).toBe(200);
+        const rewrite = new URL(response.headers.get("x-middleware-rewrite")!);
+        expect(rewrite.pathname + rewrite.search).toBe(`${route}?a=1`);
+        expect(response.headers.get("x-middleware-request-x-drafto-locale")).toBe("pl");
+      }
+    });
+
+    it("follows a chosen Polish over an English browser", async () => {
+      const response = await visit("/privacy", {
+        "accept-language": "en",
+        cookie: "drafto_lang=pl",
+      });
+      expect(response.headers.get("location")).toBe(
+        "http://localhost:3000/pl/polityka-prywatnosci",
+      );
+    });
+
+    it("never redirects a form post", async () => {
+      expect((await visit("/signup", POLISH, "POST")).status).toBe(200);
+    });
+
+    it("leaves pages with one address where they are", async () => {
+      for (const path of ["/login", "/forgot-password", "/robots.txt", "/auth/callback"]) {
+        expect((await visit(path, POLISH)).headers.get("location")).toBeNull();
+      }
+    });
+
+    it("keeps a signed-in Polish user's / the app, and opens the Polish pages to them", async () => {
+      mockGetClaims.mockResolvedValue(signedIn());
+      mockFrom.mockReturnValue({
+        select: () => ({
+          eq: () => ({
+            single: () => Promise.resolve({ data: { is_approved: true }, error: null }),
+          }),
+        }),
+      });
+      const headers = { ...POLISH, cookie: SESSION_COOKIE };
+
+      const app = await visit("/", headers);
+      expect(app.headers.get("location")).toBeNull();
+      expect(app.headers.get("x-middleware-rewrite")).toBeNull();
+
+      const landing = await visit("/pl", headers);
+      expect(new URL(landing.headers.get("x-middleware-rewrite")!).pathname).toBe("/welcome");
+    });
+
+    it("clears a stale session cookie with the redirect", async () => {
+      mockGetClaims.mockImplementationOnce(async () => {
+        setAllCookies([{ name: "sb-test-auth-token", value: "", options: { maxAge: 0 } }], {});
+        return SIGNED_OUT;
+      });
+      const response = await visit("/", { ...POLISH, cookie: SESSION_COOKIE });
+
+      expect(response.status).toBe(307);
+      expect(response.cookies.get("sb-test-auth-token")?.value).toBe("");
+    });
+
+    it("answers an unknown path in the visitor's language, and any under /pl in Polish", async () => {
+      const cases: [string, Record<string, string>][] = [
+        ["/wp-login.php", POLISH],
+        ["/pl/nie-ma", {}],
+      ];
+      for (const [path, headers] of cases) {
+        const response = await visit(path, headers);
+        expect(response.status).toBe(404);
+        const html = await response.text();
+        expect(html).toContain('<html lang="pl">');
+        expect(html).toContain('<a href="/pl">Przejdź do Drafto</a>');
+      }
+    });
+  });
+
   it("sends a direct visit to the landing page's route to / without a session lookup", async () => {
     const response = await updateSession(createRequest("/welcome"));
 
