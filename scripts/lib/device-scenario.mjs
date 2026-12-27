@@ -772,15 +772,18 @@ function setupExtra(s) {
 }
 
 /**
- * The run's setup, and with <retrySignIn> (the final pass) one more reset and
- * sign-in, in their own output dirs, when the first sign-in failed. A retry
- * whose sign-in fails too is marked retryFailed, which the final pass reads to
- * stop retrying (finalPass). A retry whose reset fails isn't: it never signed
- * in a second time.
+ * The setup before <attempt> (1, or 2 for a flow's adb-drop retry), and one
+ * more reset and sign-in, in their own output dirs, when its sign-in failed
+ * and the run has its retry left. <retry> is the run's own {left}: 1 in the
+ * final pass, 0 in a session, so a run signs in again at most once, whichever
+ * setup needed it. A retry whose sign-in fails too is marked retryFailed,
+ * which the final pass reads to stop retrying (finalPass). A retry whose reset
+ * fails isn't: it never signed in a second time.
  */
-async function setupWithRetry(ctx, kit, { platform, label, retrySignIn }) {
-  const first = await kit.setup(1);
-  if (!first?.signInFailed || !retrySignIn || kit.late()) return first;
+async function setupWithRetry(ctx, kit, { platform, label, retry, attempt = 1 }) {
+  const first = await kit.setup(attempt);
+  if (!first?.signInFailed || retry.left <= 0 || kit.late()) return first;
+  retry.left -= 1;
   ctx.log(`maestro: ${platform} sign-in before ${label} failed; resetting and signing in again`);
   const again = await kit.setup("retry");
   return again?.signInFailed ? { ...again, retryFailed: true } : again;
@@ -790,11 +793,13 @@ async function setupWithRetry(ctx, kit, { platform, label, retrySignIn }) {
  * Reset the app, sign in when the flow needs it (the vetted helper, through
  * its wrapper in the snapshot), then run the snapshot's flow. An adb-drop
  * retry repeats all three, so it starts from the same app state as the first
- * attempt. Each Maestro call works in a directory of its own under
- * <snapshot>/out/ (reset-<attempt>, sign-in-<attempt>, flow-<attempt>): a
- * flow's screenshots are then only that attempt's. With <deadlineMs> (a
- * session's cap) no step starts after it and none runs past it. Returns
- * {status, failure, lines, durationS, resetFailed, signInFailed,
+ * attempt. With <retrySignIn> (the final pass) the first of those sign-ins that
+ * fails is tried once more, after a reset. Each Maestro call works in a
+ * directory of its own under <snapshot>/out/ (reset-<attempt>,
+ * sign-in-<attempt>, flow-<attempt>; the sign-in retry's are reset-retry and
+ * sign-in-retry): a flow's screenshots are then only that attempt's. With
+ * <deadlineMs> (a session's cap) no step starts after it and none runs past
+ * it. Returns {status, failure, lines, durationS, resetFailed, signInFailed,
  * signInRetryFailed, shotsDir}. Throws Interrupt.
  */
 async function runSnapshot(
@@ -833,7 +838,8 @@ async function runSnapshot(
     epoch,
     deadlineMs,
   });
-  const first = await setupWithRetry(ctx, kit, { platform, label, retrySignIn });
+  const retry = { left: retrySignIn ? 1 : 0 };
+  const first = await setupWithRetry(ctx, kit, { platform, label, retry });
   if (first) return fail(first.failure, setupExtra(first));
   const [junit, log] = kit.io("flow");
   rmQuiet(fs, junit);
@@ -845,7 +851,7 @@ async function runSnapshot(
   const flowMaestro = async (file, j, l, e) => {
     attempt += 1;
     if (attempt > 1) {
-      retrySetup = await kit.setup(attempt);
+      retrySetup = await setupWithRetry(ctx, kit, { platform, label, retry, attempt });
       if (retrySetup) return { code: 1, timedOut: false };
     }
     const m = kit.maestroIn(`flow-${attempt}`);
@@ -998,7 +1004,8 @@ export async function runSequence(
     epoch,
     deadlineMs,
   });
-  const first = await setupWithRetry(ctx, kit, { platform, label, retrySignIn });
+  const retry = { left: retrySignIn ? 1 : 0 };
+  const first = await setupWithRetry(ctx, kit, { platform, label, retry });
   if (first) return fail(first.failure, setupExtra(first));
   const probes = probeContext(ctx, {
     platform,
@@ -1715,10 +1722,11 @@ export async function finalPass(
   // Reinstalls this pass tries after a backup-restore left no app (the
   // session's, or one of this pass's own sequences'): at most two in all.
   let reinstalls = 0;
-  // A row whose first sign-in fails signs in once more, until one row's retry
-  // fails too. Two failures in a row point at the PR or the account, not a
-  // flaky harness, and on a PR that breaks login a retry for every row would
-  // double the pass (~4 minutes a sign-in on iOS) past FINAL_RESERVE_MS.
+  // A row whose sign-in fails (its first, or the one before an adb-drop retry)
+  // signs in once more, once a row, until one row's retry fails too. Two
+  // failures in a row point at the PR or the account, not a flaky harness, and
+  // on a PR that breaks login a retry for every row would double the pass (~4
+  // minutes a sign-in on iOS) past FINAL_RESERVE_MS.
   const signIn = { retry: true };
   for (const name of listScenarioNames(fs, dirs.flows)) {
     // A flow the session retired: `# device-lane: skip` on its first line.

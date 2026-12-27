@@ -3673,6 +3673,75 @@ describe("scenario sessions", () => {
     assert.match(h.results[1].text, /request 2 \(flows\/01-nb\.yaml\): PASS[\s\S]*runs left: 0/);
   });
 
+  // An Android final pass where each named flow loses adb on its first run.
+  // <failsOn>: the sign-ins (counted over the pass) that fail.
+  const finalPassWithDrops = async (names, failsOn) => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    fakeSession({ flows: Object.fromEntries(names.map((n) => [n, GOOD_FLOW])), requests: [] });
+    const session = h.onRun;
+    const seen = { signIns: 0, dirs: [], flowRuns: {} };
+    h.onRun = async (cmd, args, opts) => {
+      const flow = path.basename(String(args[3]));
+      if (path.basename(cmd) === "maestro" && names.includes(flow)) {
+        seen.flowRuns[flow] = (seen.flowRuns[flow] ?? 0) + 1;
+        if (seen.flowRuns[flow] === 1) {
+          writeFileSync(opts.stdoutFile, "device offline\n");
+          return { code: 1, timedOut: false, stdout: "" };
+        }
+      }
+      if (isSignIn(cmd, args)) {
+        seen.signIns += 1;
+        const out = String(args[args.indexOf("--debug-output") + 1]);
+        seen.dirs.push(path.basename(path.dirname(out)));
+        if (failsOn.includes(seen.signIns)) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({
+      scenarioSections: [{ heading: "Android", text: "1. step" }],
+    });
+    const row = (n) => output.platforms.android.flows.find((f) => f.name === `scenario: ${n}`);
+    return { ...seen, row };
+  };
+
+  it("the final pass signs in once more when the sign-in before an adb-drop retry fails", async () => {
+    const r = await finalPassWithDrops(["01-nb.yaml"], [2]);
+    assert.deepEqual(r.dirs, ["sign-in-1", "sign-in-2", "sign-in-retry"]);
+    assert.equal(r.flowRuns["01-nb.yaml"], 2);
+    assert.equal(r.row("01-nb.yaml").status, "PASS");
+  });
+
+  it("a final-pass adb-drop retry whose sign-in fails twice is an ERROR, and later rows sign in once", async () => {
+    const r = await finalPassWithDrops(["01-nb.yaml", "02-nb.yaml"], [2, 3, 5]);
+    // 02-nb: its first sign-in, then the one before its adb-drop retry only.
+    assert.deepEqual(r.dirs, ["sign-in-1", "sign-in-2", "sign-in-retry", "sign-in-1", "sign-in-2"]);
+    for (const name of ["01-nb.yaml", "02-nb.yaml"]) {
+      assert.equal(r.flowRuns[name], 1);
+      assert.equal(r.row(name).status, "ERROR");
+      assert.equal(
+        r.row(name).failure,
+        'the lane\'s sign-in before this flow failed: stopped at "wait for Notebooks" (before its retry for an adb drop)',
+      );
+    }
+  });
+
+  it("a final-pass row signs in again once, whichever of its sign-ins failed", async () => {
+    // 01-nb's first sign-in fails and its retry passes; then the sign-in
+    // before its adb-drop retry fails, with no retry left for the row.
+    const r = await finalPassWithDrops(["01-nb.yaml", "02-nb.yaml"], [1, 3, 5]);
+    assert.deepEqual(r.dirs, [
+      "sign-in-1",
+      "sign-in-retry",
+      "sign-in-2",
+      "sign-in-1",
+      "sign-in-2",
+      "sign-in-retry",
+    ]);
+    assert.equal(r.row("01-nb.yaml").status, "ERROR");
+    // No retry failed, so 02-nb still has its own.
+    assert.equal(r.row("02-nb.yaml").status, "PASS");
+  });
+
   it("only the answering attempt's screenshots reach the session", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });

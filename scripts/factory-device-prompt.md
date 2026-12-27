@@ -87,8 +87,8 @@ after that they count. A step detail that ends in `the app showed its login
 error` means the app's sign-in returned an error. The account, the dev project
 (a rate limit, say), the app, or text the lane typed wrong can each cause it.
 In the final pass the supervisor resets the app and signs in once more before
-it marks a row `ERROR` for its sign-in, until one row's second sign-in fails
-too.
+it marks a row `ERROR` for its sign-in, once a row at most, until one row's
+retry sign-in fails too.
 
 You get back `PASS`, `FAIL` or `ERROR`, the failure's first line, the
 Maestro result lines and the names of screenshots under `iter-shots/`. Read a
