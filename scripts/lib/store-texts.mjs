@@ -152,7 +152,9 @@ export function parseStoreRead(platform, result) {
   const byLocale = (v, pick) =>
     Object.fromEntries(
       Object.entries(isObj(v) ? v : {})
-        .filter(([l]) => /^[a-z]{2}(-[A-Z]{2})?$/.test(l))
+        // Also zh-Hans, es-419 and fil: a language dropped here would only
+        // stop the promote lane, after the approval.
+        .filter(([l]) => /^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(l))
         .map(([l, x]) => [l, pick(x)]),
     );
   return {
@@ -527,7 +529,7 @@ export function renderTextsSection(
   if (open.length) {
     lines.push(
       "",
-      "Dragging this issue to **Approved** approves these texts too. To change one, comment here with a first line such as `/whatsnew ios pl` (`ios`, `android` or `macos`, then `en` or `pl`) and your text below it. The same line with nothing below it goes back to the draft. Wait until this section shows your text before you drag.",
+      "Dragging this issue to **Approved** approves these texts too. To change one, comment here with a first line such as `/whatsnew ios pl` (`ios`, `android` or `macos`, then `en` or `pl`) and your text below it. The same line with nothing below it removes your text again. Wait until this section shows your text before you drag.",
     );
   }
   for (const p of platforms) {

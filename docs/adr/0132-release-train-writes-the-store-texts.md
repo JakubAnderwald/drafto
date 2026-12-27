@@ -20,7 +20,7 @@ What constrains a solution:
 Between "the candidates are built" and "ready", the train prepares the store texts, shows them on the Release issue, and submits exactly what was shown.
 
 1. **Read.** A read-only lane per platform (`release:texts*`) reads the store's current texts.
-2. **Draft.** One `claude -p` call drafts "What's New" per platform in English and Polish. It gets its input on stdin and has no tools, no MCP servers, an empty working folder and an environment without credentials. Code checks its answer (shape, length, no links, addresses, issue numbers or markup, not the previous text). After three failures a general text stands in.
+2. **Draft.** One `claude -p` call drafts "What's New" per platform in English and Polish. It gets its input on stdin and has no tools, no MCP servers, no hooks or `CLAUDE.md`, an empty working folder and an environment without credentials. Code checks its answer (shape, length, no links, addresses, issue numbers or markup, not the previous text). After three failures a general text stands in.
 3. **Show and edit.** The Release issue shows every text, the listing texts that differ from the store, and the problems. The operator edits with a `/whatsnew <platform> <en|pl>` comment. Edits survive a re-cut.
 4. **Approve.** The drag records the shown texts in the train's state, with a hash of what was shown. A drag made before the issue showed the current texts is sent back.
 5. **Save and check.** Each promote lane gets `texts:<sha256>`, the hash of a file the train wrote. It refuses a file that doesn't match, writes only the fields that differ, reads them back, and only then submits. The file also holds what the store contained when the issue was shown, so a text typed there since is never overwritten unseen.

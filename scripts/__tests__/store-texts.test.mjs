@@ -119,6 +119,17 @@ describe("parseStoreRead", () => {
     assert.equal("demoPassword" in r.listing["en-US"], false);
     assert.equal(r.whatsNew["en-US"], "Hi\nthere");
   });
+  it("keeps every kind of store language code, so one the repo lacks is reported", () => {
+    const codes = ["zh-Hans", "zh-CN", "es-419", "fil", "pt-BR"];
+    const r = parseStoreRead("ios", {
+      platform: "ios",
+      texts: { listing: Object.fromEntries(codes.map((c) => [c, {}])) },
+    });
+    assert.deepEqual(Object.keys(r.listing), codes);
+    const t = goodTexts();
+    t.store.ios.listing["zh-Hans"] = {};
+    assert.match(platformProblems(t, "ios").join(), /has zh-Hans, and the repo has no/);
+  });
   it("refuses another platform's result and one without texts", () => {
     assert.equal(parseStoreRead("ios", { platform: "macos", texts: {} }), null);
     assert.equal(parseStoreRead("ios", { platform: "ios" }), null);

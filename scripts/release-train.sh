@@ -43,7 +43,8 @@
 #                        node then reads the store's state with a status lane
 #                        before it promotes again.
 #   draft-texts          have "What's New" drafted (ADR-0132): one claude call
-#                        with no tools, no MCP server, no browser, an empty
+#                        with no tools, no MCP server, no browser, no settings
+#                        (so no hooks and no CLAUDE.md), an empty
 #                        working folder and an environment of a few named
 #                        variables, so it holds no store credential. It gets the
 #                        action's input on stdin after
@@ -761,7 +762,7 @@ run_draft_texts() {
   ( cd "$work/cwd" && exec env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" \
       TMPDIR="${TMPDIR:-/tmp}" LANG="$LANG" LC_ALL="$LC_ALL" DRAFTO_UNATTENDED=1 DISABLE_AUTOUPDATER=1 \
       CLAUDE_CALL_TIMEOUT_SEC="$DRAFT_TIMEOUT_SEC" \
-      node "$SCRIPT_DIR/lib/run-claude.mjs" -p --no-chrome --strict-mcp-config --tools "" \
+      node "$SCRIPT_DIR/lib/run-claude.mjs" -p --no-chrome --strict-mcp-config --tools "" --setting-sources "" \
       --model "${FACTORY_MODEL:-opus[1m]}" ) <"$work/in.md" >"$work/out.txt" 2>>"$LOG_FILE" || rc=$?
   rec=$(train_node record-draft --key "$key" --rc "$rc" --file "$work/out.txt" 2>>"$LOG_FILE") || rec=""
   rm -rf "$work"

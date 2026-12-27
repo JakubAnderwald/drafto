@@ -1522,6 +1522,8 @@ describe("release-train.sh: drafting What's New", () => {
     assert.match(env, /^DISABLE_AUTOUPDATER=1$/m);
     const args = read("claude-args.txt").split("\n");
     assert.equal(args[args.indexOf("--tools") + 1], "");
+    // No settings: a hook would run beside the session and add to its context.
+    assert.equal(args[args.indexOf("--setting-sources") + 1], "");
     for (const a of ["-p", "--no-chrome", "--strict-mcp-config"]) assert.ok(args.includes(a), a);
     assert.equal(args.includes("--dangerously-skip-permissions"), false);
     assert.equal(read("claude-cwd.txt").trim(), "");

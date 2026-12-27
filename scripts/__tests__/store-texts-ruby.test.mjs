@@ -168,6 +168,20 @@ describe("StoreTexts.apple_save!", { skip }, () => {
     assert.equal(r.error, null);
   });
 
+  it("saves the app texts to the records it checked, and catches one typed meanwhile", () => {
+    // Another person changes the subtitle right after the check read it.
+    const r = ruby(`
+      first = Info.new("PREPARE_FOR_SUBMISSION", [Loc.new("en-US", A)])
+      later = Info.new("PREPARE_FOR_SUBMISSION", [Loc.new("en-US", A.merge("subtitle" => "Typed"))])
+      reads = [first, later]
+      edit = editable
+      StoreTexts.apple_save!(app: App.new(live, edit), platform: "IOS", version: edit,
+                             app_infos: -> { [reads.size > 1 ? reads.shift : reads.first] },
+                             approved: { "locales" => { "en-US" => WANT }, "seen" => { "en-US" => SEEN } })`);
+    assert.match(r.error, /en-US subtitle App Store Connect holds is not the approved one/);
+    assert.deepEqual(r.calls, [["update", "en-US", ["whatsNew"]]], "the typed subtitle is kept");
+  });
+
   it("refuses a language nobody approved", () => {
     const r = ruby(
       `save(Version.new("1.11.0", "PREPARE_FOR_SUBMISSION", [Loc.new("en-US", V), Loc.new("de-DE", V)]))`,

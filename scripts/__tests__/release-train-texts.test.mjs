@@ -593,6 +593,28 @@ describe("what the train reads and says again", () => {
     assert.deepEqual(state.train.textNotices, []);
   });
 
+  it("doesn't finish the train over a comment that isn't posted yet", async () => {
+    const { w, state, n } = await toReadyWithTexts();
+    w.drag(n, "Approved");
+    await settle(w, state, ON);
+    const at = new Date(w.now).toISOString();
+    Object.assign(state.train.stores, {
+      ios: { submittedAt: at, releasedAt: at },
+      macos: { submittedAt: at, releasedAt: at },
+      android: { promotedAt: at },
+      web: { promotedAt: at, releasedAt: at },
+    });
+    state.train.textNotices = [{ key: "texts-mismatch:android", body: "a title differs" }];
+    w.commentThrows = new Set([n]);
+    const { logs } = await step(w, state, ON);
+    assert.equal(state.train?.issue, n);
+    assert.match(logs.join("\n"), /finishing once its comments/);
+    w.commentThrows = null;
+    await settle(w, state, ON);
+    assert.ok(w.commentsOn(n).some((c) => /a title differs/.test(c.body)));
+    assert.notEqual(state.train?.issue, n);
+  });
+
   it("a support issue's body never reaches the drafting input, on the board or not", async () => {
     for (const fixes of [true, false]) {
       const w = world();

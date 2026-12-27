@@ -2666,7 +2666,12 @@ async function finishTrain(state, train, ctx) {
 
 async function handleReleasing(state, train, ctx) {
   await finishReviewResume(train, ctx);
-  if (allReleased(train)) return finishTrain(state, train, ctx);
+  if (allReleased(train)) {
+    // Finishing clears the train, and an unposted comment with it.
+    if (!train.textNotices.length) return finishTrain(state, train, ctx);
+    ctx.log(`#${train.issue}: finishing once its comments about the store texts are posted`);
+    return null;
+  }
   if (train.platforms.web && !platformReleased(train, "web") && storesReleased(train)) {
     const r = await promoteWeb(state, train, ctx);
     if (r) return r;

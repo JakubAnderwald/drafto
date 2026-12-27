@@ -154,7 +154,10 @@ module StoreTexts
     extra = version_locs.map(&:locale) - texts.keys
     raise Refused, extra.map { |locale| "the version page has #{locale}, and no texts were approved for it" } unless extra.empty?
 
-    app_locs = current_app_info(app_infos)&.get_app_info_localizations || []
+    # The save below uses the very records checked here, so it can't replace a
+    # text this check didn't see.
+    app_info = current_app_info(app_infos)
+    app_locs = app_info&.get_app_info_localizations || []
     unseen = unseen_changes(
       approved,
       version_locs.to_h { |loc| [loc.locale, pick(loc, VERSION_FIELDS)] },
@@ -168,7 +171,7 @@ module StoreTexts
 
     # First the app-level texts: they can be locked, and then nothing else
     # should have changed.
-    changed = save_app_level(app_infos, texts, log)
+    changed = save_app_level(app_info, app_locs, texts, log)
     texts.each do |locale, fields|
       changed.concat(
         save_localization(
@@ -214,9 +217,7 @@ module StoreTexts
     raise Refused, same.map { |locale| "the #{locale} \"What's New\" is identical to the previous version's" }
   end
 
-  def self.save_app_level(app_infos, texts, log)
-    info = current_app_info(app_infos)
-    locs = info&.get_app_info_localizations || []
+  def self.save_app_level(info, locs, texts, log)
     return [] if mismatches(locs, texts, APP_FIELDS).empty?
 
     unless info && EDITABLE_STATES.include?(info.state.to_s)

@@ -151,7 +151,7 @@ The train writes the store texts itself ([ADR-0132](../adr/0132-release-train-wr
   • Aplikacja jest dostępna po polsku.
   ```
 
-  Only the repo owner's comments count, and the last one per platform and language wins. The command with no text below goes back to the draft. Wait until the issue shows your text, then drag. If a text changed just before your drag, the factory sends the issue back and asks you to check it and drag again.
+  Only the repo owner's comments count, and the last one per platform and language wins. The command with no text below removes your text again. Wait until the issue shows your text, then drag. If a text changed just before your drag, the factory sends the issue back and asks you to check it and drag again.
 
 - **A re-cut** updates the drafts and never your text. The issue shows the new draft under your text, and one comment says what changed.
 - **A text typed by hand in App Store Connect or Play Console** for this version is used instead of the draft, unless you give another with `/whatsnew`. The issue shows the draft or the replaced text next to it.
