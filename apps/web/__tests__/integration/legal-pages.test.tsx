@@ -96,7 +96,7 @@ describe("Privacy policy page", () => {
     render(<PolicyEn />);
 
     expect(screen.getByText(/Effective date: March 8, 2026/)).toHaveTextContent(
-      "Last updated: December 26, 2026",
+      "Last updated: December 27, 2026",
     );
   });
 

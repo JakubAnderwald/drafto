@@ -570,8 +570,8 @@ export function PolicyEn() {
             <li>
               Notes you move to the trash are permanently deleted from our servers automatically 30
               days later. You can also delete them yourself at any time from the Trash
-              (&ldquo;Delete forever&rdquo; on the web, &ldquo;Delete&rdquo; in the iOS, Android and
-              macOS apps)
+              (&ldquo;Delete forever&rdquo; on the web, &ldquo;Delete permanently&rdquo; in the iOS
+              and Android apps, &ldquo;Delete&rdquo; in the macOS app)
             </li>
             <li>
               Deleting a notebook deletes it from our servers immediately, together with any notes
