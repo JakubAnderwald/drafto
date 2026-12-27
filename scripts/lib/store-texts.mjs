@@ -395,6 +395,10 @@ export function platformProblems(texts, platform, { compare = true } = {}) {
   for (const locale of Object.keys(store?.listing ?? {})) {
     if (!listing[locale]) out.push(`the listing has ${locale}, and the repo has no texts for it`);
   }
+  for (const [locale, text] of Object.entries(store?.whatsNew ?? {})) {
+    if (text && !listing[locale] && !store.listing[locale])
+      out.push(`the release draft has ${locale} notes, and the repo has no texts for it`);
+  }
   return out;
 }
 
@@ -408,7 +412,11 @@ export function platformPayload(texts, platform, version) {
   const store = texts?.store?.[platform];
   const seen = structuredClone(store?.appListing ?? {});
   for (const [locale, fields] of Object.entries(store?.listing ?? {})) {
-    seen[locale] = { ...fields, whatsNew: store.whatsNew?.[locale] ?? "" };
+    seen[locale] = { ...seen[locale], ...fields };
+  }
+  // A Play draft can hold notes in a language its listing doesn't have yet.
+  for (const [locale, whatsNew] of Object.entries(store?.whatsNew ?? {})) {
+    seen[locale] = { ...seen[locale], whatsNew };
   }
   for (const lang of shippedLangs(texts, platform)) {
     const locale = STORE_LOCALES[platform][lang];

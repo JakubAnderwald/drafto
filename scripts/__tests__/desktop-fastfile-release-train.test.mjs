@@ -584,6 +584,33 @@ $options = { build_number: "112", require_tag: true, submit: true, automatic_rel
         });
       });
 
+      // The store texts themselves are tested in store-texts-ruby.test.mjs.
+      const withTexts = (save) => `$lane = :promote
+$options = { build_number: "112", submit: true, texts: "${"a".repeat(64)}" }
+$builds = [FakeBuild.new(version: "112", processing_state: "VALID")]
+StoreTexts.define_singleton_method(:load) { |**kw| $calls << ["load", kw[:sha256], kw[:platform], kw[:version]]; { "locales" => {} } }
+StoreTexts.define_singleton_method(:apple_save!) { |**kw| $calls << ["save", kw[:version].version_string, kw[:platform]]; ${save} }`;
+
+      it("texts: saves the approved texts to that version before the submission", () => {
+        const r = run(withTexts("[]"));
+        assert.equal(r.outcome, "returned", r.error);
+        assert.deepEqual(called(r.calls, "load")[0], ["load", "a".repeat(64), "macos", VERSION]);
+        assert.deepEqual(called(r.calls, "save")[0], ["save", VERSION, "MAC_OS"]);
+        const names = r.calls.map(([n]) => n);
+        assert.ok(names.indexOf("save") < names.indexOf("upload_to_app_store"));
+        assert.equal(drafto(r.stdout).texts, "a".repeat(64));
+      });
+
+      it("texts: a refusal submits nothing and reports why", () => {
+        const r = run(withTexts('raise StoreTexts::Refused, ["the pl subtitle was changed"]'));
+        assert.equal(r.outcome, "user_error");
+        assert.equal(called(r.calls, "upload_to_app_store").length, 0);
+        assert.deepEqual(drafto(r.stdout), {
+          platform: "macos",
+          textsRefused: ["the pl subtitle was changed"],
+        });
+      });
+
       it('accepts require_tag:"true" as a string, the way a Ruby caller may pass it', () => {
         const r = run(
           `$lane = :promote; $options = { build_number: "112", require_tag: "true", submit: false }`,

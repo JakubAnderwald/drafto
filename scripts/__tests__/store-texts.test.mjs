@@ -307,6 +307,18 @@ describe("the approved file", () => {
     assert.equal(createHash("sha256").update(json).digest("hex"), sha256);
     assert.equal(payloadFile(structuredClone(payload)).sha256, sha256);
   });
+  it("knows notes typed in a language the listing doesn't have yet", () => {
+    const t = goodTexts();
+    delete t.store.android.listing["pl-PL"];
+    Object.assign(t.store.android, { editable: true, whatsNew: { "pl-PL": "Ręcznie." } });
+    t.edits["android:pl"] = { text: "Moje.", commentId: 1, draftKey: "k1" };
+    const payload = platformPayload(t, "android", null);
+    assert.equal(payload.locales["pl-PL"].whatsNew, "Moje.");
+    assert.deepEqual(payload.seen["pl-PL"], { whatsNew: "Ręcznie." });
+    assert.deepEqual(platformProblems(t, "android"), []);
+    t.store.android.whatsNew["de-DE"] = "Neu.";
+    assert.match(platformProblems(t, "android").join(), /release draft has de-DE notes/);
+  });
   it("the shown hash follows the texts and the store, not a link's state", () => {
     const t = goodTexts();
     const before = textsHash(t, ["ios"]);

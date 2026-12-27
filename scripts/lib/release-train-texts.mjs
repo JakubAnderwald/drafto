@@ -170,20 +170,19 @@ async function readListing(ctx, sha) {
 
 // ── The step ────────────────────────────────────────────────────────────────
 
-// The platform to read now: one never read, or one with a problem whose last
-// read is old, since the operator may have fixed it in the store.
+// The platform to read now. First those still owed a first read, so a store
+// that keeps failing holds up neither the others nor the draft. Once there are
+// drafts, also one whose reads kept failing, or with a problem the operator may
+// have fixed in the store, when its last read is old.
 function dueRead(train, ctx, platforms) {
   const { texts } = train;
+  const attempts = (p) => texts.reads[p]?.attempts ?? 0;
+  const first = platforms.find((p) => !texts.store[p] && attempts(p) < ctx.knobs.storeMaxAttempts);
+  if (first || !draftsReady(train)) return first;
   return platforms.find((p) => {
-    const r = texts.reads[p];
-    const old = ctx.nowMs() - (Date.parse(r?.at ?? "") || 0) >= ctx.knobs.pollMin * MIN;
-    if (texts.store[p])
-      return (
-        old &&
-        draftsReady(train) &&
-        Boolean(train.textsHeld?.[p] || platformProblems(texts, p).length)
-      );
-    return !r || r.attempts < ctx.knobs.storeMaxAttempts || old;
+    const age = ctx.nowMs() - (Date.parse(texts.reads[p]?.at ?? "") || 0);
+    if (age < ctx.knobs.pollMin * MIN) return false;
+    return !texts.store[p] || train.textsHeld?.[p] || platformProblems(texts, p).length > 0;
   });
 }
 

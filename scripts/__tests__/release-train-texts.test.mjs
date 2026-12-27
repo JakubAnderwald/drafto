@@ -496,6 +496,24 @@ describe("what the train reads and says again", () => {
     assert.equal((await settle(w, state, ON)).action.op, "promote");
   });
 
+  it("a store that keeps failing holds up neither the other reads nor the draft", async () => {
+    const w = world();
+    const state = bootState(w);
+    await toBuilt(w, state);
+    const ops = [];
+    for (let i = 0; i < 12; i++) {
+      const { action } = await settle(w, state, ON);
+      if (action?.type === "draft-texts") break;
+      ops.push(action.platform);
+      const bad = action.platform === "ios";
+      const res = bad ? null : storeRead(action.platform);
+      await record(w, state, { ...action, rc: bad ? 1 : 0, res, env: ON });
+      // Every read takes longer than the retry interval.
+      w.now += HOUR;
+    }
+    assert.deepEqual(ops, ["ios", "ios", "ios", "android", "macos"]);
+  });
+
   it("a ready platform with a problem is read again after a while", async () => {
     const { w, state, n } = await toReadyWithTexts({ reads: { android: withGerman } });
     w.now += HOUR;

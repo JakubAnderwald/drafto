@@ -74,6 +74,8 @@ if (sub === "next") {
   if (process.env.STUB_STATUS_FAIL === "1") process.exit(1);
   process.stdout.write(process.env.STUB_STATUS ?? JSON.stringify({ train: null }));
 } else if (sub.startsWith("record-")) {
+  if (sub === "record-draft")
+    writeFileSync(dir + "/draft-recorded.txt", readFileSync(argv[argv.indexOf("--file") + 1], "utf8"));
   if (process.env.STUB_RECORD_FAIL === "1") process.exit(1);
   // STUB_RECORD_DISPATCH: {lane: "fail" | the fields record-dispatch returns}.
   const lane = sub === "record-dispatch" ? argv[argv.indexOf("--lane") + 1] : null;
@@ -1533,6 +1535,7 @@ describe("release-train.sh: drafting What's New", () => {
     const rec = r.train.find((a) => a[0] === "record-draft");
     assert.equal(flagOf(rec, "key"), "0123456789abcdef");
     assert.equal(flagOf(rec, "rc"), "0");
+    assert.equal(read("draft-recorded.txt"), '{"ios":{"en":"a","pl":"b"}}\n');
     assert.equal(existsSync(flagOf(rec, "file")), false, "the output is removed once recorded");
   });
 
