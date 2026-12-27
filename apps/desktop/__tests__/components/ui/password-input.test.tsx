@@ -1,6 +1,6 @@
 import React, { createRef } from "react";
 import type { TextInput } from "react-native";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 
 import { render, fireEvent } from "../../helpers/test-utils";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -25,7 +25,7 @@ describe("PasswordInput", () => {
 
     expect(getByTestId("password-input").props.secureTextEntry).toBe(true);
     const toggle = getByTestId("password-input-toggle");
-    expect(toggle.props.accessibilityLabel).toBe(PASSWORD_VISIBILITY_LABELS.show);
+    expect(toggle.props.accessibilityLabel).toBe(englishTranslator.t("auth.showPassword"));
     expect(toggle.props.accessibilityRole).toBe("button");
     expect(getByTestId("eye-icon")).toBeTruthy();
     expect(queryByTestId("eye-icon-slash")).toBeNull();
@@ -36,7 +36,7 @@ describe("PasswordInput", () => {
 
     fireEvent.press(getByTestId("password-input-toggle"));
     expect(getByTestId("password-input").props.secureTextEntry).toBe(false);
-    expect(getByLabelText(PASSWORD_VISIBILITY_LABELS.hide)).toBeTruthy();
+    expect(getByLabelText(englishTranslator.t("auth.hidePassword"))).toBeTruthy();
     expect(getByTestId("eye-icon-slashed")).toBeTruthy();
     expect(getByTestId("eye-icon-slash")).toBeTruthy();
 

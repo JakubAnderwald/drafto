@@ -1,6 +1,10 @@
-import { supabaseAnonKey, supabaseUrl } from "@/lib/supabase";
-
 const REQUEST_TIMEOUT_MS = 15_000;
+
+/** Which Supabase project to talk to. */
+export interface SupabaseProject {
+  url: string;
+  anonKey: string;
+}
 
 /**
  * Merges `data` into the signed-in user's metadata, and throws when Supabase doesn't confirm.
@@ -11,16 +15,17 @@ const REQUEST_TIMEOUT_MS = 15_000;
  * until the next token refresh.
  */
 export async function updateUserData(
+  { url, anonKey }: SupabaseProject,
   accessToken: string,
   data: Record<string, string>,
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    const response = await fetch(`${url}/auth/v1/user`, {
       method: "PUT",
       headers: {
-        apikey: supabaseAnonKey,
+        apikey: anonKey,
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },

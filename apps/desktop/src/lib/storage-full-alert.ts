@@ -1,6 +1,5 @@
 import { Alert } from "react-native";
-
-export const STORAGE_FULL_ALERT_TITLE = "Storage Full";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 /**
  * The database provider is the only reporter of refused uploads: each pass of a sync
@@ -14,11 +13,11 @@ export const STORAGE_FULL_ALERT_DEDUPE_MS = 3_000;
 let lastShownAt: number | null = null;
 
 /** Shows the storage-full alert (issue #794) unless one was just shown. */
-export function showStorageFullAlert(message: string): void {
+export function showStorageFullAlert(message: string, { t }: NativeTranslator): void {
   const now = Date.now();
   if (lastShownAt !== null && now - lastShownAt < STORAGE_FULL_ALERT_DEDUPE_MS) return;
   lastShownAt = now;
-  Alert.alert(STORAGE_FULL_ALERT_TITLE, message);
+  Alert.alert(t("native.mac.storageFullTitle"), message);
 }
 
 /** Test seam: forget the last alert. */

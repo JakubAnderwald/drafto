@@ -1,6 +1,7 @@
-import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
+import { describe, expect, it } from "vitest";
 
-import { LocalizedError, errorText, userMessageText } from "@/lib/user-message";
+import { englishNativeTranslator, nativeTranslator } from "../../src/i18n/native";
+import { LocalizedError, errorText, userMessageText } from "../../src/i18n/user-message";
 
 const polish = nativeTranslator("pl");
 

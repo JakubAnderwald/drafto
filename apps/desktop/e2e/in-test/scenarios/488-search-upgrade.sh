@@ -231,7 +231,7 @@ offline_step_end() {
 # cleanup trap can sign the throwaway account out of it before deleting it.
 fail_quit() {
   if drafto_gone; then
-    { open -a "$APP" > /dev/null 2>&1 && poll 30 drafto_pid > /dev/null &&
+    { open_drafto_in_english "$APP" > /dev/null 2>&1 && poll 30 drafto_pid > /dev/null &&
       dismiss_testflight_notes 60 > /dev/null && poll 60 on_main_screen; } ||
       log "   could not reopen Drafto for the cleanup: open it and sign out of $QA_EMAIL by hand"
   fi
@@ -453,7 +453,7 @@ step_end PASS "$APP is build $TARGET_BUILD (was $OLD_BUILD); opened before the o
 # ── C1. First launch, offline ───────────────────────────────────────────────
 step_begin C1 "First launch of build $TARGET_BUILD with the network off: still signed in, notes intact"
 go_offline fail_quit
-open -a "$APP" || fail_step "open $APP failed"
+open_drafto_in_english "$APP" || fail_step "open $APP failed"
 poll 30 drafto_pid > /dev/null || fail_step "Drafto did not start"
 pages=$(dismiss_testflight_notes 60) || fail_step "Drafto has no window after TestFlight's first-launch pages: $pages"
 [ -z "$pages" ] || log "$pages"

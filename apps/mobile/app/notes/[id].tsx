@@ -28,7 +28,9 @@ import { buildEditorColorCss, buildEditorCss } from "@/lib/editor-css";
 import { buildEditorTheme } from "@/lib/editor-theme";
 import {
   ATTACHMENT_SIZES_CSS_TAG,
+  PLACEHOLDER_CSS_TAG,
   buildAttachmentSizeCss,
+  buildPlaceholderCss,
   toStoredTitle,
   toTitleInputValue,
   contentToTiptap,
@@ -367,6 +369,11 @@ function NoteEditorView({ noteId, initialNote }: NoteEditorViewProps) {
   useEffect(() => {
     editorRef.current.injectCSS(attachmentSizeCss, ATTACHMENT_SIZES_CSS_TAG);
   }, [attachmentSizeCss]);
+
+  const editorPlaceholder = i18n.t("native.editor.placeholder");
+  useEffect(() => {
+    editorRef.current.injectCSS(buildPlaceholderCss(editorPlaceholder), PLACEHOLDER_CSS_TAG);
+  }, [editorPlaceholder]);
 
   const { flush: flushContent } = contentSave;
 

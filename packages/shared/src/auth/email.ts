@@ -1,4 +1,3 @@
-import { en } from "../i18n/messages/en";
 import { englishTranslator, type Translator } from "../i18n/translator";
 
 /**
@@ -6,11 +5,6 @@ import { englishTranslator, type Translator } from "../i18n/translator";
  * (PrimeTestLab 11035 M-02). A malformed address is caught before any request, so the user
  * never sees Supabase's raw "Unable to validate email address: invalid format".
  */
-
-/** Shown under an empty email field. 06-forgot-password.yaml asserts this exact text. */
-export const EMAIL_REQUIRED_MESSAGE = en["auth.emailRequired"];
-/** Shown under an email field whose value is not an address, and for Supabase's own refusal. */
-export const INVALID_EMAIL_MESSAGE = en["auth.emailInvalid"];
 
 const MAX_LOCAL_PART_LENGTH = 64;
 const MAX_DOMAIN_LENGTH = 253;

@@ -3,7 +3,6 @@ import { DEFAULT_STORAGE_QUOTA_BYTES, storageFullMessage } from "@drafto/shared"
 
 import { render, fireEvent, waitFor } from "../../helpers/test-utils";
 import { AttachmentPicker } from "@/components/editor/attachment-picker";
-import { STORAGE_FULL_ALERT_TITLE } from "@/lib/storage-full-alert";
 import { semanticDark, semanticLight } from "@/theme/tokens";
 
 const mockPickImage = jest.fn();
@@ -88,7 +87,7 @@ describe("AttachmentPicker storage quota (issue #794)", () => {
 
     await waitFor(() =>
       expect(Alert.alert).toHaveBeenCalledWith(
-        STORAGE_FULL_ALERT_TITLE,
+        "Storage Full",
         storageFullMessage(usage.usedBytes, usage.quotaBytes),
       ),
     );

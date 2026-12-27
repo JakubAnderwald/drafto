@@ -1,13 +1,8 @@
-import { en } from "../i18n/messages/en";
 import { englishTranslator, type Translator } from "../i18n/translator";
 import { validateEmailField } from "./email";
 
 /** Supabase Auth's minimum password length for this project (Authentication → Policies). */
 export const MIN_PASSWORD_LENGTH = 6;
-export const PASSWORD_REQUIRED_MESSAGE = en["auth.passwordRequired"];
-export const PASSWORD_TOO_SHORT_MESSAGE = englishTranslator.t("auth.passwordTooShort", {
-  min: MIN_PASSWORD_LENGTH,
-});
 
 /** A form field an auth error can be shown under. */
 export type AuthField = "email" | "password";

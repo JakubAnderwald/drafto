@@ -1,6 +1,6 @@
 # Localization
 
-Drafto's texts exist in English and Polish. The decisions and their trade-offs are in [ADR-0125](../adr/0125-shared-i18n-catalogue.md) (the catalogue), [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md) (public pages, saved language) and [ADR-0130](../adr/0130-native-app-language-choice.md) (iOS and Android).
+Drafto's texts exist in English and Polish. The decisions and their trade-offs are in [ADR-0125](../adr/0125-shared-i18n-catalogue.md) (the catalogue), [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.md) (public pages, saved language) , [ADR-0130](../adr/0130-native-app-language-choice.md) (iOS and Android) and [ADR-0131](../adr/0131-macos-app-language.md) (macOS).
 
 ## Status
 
@@ -9,7 +9,7 @@ Drafto's texts exist in English and Polish. The decisions and their trade-offs a
 | Web: every page a visitor or user sees                 | On                        |
 | Emails to users (sign-up, password, active account)    | On, see [Emails](#emails) |
 | iOS and Android                                        | On                        |
-| macOS                                                  | English only (#1036)      |
+| macOS                                                  | On                        |
 | Admin, design-system showcase, API and MCP responses   | English on purpose        |
 | The account-deleted email (`scripts/delete-users.mjs`) | English on purpose        |
 
@@ -33,7 +33,7 @@ Drafto's texts exist in English and Polish. The decisions and their trade-offs a
 | The Language setting (signed in)                       | `apps/web/src/components/settings/language-section.tsx`                                |
 | The flag switcher (signed out)                         | `apps/web/src/components/i18n/language-switcher.tsx`                                   |
 | The language saved on the account                      | `packages/shared/src/i18n/saved-language.ts`, `apps/web/src/lib/i18n/save-language.ts` |
-| iOS and Android                                        | see [How the apps pick a language](#how-the-apps-pick-a-language)                      |
+| iOS, Android and macOS                                 | see [How the apps pick a language](#how-the-apps-pick-a-language)                      |
 
 ## How the web picks a language
 
@@ -62,19 +62,28 @@ The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.
 
 ## How the apps pick a language
 
-iOS and Android (`apps/mobile`):
-
-1. The Language setting under Appearance in Settings, stored on the device (`src/lib/language-preference.ts`).
+1. The app's own Language setting, stored on the device (`src/lib/language-preference.ts`). On iOS and Android it is under Appearance in Settings; on macOS it is in the App menu (⋯ in the sidebar).
 2. The device's languages, or the app's own from the system settings: the first one Drafto has.
 3. English.
 
+`apps/mobile` and `apps/desktop` have the same files for this, with the same names. They differ only in where the choice is stored (SecureStore, or the Mac's user defaults) and in what each system shows.
+
 `LanguageProvider` (`src/providers/language-provider.tsx`) wraps the app. The choice is read synchronously, so the first frame is already in the right language. `useTranslation()` returns the translator: use its `t`, or pass it whole to the shared copy helpers. `<Message>` puts an element inside a text.
 
-- **Saving on the account:** `src/lib/save-language.ts` marks a choice as pending and sends it at once, or at the next launch, sign-in or connection. An account without a language gets the app's.
-- **Errors** travel as a `UserMessage` (a key) or a `LocalizedError` and become text where they are shown (`src/lib/user-message.ts`). Text from a library or a server is shown in English only; Polish readers get our general message.
-- **The editor's toolbar:** `toolbarLabel` in `src/components/editor/toolbar-items.ts` translates TenTap's labels. The link bar's texts come from the editor theme, through a patch in `patches/`.
+- **Saving on the account:** `packages/shared/src/i18n/account-language.ts`, which each app's `src/lib/save-language.ts` connects to its storage and Supabase client, marks a choice as pending and sends it at once, or at the next launch, sign-in or connection. An account without a language gets the app's.
+- **Errors** travel as a `UserMessage` (a key) or a `LocalizedError` and become text where they are shown (`packages/shared/src/i18n/user-message.ts`). Text from a library or a server is shown in English only; Polish readers get our general message.
+- **The editor's toolbar:** `toolbarLabel` in `packages/shared/src/i18n/toolbar-labels.ts` translates TenTap's labels. The link bar's texts come from the editor theme, through a patch in `patches/`. An empty note's placeholder comes from an injected stylesheet, `buildPlaceholderCss` in `packages/shared/src/editor/placeholder-css.ts`.
+
+On iOS and Android:
+
 - **What the system shows:** the photo permission text is in `app.config.ts` (English) and `locales/pl.json`. `supportedLocales` declares both languages for the per-app language setting. A change to either needs a new native build.
 - **Store listings:** `store/metadata/{en-US,pl-PL}.json`. A test checks the stores' length limits.
+
+On macOS:
+
+- **The menu bar:** `DraftoMenuManager.mm` holds no texts. `src/lib/native/menu-titles.ts` sends it a title for each item (`native.menu.*`, worded as in Apple's own Polish apps), and a language change renames the items in place. To add an item, use `itemWithTitleKey:` with a new key and add the key to that file and to the catalogue. A test compares the two.
+- **What the system shows:** `CFBundleLocalizations` in `Info.plist` declares both languages. The items macOS adds to the menus itself, the file picker and the About panel follow the Mac's language, not the choice made in the app.
+- **Starting the app in English**, for a script that looks for English labels: `open_drafto_in_english` in `e2e/lib/app-language.sh`.
 
 ## Emails
 
@@ -83,7 +92,7 @@ The language of an account's emails is in its Supabase user metadata, `drafto_la
 - at email sign-up, with the form's language
 - at the first Google or Apple sign-in (`/auth/callback`), when none is saved
 - when a signed-in user changes the Language setting or uses the switcher
-- by the iOS and Android apps, at email sign-up, on a choice, and for an account that has none
+- by the iOS, Android and macOS apps, at email sign-up, on a choice, and for an account that has none
 
 The Supabase templates (`supabase/templates/*.html`, subjects in `supabase/config.toml`) hold both languages and must be [applied by hand](../../apps/web/src/lib/email/SUPABASE_TEMPLATES.md). `accountActiveEmail` reads the same key. An account without it gets English.
 
@@ -98,7 +107,7 @@ The Supabase templates (`supabase/templates/*.html`, subjects in `supabase/confi
 
 A text only the apps show goes in `native.ts` under `native.*`. Reuse a shared key when the web already has the same text.
 
-ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `placeholder`, …) in `apps/web/src`, and in `apps/mobile` also in screen options and `Alert.alert`. The web's admin and design-system pages and the per-language document files are exempt.
+ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `placeholder`, …) in `apps/web/src`, `apps/mobile` and `apps/desktop`. In the two apps it also checks option lists and `Alert.alert`, and in `apps/mobile` screen options. The web's admin and design-system pages and the per-language document files are exempt.
 
 **The long documents** (privacy, support, account deletion) are one file per language. Change both. `legal-documents-parity.test.tsx` fails when their headings, paragraphs, lists, links or numbers differ.
 
@@ -124,7 +133,8 @@ Informal, second person, gender-neutral. Quotes are „…”, and decimals use 
 
 - `packages/shared/__tests__/i18n/`: plural forms, locale matching, catalogue completeness, the shared copy in Polish.
 - `apps/web/__tests__/unit/i18n/` and `__tests__/integration/polish-web.test.tsx`: the main components in Polish.
-- `apps/mobile/__tests__/providers/language-provider.test.tsx`, `lib/save-language.test.ts`: which language the app uses, and what reaches the account. The screens' own tests have a Polish part; `setDeviceLanguages("pl-PL")` from `helpers/test-utils` switches the device.
+- `apps/{mobile,desktop}/__tests__/providers/language-provider.test.tsx`, `lib/save-language.test.ts`: which language the app uses, and what reaches the account. The screens' own tests have a Polish part. `setDeviceLanguages("pl-PL")` (mobile) and `setMacLanguages("pl-PL")` (desktop) from `helpers/test-utils` switch the device.
+- `apps/desktop/__tests__/lib/menu-titles.test.ts`: every item of the macOS menu bar has a title in the catalogue.
 - `apps/mobile/e2e/13-polish.yaml`: picks Polish in Settings, checks the tabs, restarts, and goes back.
 - `apps/web/__tests__/unit/middleware.test.ts`: who is redirected, and what each Polish address renders.
 - `apps/web/__tests__/integration/legal-documents-parity.test.tsx`: both versions of each document.

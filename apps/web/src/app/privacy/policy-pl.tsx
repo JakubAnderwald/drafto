@@ -314,10 +314,11 @@ export function PolicyPl() {
             synchronizacji.
           </p>
           <p>
-            Aplikacje na iOS i Androida działają w języku Twojego urządzenia, a jeśli go nie
-            obsługują, po angielsku. Jeśli wybierzesz inny w ustawieniach, zapisują ten wybór na
-            urządzeniu. Zapisują też język na Twoim koncie, na potrzeby naszych e-maili do Ciebie:
-            ten, który wybierzesz, albo język aplikacji, jeśli konto nie ma jeszcze żadnego.
+            Aplikacje na iOS, Androida i macOS działają w języku Twojego urządzenia, a jeśli go nie
+            obsługują, po angielsku. Jeśli wybierzesz inny, w ustawieniach lub w menu aplikacji na
+            macOS, zapisują ten wybór na urządzeniu. Zapisują też język na Twoim koncie, na potrzeby
+            naszych e-maili do Ciebie: ten, który wybierzesz, albo język aplikacji, jeśli konto nie
+            ma jeszcze żadnego.
           </p>
           <p>
             Aby obrazy w notatkach były widoczne bez połączenia, aplikacje przechowują na urządzeniu

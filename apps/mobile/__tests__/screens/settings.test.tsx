@@ -3,13 +3,12 @@ import { Alert, type AlertButton } from "react-native";
 import {
   DEFAULT_CONTENT_QUOTA_BYTES,
   DEFAULT_STORAGE_QUOTA_BYTES,
-  SIGN_OUT_SYNCED_MESSAGE,
-  SIGN_OUT_UNKNOWN_MESSAGE,
   PRIVACY_POLICY_URL,
   SUPPORT_URL,
   describeAccountDeletionFailure,
   formatContentUsage,
   formatStorageUsage,
+  englishTranslator,
 } from "@drafto/shared";
 
 import { render, fireEvent, waitFor, act, setDeviceLanguages, within } from "../helpers/test-utils";
@@ -225,7 +224,7 @@ describe("SettingsScreen", () => {
         expect(alert).toHaveBeenCalledTimes(1);
       });
       expect(alert.mock.calls[0][0]).toBe("Sign out?");
-      expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+      expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutSynced"));
       const buttons = alertButtons(alert);
       expect(buttons.map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
       expect(buttons[1].style).toBe("destructive");
@@ -277,7 +276,7 @@ describe("SettingsScreen", () => {
         expect(alert).toHaveBeenCalledTimes(1);
       });
       expect(mockSync).toHaveBeenCalledTimes(1);
-      expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+      expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutSynced"));
 
       await act(async () => {
         alertButtons(alert)[1].onPress?.();
@@ -377,7 +376,7 @@ describe("SettingsScreen", () => {
       await waitFor(() => {
         expect(alert).toHaveBeenCalledTimes(1);
       });
-      expect(alert.mock.calls[0][1]).toBe(SIGN_OUT_UNKNOWN_MESSAGE);
+      expect(alert.mock.calls[0][1]).toBe(englishTranslator.t("common.signOutUnknown"));
       expect(alertButtons(alert).map((button) => button.text)).toEqual(["Cancel", "Sign out"]);
 
       await act(async () => {

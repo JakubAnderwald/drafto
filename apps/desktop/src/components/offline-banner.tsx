@@ -1,13 +1,15 @@
 import { View, Text, StyleSheet } from "react-native";
 import type { OfflineBannerVariant } from "@drafto/shared";
+import type { PlainNativeMessageKey } from "@drafto/shared/i18n/native";
 
 import { useAccessibilityAnnouncement } from "@/hooks/use-accessibility-announcement";
 import { useOfflineBannerState } from "@/hooks/use-offline-banner-state";
+import { useTranslation } from "@/hooks/use-translation";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
 
-const MESSAGES: Record<OfflineBannerVariant, string> = {
-  offline: "You are offline",
-  reconnected: "Back online — syncing...",
+const MESSAGES: Record<OfflineBannerVariant, PlainNativeMessageKey> = {
+  offline: "native.banner.offline",
+  reconnected: "native.banner.reconnected",
 };
 
 /**
@@ -27,7 +29,8 @@ const MESSAGES: Record<OfflineBannerVariant, string> = {
  */
 export function OfflineBanner() {
   const variant = useOfflineBannerState();
-  const message = variant ? MESSAGES[variant] : null;
+  const { t } = useTranslation();
+  const message = variant ? t(MESSAGES[variant]) : null;
   useAccessibilityAnnouncement(message);
   if (!message) return null;
 

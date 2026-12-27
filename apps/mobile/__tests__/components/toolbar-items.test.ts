@@ -1,12 +1,11 @@
 import type { ArgsToolbarCB, ToolbarItem } from "@10play/tentap-editor";
 import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
+import { toolbarLabel, translateToolbarItems } from "@drafto/shared/i18n/toolbar-labels";
 
 import {
   focusingToolbarItem,
   NOTE_HEADING_ITEMS,
   NOTE_TOOLBAR_ITEMS,
-  toolbarLabel,
-  translateToolbarItems,
 } from "@/components/editor/toolbar-items";
 
 interface ReadFs {

@@ -758,7 +758,10 @@ describe("AuthProvider — password recovery", () => {
     // Still "recovering" — the reset screen is what shows the message, so the
     // guard must keep the user there rather than bouncing them to login.
     expect(result.current.isRecovering).toBe(true);
-    expect(result.current.recoveryError).toBe("Email link is invalid or has expired");
+    expect(result.current.recoveryError).toEqual({
+      key: "native.mac.resetLinkFailed",
+      detail: "Email link is invalid or has expired",
+    });
   });
 
   it("leaves recovery mode when endRecovery is called", async () => {
