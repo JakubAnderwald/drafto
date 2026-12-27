@@ -1089,7 +1089,7 @@ The third lane ([ADR-0106](../adr/0106-factory-device-lane.md)), off by default.
 | `FACTORY_DEVICE_VOLUME`            | `$DRAFTO_BUILDS_VOLUME_DIR` or `/Volumes/DraftoFactory` | The volume for the build roots (`drafto-device-{android,ios}`), the lock and `drafto-device/` (AVD, Gradle home, keystore).                                                                                                                                    |
 | `FACTORY_DEVICE_BUILD_TIMEOUT_MIN` | `45`                                                    | Cap per build (Gradle or xcodebuild).                                                                                                                                                                                                                          |
 | `FACTORY_DEVICE_FLOW_TIMEOUT_MIN`  | `20`                                                    | Cap per Maestro flow.                                                                                                                                                                                                                                          |
-| `FACTORY_DEVICE_BOOT_TIMEOUT_MIN`  | `10`                                                    | Cap for the emulator or simulator to boot.                                                                                                                                                                                                                     |
+| `FACTORY_DEVICE_BOOT_TIMEOUT_MIN`  | `10`                                                    | Cap for the emulator or simulator to boot (the simulator boots twice a run, each under this cap).                                                                                                                                                              |
 | `FACTORY_DEVICE_RUN_MAX_MIN`       | `150`                                                   | Cap for a whole run. Housekeeping kills a run past it (`timeout`).                                                                                                                                                                                             |
 | `FACTORY_DEVICE_MAX_ATTEMPTS`      | `2`                                                     | Runs per commit. A run stopped for a reason that isn't the card's (head moved, PR closed, a beta build, memory pressure) gives its attempt back.                                                                                                               |
 | `FACTORY_DEVICE_MIN_FREE_GB`       | `25`                                                    | Free space the build volume needs before a run starts. The internal disk needs `FACTORY_MIN_FREE_DISK_GB` + 5 (the simulator's data lives there).                                                                                                              |
@@ -1163,7 +1163,7 @@ A path is relative to the app's data: `Documents/` or `Library/` on iOS, `files/
 
 **Sign-in failure lines.** `the lane's sign-in before this flow failed` is followed, when Maestro's debug output (`commands-(<flow>).json` under the step's `debug/`) has it, by `stopped at "<label>"` (or the command type and selector for an unlabelled step of Android's repo helper), and by `the app showed its login error` when the app's `login-error` was on screen. What each points at:
 
-- `"wait for Log In"`, `"wait for Log In after the restart"`: the app didn't come up on its login screen (a crash at launch, a slow simulator).
+- `"wait for Log In"`, `"wait for Log In after the restart"`: the app didn't come up on its login screen (a crash at launch, a slow simulator), or it came up in another language. The steps match English texts and the app follows the simulator's language, so check the failure screenshot: "Logowanie" instead of "Log In" means `bootSim`'s language step didn't take.
 - `"tap the email field"`, `"tap the password field"`, `"tap Log in"`: the element wasn't found; a renamed test ID, or something drawn over the form.
 - `"keyboard closed"`: the keyboard stayed up after three heading taps.
 - `"wait for Notebooks"` with `the app showed its login error`: the app's sign-in returned an error. The account, the dev project (a rate limit, say), an app defect, or text the lane typed wrong can each cause it. Without it, the sign-in didn't land in time or the save-password sheet stayed up.
@@ -1218,7 +1218,7 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
    printf '{"iosSimUdid":"%s"}\n' "$UDID" > logs/factory/device-config.json
    ```
 
-   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run.
+   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run. An erased simulator comes up in the Mac's language, so the lane then boots it once to set English (`AppleLanguages`, `AppleLocale`) and boots it again for the run; a step of that which fails is `failed:boot`.
 
 4. **The dedicated dev account.** Create an account on **dev** (`huhzactreblzcogqkbsd`, never prod) for the device lane alone, so a sign-out on a device never ends the browser lane's session, and approve it. Then:
 

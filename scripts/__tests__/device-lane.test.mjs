@@ -4951,6 +4951,49 @@ describe("scenario sessions", () => {
   });
 });
 
+describe("the simulator's boot", () => {
+  const simctl = () =>
+    h.calls
+      .filter((c) => path.basename(c.cmd) === "xcrun" && c.args[0] === "simctl")
+      .map((c) => c.args.slice(1));
+
+  it("erases it, sets it to English and boots it again before the install", async () => {
+    const { output } = await startAndSupervise();
+    const calls = simctl();
+    const erase = calls.findIndex((a) => a[0] === "erase");
+    const install = calls.findIndex((a) => a[0] === "install");
+    // The app follows the device's language, and an erased simulator has the
+    // Mac's; the lane's sign-in and the repo's flows match English texts.
+    assert.deepEqual(calls.slice(erase, install), [
+      ["erase", h.udid],
+      ["boot", h.udid],
+      ["bootstatus", h.udid, "-b"],
+      ["spawn", h.udid, "defaults", "write", "-g", "AppleLanguages", "-array", "en"],
+      ["spawn", h.udid, "defaults", "write", "-g", "AppleLocale", "en_US"],
+      ["shutdown", h.udid],
+      ["boot", h.udid],
+      ["bootstatus", h.udid, "-b"],
+    ]);
+    assert.equal(output.platforms.ios.verdict, "PASS");
+  });
+
+  for (const step of ["AppleLanguages", "AppleLocale", "shutdown"]) {
+    it(`a failed ${step} step is failed:boot, and nothing installs`, async () => {
+      let erased = false;
+      h.onRun = (cmd, args) => {
+        if (path.basename(cmd) !== "xcrun") return null;
+        if (args.includes("erase")) erased = true;
+        // The shutdown before the erase may fail (nothing is booted then).
+        return erased && args.includes(step) ? { code: 1, stdout: "", timedOut: false } : null;
+      };
+      const { output } = await startAndSupervise();
+      assert.equal(output.platforms.ios.state, "failed:boot");
+      assert.ok(!simctl().some((a) => a[0] === "install"));
+      assert.equal(callsOf("maestro").length, 0);
+    });
+  }
+});
+
 describe("media seeding", () => {
   const isAdb = (c, word) => path.basename(c.cmd) === "adb" && c.args.includes(word);
   const isXcrun = (c, word) => path.basename(c.cmd) === "xcrun" && c.args.includes(word);

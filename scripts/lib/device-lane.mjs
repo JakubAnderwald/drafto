@@ -1636,18 +1636,9 @@ export async function simState(ctx, udid) {
   return { exists: false, state: null };
 }
 
-/** shutdown (errors ignored) → erase → boot → bootstatus -b. simctl only. */
-export async function bootSim(ctx, udid) {
+/** `simctl boot`, then `bootstatus -b` until the simulator is up. */
+async function bootSimAndWait(ctx, udid) {
   const { bins, knobs } = ctx;
-  await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid]);
-  ctx.devices.simUdid = udid;
-  if (
-    (await quick(ctx, bins.xcrun, ["simctl", "erase", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
-    0
-  ) {
-    throw new PlatformError("failed:boot", "erase");
-  }
-  await ctx.checkpoint();
   if (
     (await quick(ctx, bins.xcrun, ["simctl", "boot", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
     0
@@ -1664,6 +1655,55 @@ export async function bootSim(ctx, udid) {
   });
   if (ready.code !== 0)
     throw new PlatformError(ready.timedOut ? "failed:boot-timeout" : "failed:boot");
+}
+
+/**
+ * The simulator's language and region, as `defaults write -g` arguments. An
+ * erased simulator comes up in the Mac's language (Polish on the Mac mini) and
+ * the app follows it, while the lane's sign-in and the repo's flows match
+ * English texts.
+ */
+const SIM_LANGUAGE_DEFAULTS = [
+  ["AppleLanguages", "-array", "en"],
+  ["AppleLocale", "en_US"],
+];
+
+/**
+ * shutdown (errors ignored) → erase → boot → English → shutdown → boot. simctl
+ * only. The language needs a booted simulator to be written and takes effect
+ * on the next boot, so there are two. A step that fails stops the platform
+ * here, rather than at every flow's sign-in.
+ */
+export async function bootSim(ctx, udid) {
+  const { bins } = ctx;
+  await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid]);
+  ctx.devices.simUdid = udid;
+  if (
+    (await quick(ctx, bins.xcrun, ["simctl", "erase", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
+    0
+  ) {
+    throw new PlatformError("failed:boot", "erase");
+  }
+  await ctx.checkpoint();
+  await bootSimAndWait(ctx, udid);
+  for (const args of SIM_LANGUAGE_DEFAULTS) {
+    const r = await quick(ctx, bins.xcrun, [
+      "simctl",
+      "spawn",
+      udid,
+      "defaults",
+      "write",
+      "-g",
+      ...args,
+    ]);
+    if (r.code !== 0) throw new PlatformError("failed:boot", "language");
+  }
+  const down = await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid], {
+    timeoutMs: 2 * MINUTE_MS,
+  });
+  if (down.code !== 0) throw new PlatformError("failed:boot", "shutdown");
+  await ctx.checkpoint();
+  await bootSimAndWait(ctx, udid);
 }
 
 /** Never throws. */
