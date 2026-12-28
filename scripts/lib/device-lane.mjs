@@ -2338,6 +2338,7 @@ async function signInBefore(ctx, { flow, root, account, nn, maestro, platform })
   return signInFailureLine({
     fs,
     file: path.join(root, LANGUAGE_CHECK_FLOW),
+    log: ctx.log,
     timedOut: r.timedOut,
     run: (file) =>
       maestro(

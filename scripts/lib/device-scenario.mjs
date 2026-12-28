@@ -806,6 +806,7 @@ function scenarioKit(
     const failure = await signInFailureLine({
       fs,
       file: path.join(dir, LANGUAGE_CHECK_FILE),
+      log: ctx.log,
       timedOut: signIn.timedOut,
       run: (file) =>
         maestroIn(`language-${attempt}`).run(file, lj, ll, epoch, { maxMs: LANGUAGE_CHECK_MS }),

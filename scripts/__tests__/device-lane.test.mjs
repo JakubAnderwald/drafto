@@ -99,12 +99,14 @@ import {
 import { parseAllDocuments } from "yaml";
 
 import {
+  LANGUAGE_CHECK_FILE,
   POLISH_TEXTS,
   SIGN_IN_FAILED,
   firstLanguageTag,
   languageNote,
   polishCheckYaml,
   setSimLanguage,
+  signInFailureLine,
 } from "../lib/device-language.mjs";
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
 import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
@@ -4363,6 +4365,26 @@ describe("scenario sessions", () => {
     assert.equal(row.failure, line);
   });
 
+  it("a session's failed sign-in keeps its failure line when the check can't be written", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    const inner = h.onRun;
+    h.onRun = async (cmd, args, opts) => {
+      const r = await inner(cmd, args, opts);
+      if (path.basename(cmd) !== "maestro") return r;
+      if (!args[3].endsWith(`helpers${path.sep}sign-in.yaml`)) return r;
+      // A directory in the check file's place: the write throws EISDIR.
+      mkdirSync(path.join(path.dirname(args[3]), "..", LANGUAGE_CHECK_FILE));
+      return { code: 1, stdout: "", timedOut: false };
+    };
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const row = output.platforms.ios.flows.find((f) => f.name.startsWith("scenario:"));
+    assert.equal(row.failure, SIGN_IN_FAILED);
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /language check skipped: its flow couldn't be written \(EISDIR\)/,
+    );
+  });
+
   it("a session's sign-in that timed out runs no language check", async () => {
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
     const inner = h.onRun;
@@ -4655,6 +4677,47 @@ describe("device language", () => {
       rmSync(tmp, { recursive: true, force: true });
       h = makeHarness();
     }
+  });
+
+  it("a check that can't be written costs only the check: the row and the later flows stay", async () => {
+    h.prView.files = ["02-create-notebook", "03-create-edit-note"].map((f) => ({
+      path: `apps/mobile/e2e/${f}.yaml`,
+    }));
+    withSim((base, args) => {
+      if (base !== "maestro" || !args[3].endsWith(SIGN_IN_PRELUDE)) return null;
+      // A directory in the check file's place: the write throws EISDIR.
+      mkdirSync(path.join(path.dirname(args[3]), LANGUAGE_CHECK_FILE), { recursive: true });
+      return failed;
+    });
+    const { output, runDir } = await startAndSupervise({ platforms: "ios" });
+    assert.equal(output.platforms.ios.state, "done");
+    assert.deepEqual(
+      output.platforms.ios.flows.slice(1).map((f) => [f.name, f.failure]),
+      [
+        ["02-create-notebook.yaml", SIGN_IN_FAILED],
+        ["03-create-edit-note.yaml", SIGN_IN_FAILED],
+      ],
+    );
+    assert.ok(!callsOf("maestro").some((c) => c.args[3].endsWith(LANGUAGE_CHECK_FLOW)));
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /language check skipped: its flow couldn't be written \(EISDIR\)/,
+    );
+  });
+
+  it("a stop during the check still ends the run", async () => {
+    await assert.rejects(
+      signInFailureLine({
+        fs: { writeFileSync: () => {} },
+        file: "/x/check.yaml",
+        run: async () => {
+          throw new Interrupt("stopped");
+        },
+        log: () => assert.fail("a stop is not a skipped check"),
+        timedOut: false,
+      }),
+      Interrupt,
+    );
   });
 
   it("a hung Maestro costs one flow timeout: no check after a timed-out sign-in, a short cap on the check", async () => {
