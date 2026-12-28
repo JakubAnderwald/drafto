@@ -4,6 +4,7 @@ import type {
   PlatformLimitRow,
   StoreRatingRow,
 } from "@/lib/metrics/rpc-schemas";
+import { storeRatingProblems, type StoreRatingProblem } from "@/lib/metrics/store-ratings";
 import type { MetricResult, ProductMetrics } from "@/lib/metrics/types";
 
 export interface UncheckedCheck {
@@ -27,10 +28,12 @@ export interface NeedsAttention {
   readoutStaleSince: string | null;
   /**
    * Fresh store readings (ADR 0118) whose average dropped by 0.2 or more since last week, or
-   * whose new reviews include a 1★ or 2★ one, in store order. A stale reading is left out: the
-   * table marks it, and last month's drop isn't news.
+   * whose new reviews include a 1★ or 2★ one, in store order. A stale reading's drop isn't
+   * news, so it is left out here and listed in `storeRatingProblems`.
    */
   storeRatings: StoreRatingRow[];
+  /** Stores whose ratings are out of date, never read or uncounted (ADR 0133). */
+  storeRatingProblems: StoreRatingProblem[];
   /** Checks that couldn't run, so "nothing needs attention" can't be claimed for them. */
   unchecked: UncheckedCheck[];
   /** True only when every check ran and found nothing. */
@@ -95,12 +98,16 @@ export function deriveNeedsAttention(
           .sort((a, b) => STORE_RANK[a.store] - STORE_RANK[b.store])
       : [];
 
+  const ratingProblems =
+    metrics.storeRatings.status === "ok" ? storeRatingProblems(metrics.storeRatings.data) : [];
+
   return {
     emptiedNotes,
     limits,
     hostedLimits,
     readoutStaleSince,
     storeRatings,
+    storeRatingProblems: ratingProblems,
     unchecked,
     isClear:
       unchecked.length === 0 &&
@@ -108,6 +115,7 @@ export function deriveNeedsAttention(
       limits.length === 0 &&
       hostedLimits.length === 0 &&
       readoutStaleSince === null &&
-      storeRatings.length === 0,
+      storeRatings.length === 0 &&
+      ratingProblems.length === 0,
   };
 }

@@ -117,7 +117,9 @@ describe("GET /api/cron/weekly-metrics against faked Supabase and Resend", () =>
     expect(text).toContain(
       "- Android: No ratings yet (0 ratings), — vs last week, 0 new reviews (7 d)",
     );
-    expect(text).toContain("- macOS: No reading yet");
+    expect(text).toContain(
+      "- macOS: No ratings yet (0 ratings), — vs last week, 0 new reviews (7 d)",
+    );
     expect(text.indexOf("APP STORE RATINGS")).toBeGreaterThan(text.indexOf("HEADLINE NUMBERS"));
     expect(text.indexOf("APP STORE RATINGS")).toBeLessThan(text.indexOf("PLATFORM LIMITS"));
     expect(text).toContain("All metrics: https://drafto.eu/admin/stats");

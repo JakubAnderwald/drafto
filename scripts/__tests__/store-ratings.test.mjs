@@ -336,7 +336,14 @@ describe("Play exports", () => {
   });
 });
 
-function playFetch({ failReviews = false, overview = true } = {}) {
+function playFetch({
+  failReviews = false,
+  overview = true,
+  reviewExports = true,
+  failExports = false,
+  newestOverview = "2026-12-01,eu.drafto.mobile,5,4.40\n2026-12-03,eu.drafto.mobile,NA,4.52\n",
+  overviewHeader = "Date,Package Name,Daily Average Rating,Total Average Rating",
+} = {}) {
   const now = NOW.getTime() / 1000;
   return async (url, init = {}) => {
     const u = new URL(url);
@@ -373,12 +380,10 @@ function playFetch({ failReviews = false, overview = true } = {}) {
       if (u.searchParams.get("alt") === "media") {
         const name = decodeURIComponent(u.pathname.split("/o/")[1]);
         if (name.endsWith("202612_overview.csv")) {
-          return new Response(
-            utf16(
-              "Date,Package Name,Daily Average Rating,Total Average Rating\n" +
-                "2026-12-01,eu.drafto.mobile,5,4.40\n2026-12-03,eu.drafto.mobile,NA,4.52\n",
-            ),
-          );
+          return new Response(utf16(`${overviewHeader}\n${newestOverview}`));
+        }
+        if (name.endsWith("202611_overview.csv")) {
+          return new Response(utf16(`${overviewHeader}\n2026-11-30,eu.drafto.mobile,5,4.30\n`));
         }
         if (name.startsWith("reviews/")) {
           const link = name.includes("202611") ? "https://play/r1" : "https://play/r2";
@@ -406,6 +411,8 @@ function playFetch({ failReviews = false, overview = true } = {}) {
         });
       }
       if (prefix === `reviews/reviews_${PKG}_`) {
+        if (failExports) return json({ error: { message: "denied" } }, 403);
+        if (!reviewExports) return json({});
         return json({
           items: [
             { name: `reviews/reviews_${PKG}_202611.csv` },
@@ -449,6 +456,62 @@ describe("Play sources", () => {
     });
     assert.equal(r.averageRating, null);
   });
+
+  test("no review export and no average means 0 ratings", async () => {
+    const r = await fetchPlayRatings({
+      bucket: BUCKET,
+      pkg: PKG,
+      token: "tok-gcs",
+      fetchImpl: playFetch({ overview: false, reviewExports: false }),
+    });
+    assert.deepEqual(r, { averageRating: null, ratingCount: 0 });
+  });
+
+  test("an average without a review export leaves the count unknown", async () => {
+    const r = await fetchPlayRatings({
+      bucket: BUCKET,
+      pkg: PKG,
+      token: "tok-gcs",
+      fetchImpl: playFetch({ reviewExports: false }),
+    });
+    assert.deepEqual(r, { averageRating: 4.52, ratingCount: null });
+  });
+
+  test("a newest overview with no rated row falls back to the month before", async () => {
+    for (const newestOverview of ["", "2026-12-01,eu.drafto.mobile,NA,NA\n"]) {
+      const r = await fetchPlayRatings({
+        bucket: BUCKET,
+        pkg: PKG,
+        token: "tok-gcs",
+        fetchImpl: playFetch({ reviewExports: false, newestOverview }),
+      });
+      assert.deepEqual(r, { averageRating: 4.3, ratingCount: null });
+    }
+  });
+
+  test("an overview without its average column is an error, not an unrated app", async () => {
+    await assert.rejects(
+      fetchPlayRatings({
+        bucket: BUCKET,
+        pkg: PKG,
+        token: "tok-gcs",
+        fetchImpl: playFetch({ overviewHeader: "Date,Package Name,Daily Average Rating,Renamed" }),
+      }),
+      /no Total Average Rating column/,
+    );
+  });
+
+  test("an export listing that fails is an error, never 0 ratings", async () => {
+    await assert.rejects(
+      fetchPlayRatings({
+        bucket: BUCKET,
+        pkg: PKG,
+        token: "tok-gcs",
+        fetchImpl: playFetch({ overview: false, failExports: true }),
+      }),
+      /Play export listing: HTTP 403/,
+    );
+  });
 });
 
 // ── run() ────────────────────────────────────────────────────────────────────
@@ -480,9 +543,9 @@ function setup({ mode = 0o600, extra = "" } = {}) {
   return { dir, envFile, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-function fullFetch({ failReviews = false, posts = [] } = {}) {
+function fullFetch({ failReviews = false, posts = [], play: playOptions = {} } = {}) {
   const apple = ascFetch();
-  const play = playFetch({ failReviews });
+  const play = playFetch({ failReviews, ...playOptions });
   return async (url, init = {}) => {
     const u = new URL(url);
     if (u.hostname === "example.test") {
@@ -552,6 +615,35 @@ describe("run", () => {
         newReviewCount: 2,
         lowestNewReviewStar: 2,
       });
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test("a new Android review the exports don't show yet leaves the count unknown", async () => {
+    const env = setup();
+    const posts = [];
+    try {
+      await run(
+        { envFile: env.envFile },
+        {
+          fetchImpl: fullFetch({ posts, play: { overview: false, reviewExports: false } }),
+          now: NOW,
+          sleep: noSleep,
+          sendEmail: () => ({ ok: true }),
+        },
+      );
+      const { readings } = JSON.parse(posts[0].init.body);
+      assert.deepEqual(
+        readings.find((x) => x.store === "android"),
+        {
+          store: "android",
+          averageRating: null,
+          ratingCount: null,
+          newReviewCount: 2,
+          lowestNewReviewStar: 2,
+        },
+      );
     } finally {
       env.cleanup();
     }

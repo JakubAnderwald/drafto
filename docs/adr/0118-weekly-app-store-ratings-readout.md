@@ -5,6 +5,8 @@
 - **Authors**: Jakub Anderwald (with Claude Code)
 - **Amends**: [0093](./0093-weekly-hosting-usage-readout.md) (a second weekly readout fed from outside the database, this time by a plain node job with no browser), [0075](./0075-product-metrics-as-service-role-sql-functions.md) (`metrics_store_ratings()`, another metric fed from outside the database)
 
+> **Amended by [ADR-0133](./0133-flag-store-ratings-that-could-not-be-read.md)** (2026-12-28): a reading is stale after 7 days 6 hours, Needs attention lists stale, never-read and uncounted stores, and an Android app with no reviews export and no average counts 0 ratings.
+
 ## Context
 
 Drafto ships on the App Store (iPhone and iPad), the Mac App Store and Google Play. Nothing in Drafto showed how the apps are rated, so a falling average or a 1★ review went unnoticed until someone opened App Store Connect or the Play Console by hand (#984).

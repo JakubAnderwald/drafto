@@ -204,10 +204,13 @@ function ratingCell(value) {
 
 /**
  * The Play average and count from the bucket's exports: { averageRating,
- * ratingCount }. The average is the newest row of the newest monthly ratings
- * overview ("Total Average Rating"); no export or no rows means no ratings yet
+ * ratingCount }. The average is the newest rated row across the monthly ratings
+ * overviews ("Total Average Rating"); none in any month means no ratings yet
  * (null). The count sums the rated rows of every monthly review export, deduped
- * by review link; with no review export it can't be determined (null).
+ * by review link. Google writes no review export for an app without reviews, so
+ * no counted rows and no average means 0 ratings. No counted rows beside an
+ * average means there are ratings the exports don't show: the count is unknown
+ * (null). A listing that fails throws, so an unreadable bucket is never a 0.
  */
 export async function fetchPlayRatings({ bucket, pkg, token, fetchImpl = fetch }) {
   const overviewRe = new RegExp(`^stats/ratings/ratings_${escapeRe(pkg)}_(\\d{6})_overview\\.csv$`);
@@ -216,9 +219,12 @@ export async function fetchPlayRatings({ bucket, pkg, token, fetchImpl = fetch }
     .filter((o) => o.month)
     .sort((a, b) => a.month.localeCompare(b.month));
   let averageRating = null;
-  const newest = overviews.at(-1);
-  if (newest) {
-    const rows = await downloadCsv({ bucket, name: newest.name, token, fetchImpl });
+  // Newest month first: early in a month its export can have no rated row yet.
+  for (let m = overviews.length - 1; m >= 0 && averageRating === null; m--) {
+    const rows = await downloadCsv({ bucket, name: overviews[m].name, token, fetchImpl });
+    if (rows.length > 0 && !("Total Average Rating" in rows[0])) {
+      throw new Error("Play ratings overview export has no Total Average Rating column");
+    }
     const dated = rows
       .map((r, i) => ({ r, i, t: Date.parse(r.Date ?? "") }))
       .sort((a, b) => (Number.isFinite(a.t) && Number.isFinite(b.t) ? a.t - b.t : a.i - b.i));
@@ -231,19 +237,16 @@ export async function fetchPlayRatings({ bucket, pkg, token, fetchImpl = fetch }
   const reviewFiles = (
     await listObjects({ bucket, prefix: `reviews/reviews_${pkg}_`, token, fetchImpl })
   ).filter((name) => reviewRe.test(name));
-  let ratingCount = null;
-  if (reviewFiles.length) {
-    const links = new Set();
-    let unlinked = 0;
-    for (const name of reviewFiles) {
-      for (const row of await downloadCsv({ bucket, name, token, fetchImpl })) {
-        if (ratingCell(row["Star Rating"]) === null) continue;
-        const link = String(row["Review Link"] ?? "").trim();
-        if (link) links.add(link);
-        else unlinked += 1;
-      }
+  const links = new Set();
+  let unlinked = 0;
+  for (const name of reviewFiles) {
+    for (const row of await downloadCsv({ bucket, name, token, fetchImpl })) {
+      if (ratingCell(row["Star Rating"]) === null) continue;
+      const link = String(row["Review Link"] ?? "").trim();
+      if (link) links.add(link);
+      else unlinked += 1;
     }
-    ratingCount = links.size + unlinked;
   }
-  return { averageRating, ratingCount };
+  const counted = links.size + unlinked;
+  return { averageRating, ratingCount: counted === 0 && averageRating !== null ? null : counted };
 }

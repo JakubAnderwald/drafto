@@ -122,8 +122,8 @@ export const METRIC_ROWS: Record<string, unknown[]> = {
       stale: false,
     },
   ],
-  // Store ratings (ADR 0118): iOS up 0.1 on last week, Android with no ratings yet, no macOS
-  // reading. Nothing here needs attention, so tests of other sections aren't affected.
+  // Store ratings (ADR 0118): iOS up 0.1 on last week, Android and macOS with no ratings
+  // yet. Nothing here needs attention, so tests of other sections aren't affected.
   metrics_store_ratings: [
     {
       store: "ios",
@@ -143,6 +143,22 @@ export const METRIC_ROWS: Record<string, unknown[]> = {
     },
     {
       store: "android",
+      average_rating: null,
+      rating_count: 0,
+      new_review_count: 0,
+      lowest_new_review_star: null,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: null,
+      previous_rating_count: null,
+      previous_captured_at: null,
+      rating_change: null,
+      rating_count_change: null,
+      stale: false,
+      rating_dropped: false,
+      low_star_review: false,
+    },
+    {
+      store: "macos",
       average_rating: null,
       rating_count: 0,
       new_review_count: 0,

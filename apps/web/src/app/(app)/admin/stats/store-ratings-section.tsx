@@ -41,7 +41,7 @@ function sourceCell(view: StoreRatingView) {
 
 /**
  * The weekly App Store, Google Play and Mac App Store ratings (ADR 0118): each store's
- * newest reading beside the previous week's. A reading more than 8 days old is marked stale.
+ * newest reading beside the previous week's. A reading a missed run left behind is marked stale.
  */
 export function StoreRatingsSection({ storeRatings }: StoreRatingsSectionProps) {
   return (
