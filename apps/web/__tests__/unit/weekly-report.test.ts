@@ -494,9 +494,12 @@ describe("buildWeeklyReport", () => {
         newReviews: "—",
       },
     ]);
-    // A stale reading's drop isn't flagged: the job hasn't run, the readout says so.
-    expect(report.needsAttention.storeRatings).toEqual([]);
-    expect(report.needsAttention.isClear).toBe(true);
+    // A stale reading's drop isn't flagged, only that it is out of date.
+    expect(report.needsAttention.storeRatings).toEqual([
+      "Android ratings not updated since 2026-11-22 18:00 UTC",
+      "macOS ratings have never been read",
+    ]);
+    expect(report.needsAttention.isClear).toBe(false);
   });
 
   it("flags a fresh rating drop and a low-star review, and says so in the subject", () => {
@@ -512,6 +515,7 @@ describe("buildWeeklyReport", () => {
             rating_dropped: true,
             low_star_review: true,
           }),
+          ratingRow({ store: "android" }),
           ratingRow({
             store: "macos",
             new_review_count: 1,
