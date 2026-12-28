@@ -1208,7 +1208,7 @@ platform :android do
     raw_rollout = options[:rollout].to_s.strip
     rollout = play_option { PlayRelease.parse_rollout(raw_rollout.empty? ? PLAY_PROMOTE_DEFAULT_ROLLOUT : raw_rollout) }
     dry_run = option_bool(options, :dry_run, false)
-    texts = approved_store_texts(options, platform: "android")
+    texts = approved_store_texts(options, platform: "android", version: package_json_version)
 
     # Before anything reaches Play: production must only ever get a build of
     # merged main, and Play's internal track serves the newest upload, which is

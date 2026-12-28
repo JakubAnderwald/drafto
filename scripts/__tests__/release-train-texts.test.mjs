@@ -185,6 +185,27 @@ describe("the text step before the approval", () => {
     }
   });
 
+  it("a card closed by one commit still gets the app another commit's PR names it for", async () => {
+    const w = world();
+    const state = bootState(w);
+    await toBuilt(w, state);
+    const card = state.train.cards[0];
+    const at = w.history.findIndex((c) => new RegExp(`closes #${card}\\b`, "i").test(c.body));
+    const all = w.history[at];
+    const only = (app) => all.files.filter((f) => f.startsWith(`apps/${app}/`));
+    // The card's one commit becomes a mobile commit that closes it; the rest of
+    // the range holds a desktop commit whose PR names it.
+    const other = w.history.find(
+      (c, i) => i !== at && c.files.some((f) => /^apps\/mobile/.test(f)),
+    );
+    all.files = only("mobile").length ? only("mobile") : ["apps/mobile/src/a.ts"];
+    other.files = ["apps/desktop/src/a.ts"];
+    other.body = `Refs #${card}`;
+    w.prs.set(other.sha, { number: 1, headRef: `factory/issue-${card}`, body: "" });
+    const { input } = await throughTexts(w, state);
+    assert.deepEqual(input.cards[0].platforms, PLATFORMS);
+  });
+
   it("a draft that is refused is tried again later, then the general text stands in", async () => {
     const w = world();
     const state = bootState(w);
@@ -412,6 +433,24 @@ describe("the approval", () => {
     assert.deepEqual(state.train.textsHeld, {});
   });
 
+  it("links that fail in turns can't hold the train for ever", async () => {
+    const { w, state, n } = await toReadyWithTexts();
+    const pair = ["https://drafto.eu/support", "https://drafto.eu/pl/pomoc"];
+    w.now += HOUR;
+    w.drag(n, "Approved");
+    let steps = 0;
+    while (!state.train.approval && steps < 12) {
+      w.links.delete(pair[(steps + 1) % 2]);
+      w.links.set(pair[steps % 2], 503);
+      await step(w, state, ON);
+      steps++;
+    }
+    assert.ok(state.train.approval, "approved in the end");
+    assert.ok(steps <= 7, `${steps} steps`);
+    assert.ok(Object.keys(state.train.textsHeld).length > 0, "the link's platforms are held");
+    assert.equal(state.train.textsHeld.android, undefined);
+  });
+
   it("a dead link holds the platforms that carry it, and is checked again", async () => {
     const { w, state, n } = await toReadyWithTexts();
     w.links.set("https://drafto.eu/pl/pomoc", 404);
@@ -595,6 +634,17 @@ describe("what the train reads and says again", () => {
     // A person's text stays, with the draft it is used instead of.
     assert.match(b, /iOS, Polish\*\* \(typed by hand in the store\)\n\n```text\nRęcznie\./);
     assert.match(b, /used instead of this draft[^\n]*\n\n```text\nNowe na ios two\./);
+  });
+
+  it("a pass that can't promote records no text as saved", async () => {
+    const { w, state, n } = await toReadyWithTexts();
+    w.drag(n, "Approved");
+    await settle(w, state, ON, { noRoot: true });
+    assert.ok(state.train.approval);
+    assert.deepEqual(state.savedTexts, normaliseTrainState({}).savedTexts);
+    assert.equal(w.written.size, 0);
+    assert.equal((await settle(w, state, ON)).action.op, "promote");
+    assert.ok(state.savedTexts.ios.length > 0);
   });
 
   it("a person's own store text stays theirs after a refused save", async () => {

@@ -857,9 +857,13 @@ Screenshots, review information, age rating, privacy answers and pricing stay ma
   submits. On Play this happens inside the release's own edit, so a refusal commits
   nothing.
 - **Refusing:** a "What's New" identical to the previous version's, a language nobody
-  approved, a store text that changed since the Release issue showed it, or a text that
-  reads back differently. The lane then fails with
+  approved, a store text that changed since the Release issue showed it, a text the
+  store turns down, or one that reads back differently. The lane then fails with
   `DRAFTO_RESULT {"platform":…,"textsRefused":[…]}` and submits nothing.
+- **After a Play commit** the lane reads the texts once more. A difference there comes
+  as `textsMismatch` in a successful result: the release is already out, so nothing is
+  undone and the train goes on. It comments on the Release issue; check the texts in
+  Play Console.
 - **App Store Connect locks the name, subtitle and privacy link** while either app is
   in review. The lane refuses only when it would have to change one of them.
 

@@ -421,10 +421,15 @@ module PlayRelease
     releases.select { |release| release.status == DRAFT }.map { |release| release_notes(release) }.reduce({}, :merge)
   end
 
-  # Refuses to replace a listing text or draft notes the Release issue didn't show.
+  # Refuses to replace a listing text or draft notes the Release issue didn't
+  # show, or to drop draft notes in a language nobody approved.
   def self.refuse_unseen_texts!(client, releases, approved)
     held = client.listings.to_h { |listing| [listing.language, listing_fields(listing)] }
-    draft_notes(releases).each { |language, text| (held[language] ||= {})["whatsNew"] = text }
+    notes = draft_notes(releases)
+    extra = notes.reject { |language, text| text.empty? || approved["locales"].key?(language) }.keys
+    raise StoreTexts::Refused, extra.map { |language| "the release draft has #{language} notes, and no texts were approved for it" } unless extra.empty?
+
+    notes.each { |language, text| (held[language] ||= {})["whatsNew"] = text }
     unseen = StoreTexts.unseen_changes(approved, held.slice(*approved["locales"].keys))
     raise StoreTexts::Refused, unseen unless unseen.empty?
   end

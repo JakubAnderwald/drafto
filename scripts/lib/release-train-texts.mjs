@@ -42,6 +42,9 @@ import {
 const MIN = 60_000;
 // Checks in a row a link that worked must fail before it counts as broken.
 const LINK_MISSES = 3;
+// The most steps in a row that links in doubt may hold the train. Links that
+// fail in turns would otherwise never reach LINK_MISSES.
+const LINK_DOUBT_STEPS = 6;
 // How many saved texts per platform a train remembers as its own.
 const SAVED_MAX = 20;
 const APP_OF = Object.freeze({ ios: "mobile", android: "mobile", macos: "desktop" });
@@ -65,6 +68,8 @@ export function emptyTexts() {
     links: {},
     // url → checks in a row that failed on a link not known to be broken.
     linkMisses: {},
+    // Steps in a row that ended with a link in doubt.
+    linkDoubts: 0,
     linksAt: null,
     shownHash: null,
     // True when the issue was dragged to Approved before it showed these texts.
@@ -100,11 +105,12 @@ export function textsForRecut(texts) {
 
 // The apps each issue number in <numbers> reaches, from the commits that close
 // it. A squash commit often doesn't name its card ("Refs #1", or nothing), so
-// when a card is left over, the commits' merged PRs are asked too: a PR names
-// its card in its body and its branch.
+// the merged PR of such a commit is asked: it names its card in its body and its
+// branch.
 async function appsByIssue(ctx, range, numbers) {
   const wanted = new Set(numbers);
   const out = new Map();
+  if (!wanted.size) return out;
   const add = (refs, apps) => {
     for (const n of refs) {
       if (wanted.has(n)) out.set(n, new Set([...(out.get(n) ?? []), ...apps]));
@@ -120,7 +126,6 @@ async function appsByIssue(ctx, range, numbers) {
     if (refs.some((n) => wanted.has(n))) add(refs, apps);
     else if (!isVersionBumpCommit(c)) unnamed.push({ sha: c.sha, apps });
   }
-  if ([...wanted].every((n) => out.has(n))) return out;
   for (const { sha, apps } of unnamed) {
     const pr = await ctx.deps.github.mergedPr(sha);
     if (!pr) continue;
@@ -225,10 +230,11 @@ async function refreshLinks(train, ctx, platforms) {
   if (settled && age < ctx.knobs.pollMin * MIN) return false;
   const checked = await Promise.all(urls.map(async (u) => [u, await ctx.deps.linkStatus(u)]));
   const links = {};
+  const patient = (texts.linkDoubts ?? 0) + 1 < LINK_DOUBT_STEPS;
   for (const [u, status] of checked) {
     const was = texts.links[u];
     const broken = was !== undefined && was !== 200;
-    if (status !== 200 && !broken && (misses[u] ?? 0) + 1 < LINK_MISSES) {
+    if (status !== 200 && !broken && patient && (misses[u] ?? 0) + 1 < LINK_MISSES) {
       misses[u] = (misses[u] ?? 0) + 1;
       if (was !== undefined) links[u] = was;
       ctx.log(`${u} ${status ? `answers ${status}` : "doesn't answer"}; checking it again`);
@@ -239,7 +245,9 @@ async function refreshLinks(train, ctx, platforms) {
   }
   texts.links = links;
   texts.linksAt = ctx.iso();
-  return urls.some((u) => misses[u]);
+  const inDoubt = urls.some((u) => misses[u]);
+  texts.linkDoubts = inDoubt ? (texts.linkDoubts ?? 0) + 1 : 0;
+  return inDoubt;
 }
 
 // Drafts that repeat the previous version's text, which was read only after

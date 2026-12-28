@@ -233,10 +233,21 @@ module StoreTexts
     end
   end
 
+  # Runs a write. App Store Connect turning a text down is a refusal: sending it
+  # again can't help. Spaceship raises other classes for a failed login, a rate
+  # limit and a server error, which stay errors, so the train tries again.
+  def self.refusing_rejections(locale)
+    yield
+  rescue StandardError => e
+    raise unless e.class.name == "Spaceship::UnexpectedResponse" && !e.message.start_with?("Temporary App Store Connect error")
+
+    raise Refused, "App Store Connect turned down the #{locale} texts: #{e.message.gsub(/\s+/, ' ').strip[0, 300]}"
+  end
+
   def self.save_localization(loc, locale, fields, mapping, log, create:)
     wanted = mapping.to_h { |field, attribute| [attribute, normalise(fields[field])] }
     if loc.nil?
-      create.call({ "locale" => locale }.merge(wanted))
+      refusing_rejections(locale) { create.call({ "locale" => locale }.merge(wanted)) }
       say(log, "Created #{locale}: #{mapping.keys.join(', ')}")
       return mapping.keys.map { |field| "#{locale} #{field}" }
     end
@@ -244,7 +255,7 @@ module StoreTexts
     differs = wanted.reject { |attribute, text| normalise(loc.public_send(READERS.fetch(attribute))) == text }
     return [] if differs.empty?
 
-    loc.update(attributes: differs)
+    refusing_rejections(locale) { loc.update(attributes: differs) }
     names = mapping.select { |_, attribute| differs.key?(attribute) }.keys
     say(log, "Changed #{locale}: #{names.join(', ')}")
     names.map { |field| "#{locale} #{field}" }
@@ -271,6 +282,6 @@ module StoreTexts
     log&.call(message)
   end
 
-  private_class_method :live_version, :current_app_info, :live_whats_new, :refuse_repeated_whats_new!, :save_app_level, :save_localization,
+  private_class_method :live_version, :current_app_info, :live_whats_new, :refuse_repeated_whats_new!, :save_app_level, :refusing_rejections, :save_localization,
                        :mismatches, :pick, :say
 end

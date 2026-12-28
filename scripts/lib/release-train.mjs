@@ -2352,7 +2352,8 @@ function storeAction(state, train, ctx, platform) {
   const held = texts && train.textsHeld?.[platform];
   const withTexts = () => {
     if (!texts || !train.approvedTexts?.[platform]) return {};
-    if (ctx.dryRun) return { texts: train.approvedTexts[platform].sha256 };
+    // Neither pass runs the lane, so neither writes or records anything.
+    if (ctx.dryRun || ctx.noRoot) return { texts: train.approvedTexts[platform].sha256 };
     noteSavedTexts(state, train, platform);
     return { texts: writeApproved(train, ctx, platform) };
   };

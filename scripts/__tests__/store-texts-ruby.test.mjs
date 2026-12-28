@@ -182,6 +182,25 @@ describe("StoreTexts.apple_save!", { skip }, () => {
     assert.deepEqual(r.calls, [["update", "en-US", ["whatsNew"]]], "the typed subtitle is kept");
   });
 
+  it("a text App Store Connect turns down is a refusal; other failures stay errors", () => {
+    const failing = (error) =>
+      ruby(
+        `v = editable\nv.get_app_store_version_localizations.first.define_singleton_method(:update) { |**_| raise ${error} }\nsave(v)`,
+        `module Spaceship
+  class UnexpectedResponse < StandardError; end
+  class TooManyRequestsError < StandardError; end
+end`,
+      ).error;
+    assert.match(
+      failing('Spaceship::UnexpectedResponse, "An attribute value is invalid. - no emoji"'),
+      /^StoreTexts::Refused: App Store Connect turned down the en-US texts: An attribute.*no emoji/,
+    );
+    assert.match(failing('Spaceship::TooManyRequestsError, "slow down"'), /^Spaceship::TooMany/);
+    assert.match(
+      failing('Spaceship::UnexpectedResponse, "Temporary App Store Connect error: {}"'),
+      /^Spaceship::UnexpectedResponse/,
+    );
+  });
   it("refuses a language nobody approved", () => {
     const r = ruby(
       `save(Version.new("1.11.0", "PREPARE_FOR_SUBMISSION", [Loc.new("en-US", V), Loc.new("de-DE", V)]))`,
@@ -379,6 +398,11 @@ describe("PlayRelease.promote with approved texts", { skip }, () => {
       "draft notes nobody was shown",
       `FakePlay.new([old_release, Rel.new(version_codes: ["111"], status: "draft", release_notes: [Note.new(language: "en-US", text: "Typed")])], [listing])`,
       /whatsNew was changed in the store/,
+    ],
+    [
+      "draft notes in a language nobody approved",
+      `FakePlay.new([old_release, Rel.new(version_codes: ["111"], status: "draft", release_notes: [Note.new(language: "de-DE", text: "Neu")])], [listing])`,
+      /release draft has de-DE notes/,
     ],
     [
       "a language nobody approved",
