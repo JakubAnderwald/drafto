@@ -1,5 +1,6 @@
 import { renderHook, act } from "@testing-library/react-native";
 import { Q } from "@nozbe/watermelondb";
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
 
 const mockUnsubscribe = jest.fn();
 
@@ -35,6 +36,9 @@ jest.mock("@/db", () => ({
   Note: {},
 }));
 
+let mockTranslator = englishNativeTranslator;
+jest.mock("@/hooks/use-translation", () => ({ useTranslation: () => mockTranslator }));
+
 // Must import after jest.mock
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const searchModule = require("@/hooks/use-search") as typeof import("@/hooks/use-search");
@@ -61,6 +65,7 @@ describe("useSearch", () => {
     jest.useFakeTimers();
     jest.clearAllMocks();
     mockObserve.mockReturnValue(fakeObservable([]));
+    mockTranslator = englishNativeTranslator;
   });
 
   afterEach(() => {
@@ -357,5 +362,49 @@ describe("useSearch", () => {
 
     advance(SEARCH_DEBOUNCE_MS);
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  describe("for the title an untitled note is shown with", () => {
+    const untitledCondition = Q.where("title", Q.oneOf(["Untitled", ""]));
+
+    it("adds the untitled notes in Polish", () => {
+      mockTranslator = nativeTranslator("pl");
+      renderHook(() => useSearch("BEZ TYTUŁU"));
+      advance(SEARCH_DEBOUNCE_MS);
+
+      expect(orConditions()).toHaveLength(4);
+      expect(orConditions()[3]).toEqual(untitledCondition);
+    });
+
+    it("adds nothing in Polish for any other text", () => {
+      mockTranslator = nativeTranslator("pl");
+      renderHook(() => useSearch("zakupy"));
+      advance(SEARCH_DEBOUNCE_MS);
+
+      expect(orConditions()).toHaveLength(3);
+    });
+
+    it("adds nothing in English", () => {
+      renderHook(() => useSearch("Bez tytułu"));
+      advance(SEARCH_DEBOUNCE_MS);
+
+      expect(orConditions()).toHaveLength(3);
+    });
+
+    it("searches again in the new language after a language change", () => {
+      const { rerender } = renderHook((props: { query: string }) => useSearch(props.query), {
+        initialProps: { query: "bez" },
+      });
+      advance(SEARCH_DEBOUNCE_MS);
+      expect(orConditions(0)).toHaveLength(3);
+
+      mockTranslator = nativeTranslator("pl");
+      rerender({ query: "bez" });
+      advance(SEARCH_DEBOUNCE_MS);
+
+      expect(mockQuery).toHaveBeenCalledTimes(2);
+      expect(orConditions(1)).toContainEqual(untitledCondition);
+      expect(mockUnsubscribe).toHaveBeenCalledTimes(1);
+    });
   });
 });
