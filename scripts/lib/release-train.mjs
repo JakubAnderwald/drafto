@@ -483,6 +483,8 @@ export function createGithub({ repo = REPO } = {}) {
       return {
         number: pr.number,
         headSha: pr.head?.sha ?? null,
+        headRef: pr.head?.ref ?? "",
+        body: pr.body ?? "",
         labels: (pr.labels ?? []).map((l) => l?.name).filter(Boolean),
       };
     },

@@ -4653,8 +4653,13 @@ describe("createGithub (gh calls, exec injected)", () => {
       assert.deepEqual(await gh.mergedPr("abc"), {
         number: 41,
         headSha: "def",
+        headRef: "",
+        body: "",
         labels: ["hosted-config-applied"],
       });
+      list = [pr({ head: { sha: "def", ref: "factory/issue-7" }, body: "Closes #7" })];
+      const named = await gh.mergedPr("abc");
+      assert.deepEqual([named.headRef, named.body], ["factory/issue-7", "Closes #7"]);
       assert.deepEqual(calls.at(-1), [
         "gh",
         "api",

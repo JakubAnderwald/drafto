@@ -163,6 +163,28 @@ describe("the text step before the approval", () => {
     assert.equal(input.previous.ios.en, "Old.");
   });
 
+  it("a card its squash commit doesn't close is found through the merged PR", async () => {
+    for (const pr of [
+      { headRef: "factory/issue-CARD", body: "" },
+      { headRef: "feat/x", body: "Closes #CARD" },
+    ]) {
+      const w = world();
+      const state = bootState(w);
+      await toBuilt(w, state);
+      const card = state.train.cards[0];
+      const named = (s) => s.replace("CARD", String(card));
+      for (const c of w.history) {
+        if (!new RegExp(`closes #${card}\\b`, "i").test(c.body)) continue;
+        c.body = c.body.replace(/closes #\d+/i, `Refs #${card}`);
+        w.prs.set(c.sha, { number: 1, headRef: named(pr.headRef), body: named(pr.body) });
+      }
+      const { input } = await throughTexts(w, state);
+      assert.deepEqual(input.cards, [
+        { title: "feat card", body: "What the card does.", platforms: PLATFORMS },
+      ]);
+    }
+  });
+
   it("a draft that is refused is tried again later, then the general text stands in", async () => {
     const w = world();
     const state = bootState(w);

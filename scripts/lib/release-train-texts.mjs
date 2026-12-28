@@ -98,22 +98,34 @@ export function textsForRecut(texts) {
 
 // ── The drafting input ──────────────────────────────────────────────────────
 
-// The store platforms each issue number in <numbers> reaches, from the commits
-// that reference it.
-function platformsByIssue(range, numbers) {
+// The apps each issue number in <numbers> reaches, from the commits that close
+// it. A squash commit often doesn't name its card ("Refs #1", or nothing), so
+// when a card is left over, the commits' merged PRs are asked too: a PR names
+// its card in its body and its branch.
+async function appsByIssue(ctx, range, numbers) {
   const wanted = new Set(numbers);
   const out = new Map();
+  const add = (refs, apps) => {
+    for (const n of refs) {
+      if (wanted.has(n)) out.set(n, new Set([...(out.get(n) ?? []), ...apps]));
+    }
+  };
+  const unnamed = [];
   for (const c of range.commits) {
     const apps = ["mobile", "desktop"].filter(
       (a) => range.inRange[a]?.has(c.sha) && trainPlatformTriggers(c.files ?? [], a).length > 0,
     );
     if (!apps.length) continue;
-    for (const n of extractIssueRefs(String(c.body ?? ""))) {
-      if (!wanted.has(n)) continue;
-      const set = out.get(n) ?? new Set();
-      for (const a of apps) set.add(a);
-      out.set(n, set);
-    }
+    const refs = extractIssueRefs(String(c.body ?? ""));
+    if (refs.some((n) => wanted.has(n))) add(refs, apps);
+    else if (!isVersionBumpCommit(c)) unnamed.push({ sha: c.sha, apps });
+  }
+  if ([...wanted].every((n) => out.has(n))) return out;
+  for (const { sha, apps } of unnamed) {
+    const pr = await ctx.deps.github.mergedPr(sha);
+    if (!pr) continue;
+    const branch = /^factory\/issue-(\d+)$/.exec(pr.headRef ?? "");
+    add([...extractIssueRefs(pr.body ?? ""), ...(branch ? [Number(branch[1])] : [])], apps);
   }
   return out;
 }
@@ -121,7 +133,7 @@ function platformsByIssue(range, numbers) {
 async function buildDraftInput(train, ctx, platforms, range) {
   // A support issue is a support fix below, whatever board column it is in.
   const numbers = (train.cards ?? []).filter((n) => !(train.supportIssues ?? []).includes(n));
-  const reach = platformsByIssue(range, numbers);
+  const reach = await appsByIssue(ctx, range, numbers);
   const cards = [];
   for (const n of numbers) {
     const apps = reach.get(n);
