@@ -113,7 +113,7 @@ ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `pl
 
 ## What is never translated
 
-- **Stored values.** A note without a title is stored as `Untitled` and displayed as "Bez tytułu". The default notebook is stored as `Notes`. Names and titles users wrote stay as they are. Search looks at the stored title on every platform, so searching for "Bez tytułu" finds no untitled notes.
+- **Stored values.** A note without a title is stored as `Untitled` and displayed as "Bez tytułu". The default notebook is stored as `Notes`. Names and titles users wrote stay as they are. Search matches the stored title, and adds the untitled notes when the query is part of "Bez tytułu" (`queryMatchesUntitled`, see [search](./search.md)).
 - **The confirmation word** `DELETE` when deleting an account.
 - **API and MCP responses**, and the messages that live tests or Sentry filters match on.
 

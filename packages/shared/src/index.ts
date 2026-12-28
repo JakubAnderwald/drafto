@@ -317,7 +317,9 @@ export { PUBLIC_PAGE_PATHS, publicPageUrl, publicPath } from "./i18n/public-page
 export type { PublicPageId } from "./i18n/public-pages";
 export {
   DEFAULT_NOTE_TITLE,
+  UNTITLED_STORED_TITLES,
   displayNoteTitle,
+  queryMatchesUntitled,
   toStoredTitle,
   toTitleInputValue,
 } from "./notes/note-title";
