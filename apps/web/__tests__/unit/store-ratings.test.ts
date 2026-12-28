@@ -3,6 +3,8 @@ import type { StoreRatingRow } from "@/lib/metrics/rpc-schemas";
 import {
   PLAY_CONSOLE_URL,
   storeRatingAttentionLine,
+  storeRatingProblemLine,
+  storeRatingProblems,
   storeRatingViews,
 } from "@/lib/metrics/store-ratings";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/store-links";
@@ -148,5 +150,27 @@ describe("storeRatingAttentionLine", () => {
     const lowOnly = { ...both, rating_dropped: false };
     expect(storeRatingAttentionLine(view, lowOnly)).toBe("iOS got a 1★ review");
     expect(storeRatingAttentionLine(view, row("ios"))).toBe("");
+  });
+});
+
+describe("storeRatingProblems (ADR 0133)", () => {
+  it("says which stores are out of date, never read or uncounted, in store order", () => {
+    const problems = storeRatingProblems([
+      row("macos", { rating_count: null }),
+      row("ios", { stale: true, rating_count: null }),
+    ]);
+    expect(problems.map(storeRatingProblemLine)).toEqual([
+      "iOS ratings not updated since 2026-11-15 19:00 UTC",
+      "Android ratings have never been read",
+      "macOS rating count couldn't be read",
+    ]);
+  });
+
+  it("finds none in fresh readings, 0 ratings included, or before the job is set up", () => {
+    const unrated = { average_rating: null, rating_count: 0 };
+    expect(
+      storeRatingProblems([row("ios"), row("android", unrated), row("macos", unrated)]),
+    ).toEqual([]);
+    expect(storeRatingProblems([])).toEqual([]);
   });
 });
