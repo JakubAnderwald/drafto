@@ -14,8 +14,8 @@ import { secureStoreAdapter } from "./secure-store-adapter";
 installCryptoRandom();
 installCryptoDigest();
 
-const supabaseUrl = Constants.expoConfig?.extra?.supabaseUrl as string;
-const supabaseAnonKey = Constants.expoConfig?.extra?.supabaseAnonKey as string;
+export const supabaseUrl = Constants.expoConfig?.extra?.supabaseUrl as string;
+export const supabaseAnonKey = Constants.expoConfig?.extra?.supabaseAnonKey as string;
 
 if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error(

@@ -67,6 +67,11 @@ function renderGuard() {
   );
 }
 
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn().mockResolvedValue(undefined),
+}));
+
 describe("RouteGuard", () => {
   beforeEach(() => {
     jest.clearAllMocks();

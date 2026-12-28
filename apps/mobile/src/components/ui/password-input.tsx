@@ -1,8 +1,8 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 import { Platform, Pressable, type TextInput } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { Input, type InputProps } from "@/components/ui/input";
 import { useTheme } from "@/providers/theme-provider";
 import { spacing } from "@/theme/tokens";
@@ -32,10 +32,11 @@ export const PasswordInput = forwardRef<TextInput, PasswordInputProps>(function 
   ref,
 ) {
   const { semantic } = useTheme();
+  const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const inputRef = useRef<TextInput | null>(null);
   const focused = useRef(false);
-  const label = visible ? PASSWORD_VISIBILITY_LABELS.hide : PASSWORD_VISIBILITY_LABELS.show;
+  const label = t(visible ? "auth.hidePassword" : "auth.showPassword");
 
   useImperativeHandle<TextInput | null, TextInput | null>(ref, () => inputRef.current, []);
 

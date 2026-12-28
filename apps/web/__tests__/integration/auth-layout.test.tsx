@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import AuthLayout from "@/app/(auth)/layout";
 
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/login",
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
+
 vi.mock("@/components/ui/theme-toggle", () => ({
   ThemeToggle: () => null,
 }));
@@ -23,5 +28,6 @@ describe("Auth layout", () => {
     );
     expect(screen.getByRole("link", { name: "Support" })).toHaveAttribute("href", "/support");
     expect(screen.getByText("form")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Polski" })).toBeInTheDocument();
   });
 });

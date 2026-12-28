@@ -1,0 +1,98 @@
+diff --git a/lib/commonjs/RichText/Toolbar/EditLinkBar.js b/lib/commonjs/RichText/Toolbar/EditLinkBar.js
+index 4e0c9a8..3c62f6d 100644
+--- a/lib/commonjs/RichText/Toolbar/EditLinkBar.js
++++ b/lib/commonjs/RichText/Toolbar/EditLinkBar.js
+@@ -34,7 +34,7 @@ const EditLinkBar = ({
+       onPress: onLinkIconClick,
+       style: [theme.toolbar.toolbarButton, linkBarTheme.linkToolbarButton],
+       accessibilityRole: "button",
+-      accessibilityLabel: "Close link",
++      accessibilityLabel: linkBarTheme.closeButtonLabel ?? 'Close link',
+       children: /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.View, {
+         style: [theme.toolbar.iconWrapper, theme.toolbar.iconWrapperActive],
+         children: /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Image, {
+@@ -62,7 +62,7 @@ const EditLinkBar = ({
+       accessibilityRole: "button",
+       children: /*#__PURE__*/(0, _jsxRuntime.jsx)(_reactNative.Text, {
+         style: linkBarTheme.doneButtonText,
+-        children: "Insert"
++        children: linkBarTheme.doneButtonLabel ?? 'Insert'
+       })
+     })]
+   });
+diff --git a/lib/module/RichText/Toolbar/EditLinkBar.js b/lib/module/RichText/Toolbar/EditLinkBar.js
+index 4f6d2c0..290a31a 100644
+--- a/lib/module/RichText/Toolbar/EditLinkBar.js
++++ b/lib/module/RichText/Toolbar/EditLinkBar.js
+@@ -28,7 +28,7 @@ export const EditLinkBar = ({
+       onPress: onLinkIconClick,
+       style: [theme.toolbar.toolbarButton, linkBarTheme.linkToolbarButton],
+       accessibilityRole: "button",
+-      accessibilityLabel: "Close link",
++      accessibilityLabel: linkBarTheme.closeButtonLabel ?? 'Close link',
+       children: /*#__PURE__*/_jsx(View, {
+         style: [theme.toolbar.iconWrapper, theme.toolbar.iconWrapperActive],
+         children: /*#__PURE__*/_jsx(Image, {
+@@ -56,7 +56,7 @@ export const EditLinkBar = ({
+       accessibilityRole: "button",
+       children: /*#__PURE__*/_jsx(Text, {
+         style: linkBarTheme.doneButtonText,
+-        children: "Insert"
++        children: linkBarTheme.doneButtonLabel ?? 'Insert'
+       })
+     })]
+   });
+diff --git a/lib/typescript/src/types/Theme.d.ts b/lib/typescript/src/types/Theme.d.ts
+index 5886c8e..3a3e966 100644
+--- a/lib/typescript/src/types/Theme.d.ts
++++ b/lib/typescript/src/types/Theme.d.ts
+@@ -28,6 +28,10 @@ export type LinkBarTheme = {
+     placeholderTextColor?: ColorValue;
+     /** Placeholder shown in the empty link input. */
+     hintText?: string;
++    /** Text of the button that applies the link, defaults to 'Insert'. */
++    doneButtonLabel?: string;
++    /** Accessibility label of the button that closes the bar, defaults to 'Close link'. */
++    closeButtonLabel?: string;
+     doneButton: StyleProp<ViewStyle>;
+     doneButtonText: StyleProp<TextStyle>;
+     linkToolbarButton: StyleProp<ViewStyle>;
+diff --git a/src/RichText/Toolbar/EditLinkBar.tsx b/src/RichText/Toolbar/EditLinkBar.tsx
+index 479c2c0..4b324c5 100644
+--- a/src/RichText/Toolbar/EditLinkBar.tsx
++++ b/src/RichText/Toolbar/EditLinkBar.tsx
+@@ -39,7 +39,7 @@ export const EditLinkBar = ({
+         onPress={onLinkIconClick}
+         style={[theme.toolbar.toolbarButton, linkBarTheme.linkToolbarButton]}
+         accessibilityRole="button"
+-        accessibilityLabel="Close link"
++        accessibilityLabel={linkBarTheme.closeButtonLabel ?? 'Close link'}
+       >
+         <View
+           style={[theme.toolbar.iconWrapper, theme.toolbar.iconWrapperActive]}
+@@ -70,7 +70,9 @@ export const EditLinkBar = ({
+         onPress={submit}
+         accessibilityRole="button"
+       >
+-        <Text style={linkBarTheme.doneButtonText}>Insert</Text>
++        <Text style={linkBarTheme.doneButtonText}>
++          {linkBarTheme.doneButtonLabel ?? 'Insert'}
++        </Text>
+       </TouchableOpacity>
+     </View>
+   );
+diff --git a/src/types/Theme.ts b/src/types/Theme.ts
+index 8f5f2ae..ac4d052 100644
+--- a/src/types/Theme.ts
++++ b/src/types/Theme.ts
+@@ -37,6 +37,10 @@ export type LinkBarTheme = {
+   placeholderTextColor?: ColorValue;
+   /** Placeholder shown in the empty link input. */
+   hintText?: string;
++  /** Text of the button that applies the link, defaults to 'Insert'. */
++  doneButtonLabel?: string;
++  /** Accessibility label of the button that closes the bar, defaults to 'Close link'. */
++  closeButtonLabel?: string;
+   doneButton: StyleProp<ViewStyle>;
+   doneButtonText: StyleProp<TextStyle>;
+   linkToolbarButton: StyleProp<ViewStyle>;

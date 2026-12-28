@@ -1,7 +1,7 @@
 import React from "react";
 import type { EditorBridge } from "@10play/tentap-editor";
 
-import { render, act } from "../../helpers/test-utils";
+import { render, act, setMacLanguages } from "../../helpers/test-utils";
 import { NoteEditor } from "@/components/editor/note-editor";
 
 const mockRichText = jest.fn();
@@ -15,7 +15,8 @@ jest.mock("@10play/tentap-editor", () => ({
     mockToolbar(props);
     return null;
   },
-  DEFAULT_TOOLBAR_ITEMS: [],
+  DEFAULT_TOOLBAR_ITEMS: [{ label: "Bold" }],
+  HEADING_ITEMS: [{ label: "Close headings" }, { label: "Heading 2" }],
 }));
 
 const mockPage: { current: { ready: boolean; webViewProps: Record<string, unknown> } } = {
@@ -54,6 +55,21 @@ describe("NoteEditor (desktop)", () => {
     // installs the image max-width, blockquote, task list and placeholder CSS.
     expect(props).not.toHaveProperty("injectedJavaScript");
     expect(props.exclusivelyUseCustomOnMessage).toBe(false);
+  });
+
+  it("labels the toolbar's buttons in Polish on a Polish Mac", () => {
+    setMacLanguages("pl-PL");
+    render(<NoteEditor editor={{} as EditorBridge} />);
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(mockToolbar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        items: [{ label: "Pogrubienie" }],
+        headingItems: [{ label: "Zamknij nagłówki" }, { label: "Nagłówek 2" }],
+      }),
+    );
   });
 
   it("lets the WebView load cached attachment files, and nothing more (ADR-0086)", () => {

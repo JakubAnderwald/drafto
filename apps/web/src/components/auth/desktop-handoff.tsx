@@ -7,53 +7,11 @@ import {
   type DesktopDeepLink,
   type DesktopFlow,
 } from "@/lib/auth/desktop-deep-link";
+import { useTranslation } from "@/hooks/use-translation";
 import { isMacDesktop } from "@/lib/auth/is-mac-desktop";
-
-interface HandoffCopy {
-  successTitle: string;
-  successBody: string;
-  /** Shown instead of the success copy on a device that cannot run the Mac app. */
-  notMacTitle: string;
-  notMacBody: string;
-  errorTitle: string;
-  errorMessage: string;
-  errorHint: string;
-  emptyTitle: string;
-  emptyBody: string;
-}
 
 // Fixed copy only: Supabase's error text is never rendered, because the URL is
 // attacker-controlled and would let anyone put words on drafto.eu.
-const COPY: Record<DesktopFlow, HandoffCopy> = {
-  callback: {
-    // The app has not exchanged the code yet, so this must not claim success.
-    successTitle: "Finishing sign-in in Drafto",
-    successBody: "Return to Drafto to finish signing in. You can close this tab.",
-    notMacTitle: "Finishing sign-in in Drafto",
-    notMacBody:
-      "Signing in finishes in the Drafto Mac app. Return to the Mac where you started signing in.",
-    errorTitle: "Couldn't sign in",
-    errorMessage: "Sign-in was cancelled or didn't finish.",
-    errorHint: "Go back to Drafto and try again.",
-    emptyTitle: "Nothing to sign in with",
-    emptyBody:
-      "This page finishes signing in to the Drafto Mac app. Start signing in from the app.",
-  },
-  recovery: {
-    successTitle: "Opening Drafto to reset your password",
-    successBody:
-      "Set your new password in the Drafto app. This link only works on the Mac where you asked for the reset. You can close this tab.",
-    notMacTitle: "Open this link on your Mac",
-    notMacBody:
-      "This password reset link only works on the Mac where you asked for the reset. Open the email on that Mac and click the link there.",
-    errorTitle: "Couldn't reset your password",
-    errorMessage: "This reset link has expired or was already used.",
-    errorHint: "Request a new link from the Drafto app on your Mac.",
-    emptyTitle: "This reset link is incomplete",
-    emptyBody:
-      "Open the link from your password reset email on the Mac where you asked for the reset.",
-  },
-};
 
 interface Handoff {
   link: DesktopDeepLink;
@@ -69,6 +27,7 @@ interface Handoff {
  * exchange the code itself.
  */
 export function DesktopHandoff({ flow }: { flow: DesktopFlow }) {
+  const { t } = useTranslation();
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   // Strict Mode runs effects twice; the second run would read the already-cleared
   // URL and overwrite the link, so the hand-off happens exactly once.
@@ -92,12 +51,10 @@ export function DesktopHandoff({ flow }: { flow: DesktopFlow }) {
     }
   }, [flow]);
 
-  const copy = COPY[flow];
-
   if (!handoff) {
     return (
       <div data-testid="desktop-handoff" data-state="pending" className="text-center">
-        <h1 className="text-fg text-xl font-semibold">Opening Drafto…</h1>
+        <h1 className="text-fg text-xl font-semibold">{t("handoff.pending")}</h1>
       </div>
     );
   }
@@ -111,7 +68,7 @@ export function DesktopHandoff({ flow }: { flow: DesktopFlow }) {
       data-testid="open-drafto-link"
       className={buttonClassName({ className: "mt-6" })}
     >
-      Open Drafto
+      {t("handoff.open")}
     </a>
   );
 
@@ -119,35 +76,33 @@ export function DesktopHandoff({ flow }: { flow: DesktopFlow }) {
     <div data-testid="desktop-handoff" data-state={state} className="text-center">
       {state === "success" && (
         <>
-          <h1 className="text-fg text-xl font-semibold">{copy.successTitle}</h1>
-          <p className="text-fg-muted mt-3 text-sm">{copy.successBody}</p>
+          <h1 className="text-fg text-xl font-semibold">{t(`handoff.${flow}.successTitle`)}</h1>
+          <p className="text-fg-muted mt-3 text-sm">{t(`handoff.${flow}.successBody`)}</p>
           {openButton}
-          <p className="text-fg-subtle mt-3 text-xs">
-            Drafto didn&apos;t open? Use the button above.
-          </p>
+          <p className="text-fg-subtle mt-3 text-xs">{t("handoff.fallback")}</p>
         </>
       )}
       {state === "not-mac" && (
         <>
-          <h1 className="text-fg text-xl font-semibold">{copy.notMacTitle}</h1>
-          <p className="text-fg-muted mt-3 text-sm">{copy.notMacBody}</p>
+          <h1 className="text-fg text-xl font-semibold">{t(`handoff.${flow}.notMacTitle`)}</h1>
+          <p className="text-fg-muted mt-3 text-sm">{t(`handoff.${flow}.notMacBody`)}</p>
           {openButton}
         </>
       )}
       {state === "error" && (
         <>
-          <h1 className="text-fg text-xl font-semibold">{copy.errorTitle}</h1>
+          <h1 className="text-fg text-xl font-semibold">{t(`handoff.${flow}.errorTitle`)}</h1>
           <p className="text-error mt-3 text-sm" role="alert">
-            {copy.errorMessage}
+            {t(`handoff.${flow}.errorMessage`)}
           </p>
-          <p className="text-fg-muted mt-2 text-sm">{copy.errorHint}</p>
+          <p className="text-fg-muted mt-2 text-sm">{t(`handoff.${flow}.errorHint`)}</p>
           {openButton}
         </>
       )}
       {state === "empty" && (
         <>
-          <h1 className="text-fg text-xl font-semibold">{copy.emptyTitle}</h1>
-          <p className="text-fg-muted mt-3 text-sm">{copy.emptyBody}</p>
+          <h1 className="text-fg text-xl font-semibold">{t(`handoff.${flow}.emptyTitle`)}</h1>
+          <p className="text-fg-muted mt-3 text-sm">{t(`handoff.${flow}.emptyBody`)}</p>
         </>
       )}
     </div>

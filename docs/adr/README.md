@@ -151,3 +151,12 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0119](./0119-mobile-wide-window-layout-and-ios-sdk-floor.md)                  | Mobile Wide-Window Layout and the iOS 27.1 SDK Floor for iPhone Duo             | Accepted           | 2026-12-12 |
 | [0120](./0120-released-is-the-last-board-column.md)                            | Released Is the Last Board Column (Done Retired)                                | Accepted           | 2026-12-13 |
 | [0121](./0121-approved-train-cards-move-to-releasing.md)                       | An Approved Release Train's Cards Move to Releasing                             | Accepted           | 2026-12-13 |
+| [0123](./0123-signed-out-unknown-paths-get-a-404-from-middleware.md)           | Signed-Out Requests for Unknown Paths Get a 404 from the Middleware             | Accepted           | 2026-12-21 |
+| [0124](./0124-stable-claude-copy-is-a-whole-app-bundle.md)                     | The Stable Claude Copy Is a Whole App Bundle                                    | Accepted           | 2026-12-22 |
+| [0125](./0125-shared-i18n-catalogue.md)                                        | One Shared, Typed Message Catalogue for English and Polish                      | Accepted           | 2026-12-22 |
+| [0126](./0126-reply-to-close-support-escalations.md)                           | Close Support Escalations by Replying, and Self-Updating Support Agent          | Accepted           | 2026-12-23 |
+| [0127](./0127-polish-public-urls-and-saved-language.md)                        | Polish Public Pages Have Their Own URLs, and Accounts Remember Their Language   | Accepted           | 2026-12-23 |
+| [0128](./0128-train-accepts-pr-hosted-config-label.md)                         | The Release Train Accepts the PRs' Own Hosted-Config Label                      | Accepted           | 2026-12-25 |
+| [0129](./0129-watchdog-alerts-sooner-on-a-dialog.md)                           | The Tick Watchdog Alerts Sooner When a macOS Dialog Is Up                       | Accepted           | 2026-12-25 |
+| [0130](./0130-native-app-language-choice.md)                                   | iOS and Android Follow the Device's Language, and Send a Choice to the Account  | Accepted           | 2026-12-26 |
+| [0131](./0131-macos-app-language.md)                                           | macOS Follows the Mac's Language, and Its Menu Bar Is Titled from the Catalogue | Accepted           | 2026-12-26 |

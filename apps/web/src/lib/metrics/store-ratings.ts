@@ -35,7 +35,7 @@ export interface StoreRatingView {
   attention: boolean;
 }
 
-/** The Play Console's start page: the public listing isn't live while `GOOGLE_PLAY_PUBLIC` is false. */
+/** The Play Console's start page, linked while `GOOGLE_PLAY_PUBLIC` is false and there is no listing. */
 export const PLAY_CONSOLE_URL = "https://play.google.com/console";
 
 interface StoreSource {

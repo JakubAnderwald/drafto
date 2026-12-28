@@ -3,6 +3,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppMenu } from "@/components/layout/app-menu";
 
+// The version line reads the commit through `@/env`; each case sets it on this object.
+const mockEnv = vi.hoisted(() => ({
+  NEXT_PUBLIC_SUPABASE_URL: "https://test.supabase.co",
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-key",
+  NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA: undefined as string | undefined,
+}));
+vi.mock("@/env", () => ({ env: mockEnv }));
+
 // Mock next/navigation
 const mockPush = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -39,6 +47,38 @@ describe("AppMenu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     logoutSteps.length = 0;
+    mockEnv.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA = undefined;
+  });
+
+  it("shows the first 7 characters of the commit as the version when the SHA is set", async () => {
+    mockEnv.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA = "abc1234def5678abc1234def5678abc1234def56";
+    const user = userEvent.setup();
+    render(
+      <AppMenu
+        onImportEvernote={mockOnImportEvernote}
+        onImportTickTick={mockOnImportTickTick}
+        onExportEvernote={mockOnExportEvernote}
+      />,
+    );
+
+    await user.click(screen.getByTestId("app-menu-trigger"));
+
+    expect(screen.getByTestId("app-version").textContent).toBe("v.abc1234");
+  });
+
+  it("shows v.dev as the version when the SHA is unset", async () => {
+    const user = userEvent.setup();
+    render(
+      <AppMenu
+        onImportEvernote={mockOnImportEvernote}
+        onImportTickTick={mockOnImportTickTick}
+        onExportEvernote={mockOnExportEvernote}
+      />,
+    );
+
+    await user.click(screen.getByTestId("app-menu-trigger"));
+
+    expect(screen.getByTestId("app-version").textContent).toBe("v.dev");
   });
 
   it("renders the menu trigger and theme toggle", () => {

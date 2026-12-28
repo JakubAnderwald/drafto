@@ -9,6 +9,7 @@ import {
   type StorageUsageTone,
 } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useContentUsage, useStorageUsage } from "@/hooks/use-storage-usage";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
@@ -34,6 +35,7 @@ function ContentUsageLine({
   usage: StorageUsageReading | null;
   styles: Styles;
 }) {
+  const i18n = useTranslation();
   if (!usage) return null;
   const tone = storageUsageTone(usage);
   return (
@@ -45,7 +47,7 @@ function ContentUsageLine({
       ]}
       testID="content-usage"
     >
-      {formatContentUsage(usage.usedBytes, usage.quotaBytes)}
+      {formatContentUsage(usage.usedBytes, usage.quotaBytes, i18n)}
     </Text>
   );
 }
@@ -62,20 +64,23 @@ export function StorageUsage() {
   const { usage, loading } = useStorageUsage(refreshKey);
   const { usage: contentUsage } = useContentUsage(refreshKey);
   const { semantic } = useTheme();
+  const i18n = useTranslation();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
   if (!usage) {
     return (
       <View style={styles.container} testID="storage-usage">
         <Text style={styles.quiet}>
-          {loading ? "Checking storage…" : "Storage usage is unavailable right now."}
+          {i18n.t(
+            loading ? "native.settings.storageLoading" : "native.settings.storageUnavailable",
+          )}
         </Text>
         <ContentUsageLine usage={contentUsage} styles={styles} />
       </View>
     );
   }
 
-  const label = formatStorageUsage(usage.usedBytes, usage.quotaBytes);
+  const label = formatStorageUsage(usage.usedBytes, usage.quotaBytes, i18n);
   const ratio = storageUsageRatio(usage);
   const tone = storageUsageTone(usage);
   const filled = ratio === null ? null : Math.min(Math.max(ratio, 0), 1);
@@ -95,7 +100,7 @@ export function StorageUsage() {
         <View
           style={styles.track}
           accessibilityRole="progressbar"
-          accessibilityLabel="Storage used"
+          accessibilityLabel={i18n.t("usage.storageProgress")}
           accessibilityValue={{ min: 0, max: 100, now: Math.round(filled * 100) }}
           testID="storage-usage-bar"
         >

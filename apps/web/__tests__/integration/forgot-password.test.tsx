@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import { AUTH_RATE_LIMITED_MESSAGE, INVALID_EMAIL_MESSAGE } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -84,7 +84,9 @@ describe("Forgot password page", () => {
     await user.type(screen.getByLabelText("Email"), "test@example.com");
     await user.click(screen.getByRole("button", { name: "Send reset link" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(AUTH_RATE_LIMITED_MESSAGE);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      englishTranslator.t("auth.rateLimited"),
+    );
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Forgot Password");
   });
 
@@ -100,7 +102,7 @@ describe("Forgot password page", () => {
     expect(mockResetPassword).not.toHaveBeenCalled();
     const email = screen.getByLabelText("Email");
     expect(screen.getByTestId("forgot-password-email-error")).toHaveTextContent(
-      INVALID_EMAIL_MESSAGE,
+      englishTranslator.t("auth.emailInvalid"),
     );
     expect(email).toHaveAttribute("aria-invalid", "true");
     expect(email).toHaveFocus();
@@ -122,7 +124,7 @@ describe("Forgot password page", () => {
     await user.click(screen.getByRole("button", { name: "Send reset link" }));
 
     expect(await screen.findByTestId("forgot-password-email-error")).toHaveTextContent(
-      INVALID_EMAIL_MESSAGE,
+      englishTranslator.t("auth.emailInvalid"),
     );
     // The inline error is the only alert: no top banner.
     expect(screen.getAllByRole("alert")).toEqual([

@@ -153,6 +153,19 @@ jest.mock("react-native-svg", () => {
   };
 });
 
+// NSUserDefaults, on a Mac set to English. `Settings.set` keeps the values a test stores until the
+// next test.
+const { Settings } = require("react-native");
+const englishMac = { AppleLanguages: ["en-US"] };
+let mockUserDefaults = { ...englishMac };
+Settings.get = jest.fn((key) => mockUserDefaults[key]);
+Settings.set = jest.fn((values) => {
+  mockUserDefaults = { ...mockUserDefaults, ...values };
+});
+beforeEach(() => {
+  mockUserDefaults = { ...englishMac };
+});
+
 // The react-native preset's TextInput mock leaves out setSelection, which the
 // real component has (the find bar puts the caret back after Return)
 const { TextInput } = require("react-native");

@@ -1,22 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  AUTH_GENERIC_ERROR_MESSAGE,
-  AUTH_RATE_LIMITED_MESSAGE,
-  EMAIL_NOT_CONFIRMED_MESSAGE,
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_CREDENTIALS_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  PASSWORD_REQUIRED_MESSAGE,
-  PASSWORD_TOO_SHORT_MESSAGE,
-  USER_ALREADY_EXISTS_MESSAGE,
-  WEAK_PASSWORD_MESSAGE,
   describeAuthError,
   hasFieldErrors,
   isValidEmail,
   oauthQueryParams,
   validateCredentials,
   validateEmailField,
+  englishTranslator,
+  MIN_PASSWORD_LENGTH,
 } from "../src/index";
 
 describe("isValidEmail (PrimeTestLab 11035 M-02)", () => {
@@ -59,13 +51,13 @@ describe("isValidEmail (PrimeTestLab 11035 M-02)", () => {
 
 describe("validateEmailField", () => {
   it("asks for an address when the field is empty, with the copy flow 06 asserts", () => {
-    expect(validateEmailField("  ")).toBe(EMAIL_REQUIRED_MESSAGE);
-    expect(EMAIL_REQUIRED_MESSAGE).toBe("Please enter your email address.");
+    expect(validateEmailField("  ")).toBe(englishTranslator.t("auth.emailRequired"));
+    expect(englishTranslator.t("auth.emailRequired")).toBe("Please enter your email address.");
   });
 
   it("explains a malformed address with an example", () => {
-    expect(validateEmailField("planner.com")).toBe(INVALID_EMAIL_MESSAGE);
-    expect(INVALID_EMAIL_MESSAGE).toContain("name@example.com");
+    expect(validateEmailField("planner.com")).toBe(englishTranslator.t("auth.emailInvalid"));
+    expect(englishTranslator.t("auth.emailInvalid")).toContain("name@example.com");
   });
 
   it("passes a valid address", () => {
@@ -78,16 +70,16 @@ describe("validateCredentials (PrimeTestLab 11035 M-02)", () => {
     const errors = validateCredentials({ email: "planner.com", password: "abc" }, "signup");
 
     expect(errors).toEqual({
-      email: INVALID_EMAIL_MESSAGE,
-      password: PASSWORD_TOO_SHORT_MESSAGE,
+      email: englishTranslator.t("auth.emailInvalid"),
+      password: englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
     });
     expect(hasFieldErrors(errors)).toBe(true);
   });
 
   it("asks for both fields when the form is empty", () => {
     expect(validateCredentials({ email: "", password: "" }, "signup")).toEqual({
-      email: EMAIL_REQUIRED_MESSAGE,
-      password: PASSWORD_REQUIRED_MESSAGE,
+      email: englishTranslator.t("auth.emailRequired"),
+      password: englishTranslator.t("auth.passwordRequired"),
     });
   });
 
@@ -107,7 +99,9 @@ describe("validateCredentials (PrimeTestLab 11035 M-02)", () => {
   });
 
   it("keeps the password copy in step with the minimum length", () => {
-    expect(PASSWORD_TOO_SHORT_MESSAGE).toBe("Password must be at least 6 characters.");
+    expect(englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH })).toBe(
+      "Password must be at least 6 characters.",
+    );
   });
 });
 
@@ -119,13 +113,13 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
         code: "validation_failed",
         status: 400,
       }),
-    ).toEqual({ message: INVALID_EMAIL_MESSAGE, field: "email" });
+    ).toEqual({ message: englishTranslator.t("auth.emailInvalid"), field: "email" });
   });
 
   it("recognises the format error by message alone", () => {
     expect(
       describeAuthError({ message: "Unable to validate email address: invalid format" }),
-    ).toEqual({ message: INVALID_EMAIL_MESSAGE, field: "email" });
+    ).toEqual({ message: englishTranslator.t("auth.emailInvalid"), field: "email" });
   });
 
   it("puts email_address_invalid under the email field", () => {
@@ -134,7 +128,7 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
         message: 'Email address "x@y.zz" is invalid',
         code: "email_address_invalid",
       }),
-    ).toEqual({ message: INVALID_EMAIL_MESSAGE, field: "email" });
+    ).toEqual({ message: englishTranslator.t("auth.emailInvalid"), field: "email" });
   });
 
   it("PrimeTestLab 11035 review: puts an email-only validation_failed under the email field", () => {
@@ -143,13 +137,13 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
         message: "Password recovery requires an email",
         code: "validation_failed",
       }),
-    ).toEqual({ message: INVALID_EMAIL_MESSAGE, field: "email" });
+    ).toEqual({ message: englishTranslator.t("auth.emailInvalid"), field: "email" });
     expect(
       describeAuthError({
         message: "To signup, please provide your email",
         code: "validation_failed",
       }),
-    ).toEqual({ message: INVALID_EMAIL_MESSAGE, field: "email" });
+    ).toEqual({ message: englishTranslator.t("auth.emailInvalid"), field: "email" });
   });
 
   it("PrimeTestLab 11035 review: puts a password validation_failed under the password field", () => {
@@ -168,16 +162,16 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
       message: phone,
     });
     expect(describeAuthError({ code: "validation_failed" })).toEqual({
-      message: AUTH_GENERIC_ERROR_MESSAGE,
+      message: englishTranslator.t("errors.generic"),
     });
   });
 
   it("does not say which credential was wrong", () => {
     expect(describeAuthError({ message: "Invalid login credentials" })).toEqual({
-      message: INVALID_CREDENTIALS_MESSAGE,
+      message: englishTranslator.t("auth.invalidCredentials"),
     });
     expect(describeAuthError({ code: "invalid_credentials" })).toEqual({
-      message: INVALID_CREDENTIALS_MESSAGE,
+      message: englishTranslator.t("auth.invalidCredentials"),
     });
   });
 
@@ -197,38 +191,38 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
       field: "password",
     });
     expect(describeAuthError({ code: "weak_password" })).toEqual({
-      message: WEAK_PASSWORD_MESSAGE,
+      message: englishTranslator.t("auth.weakPassword"),
       field: "password",
     });
   });
 
   it("points an existing account at log-in", () => {
     expect(describeAuthError({ message: "User already registered" })).toEqual({
-      message: USER_ALREADY_EXISTS_MESSAGE,
+      message: englishTranslator.t("auth.userExists"),
     });
     expect(describeAuthError({ code: "user_already_exists" }).message).toBe(
-      USER_ALREADY_EXISTS_MESSAGE,
+      englishTranslator.t("auth.userExists"),
     );
   });
 
   it("asks to wait on any rate limit", () => {
     expect(describeAuthError({ code: "over_email_send_rate_limit" }).message).toBe(
-      AUTH_RATE_LIMITED_MESSAGE,
+      englishTranslator.t("auth.rateLimited"),
     );
     expect(describeAuthError({ code: "over_request_rate_limit" }).message).toBe(
-      AUTH_RATE_LIMITED_MESSAGE,
+      englishTranslator.t("auth.rateLimited"),
     );
     expect(describeAuthError({ message: "Too many", status: 429 }).message).toBe(
-      AUTH_RATE_LIMITED_MESSAGE,
+      englishTranslator.t("auth.rateLimited"),
     );
     expect(describeAuthError({ message: "email rate limit exceeded" }).message).toBe(
-      AUTH_RATE_LIMITED_MESSAGE,
+      englishTranslator.t("auth.rateLimited"),
     );
   });
 
   it("explains an unconfirmed address", () => {
     expect(describeAuthError({ message: "Email not confirmed" })).toEqual({
-      message: EMAIL_NOT_CONFIRMED_MESSAGE,
+      message: englishTranslator.t("auth.emailNotConfirmed"),
     });
   });
 
@@ -239,20 +233,22 @@ describe("describeAuthError (PrimeTestLab 11035 M-02)", () => {
   });
 
   it("is never empty", () => {
-    expect(describeAuthError(null).message).toBe(AUTH_GENERIC_ERROR_MESSAGE);
-    expect(describeAuthError(undefined).message).toBe(AUTH_GENERIC_ERROR_MESSAGE);
-    expect(describeAuthError({ message: "  " }).message).toBe(AUTH_GENERIC_ERROR_MESSAGE);
+    expect(describeAuthError(null).message).toBe(englishTranslator.t("errors.generic"));
+    expect(describeAuthError(undefined).message).toBe(englishTranslator.t("errors.generic"));
+    expect(describeAuthError({ message: "  " }).message).toBe(
+      englishTranslator.t("errors.generic"),
+    );
   });
 
   it("writes every copy as a short, final sentence", () => {
     for (const copy of [
-      INVALID_EMAIL_MESSAGE,
-      INVALID_CREDENTIALS_MESSAGE,
-      USER_ALREADY_EXISTS_MESSAGE,
-      EMAIL_NOT_CONFIRMED_MESSAGE,
-      AUTH_RATE_LIMITED_MESSAGE,
-      WEAK_PASSWORD_MESSAGE,
-      AUTH_GENERIC_ERROR_MESSAGE,
+      englishTranslator.t("auth.emailInvalid"),
+      englishTranslator.t("auth.invalidCredentials"),
+      englishTranslator.t("auth.userExists"),
+      englishTranslator.t("auth.emailNotConfirmed"),
+      englishTranslator.t("auth.rateLimited"),
+      englishTranslator.t("auth.weakPassword"),
+      englishTranslator.t("errors.generic"),
     ]) {
       expect(copy.endsWith(".")).toBe(true);
       expect(copy.length).toBeLessThan(80);
@@ -274,7 +270,9 @@ describe("isValidEmail DNS label length (PrimeTestLab 11035 CodeRabbit)", () => 
   it("accepts a 63-character ASCII label and refuses a 64-character one", () => {
     expect(isValidEmail(`a@${"b".repeat(63)}.com`)).toBe(true);
     expect(isValidEmail(`a@${"b".repeat(64)}.com`)).toBe(false);
-    expect(validateEmailField(`a@${"b".repeat(64)}.com`)).toBe(INVALID_EMAIL_MESSAGE);
+    expect(validateEmailField(`a@${"b".repeat(64)}.com`)).toBe(
+      englishTranslator.t("auth.emailInvalid"),
+    );
   });
 
   it("applies the limit to the top-level domain label too", () => {

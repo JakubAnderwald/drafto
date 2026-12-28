@@ -393,6 +393,24 @@ describe("NotesListScreen", () => {
       dismiss.mockRestore();
     });
 
+    it("closes the rename of an untitled note left as it was, without writing", async () => {
+      mockNotes[1].title = "Untitled";
+      const update = jest.fn();
+      mockDatabaseGet.mockReturnValue({
+        find: jest.fn().mockResolvedValue({ title: "Untitled", update }),
+      });
+      const utils = render(<NotesListScreen />);
+
+      fireEvent(utils.getByText("Untitled"), "longPress");
+      expect(utils.getByPlaceholderText("Untitled").props.defaultValue).toBe("");
+      await act(async () => {
+        fireEvent.press(utils.getByTestId("checkmark"));
+      });
+
+      expect(update).not.toHaveBeenCalled();
+      expect(utils.queryByPlaceholderText("Untitled")).toBeNull();
+    });
+
     it("puts the keyboard away when the rename is cancelled", () => {
       const dismiss = jest.spyOn(Keyboard, "dismiss");
       const utils = render(<NotesListScreen />);

@@ -12,6 +12,10 @@ static SEL DraftoShowMainWindowSelector(void) {
   NSMenuItem *_themeLightItem;
   NSMenuItem *_themeDarkItem;
   NSMenuItem *_themeSystemItem;
+  // The current titles, and the item each one belongs to, by key. JS sends them from the shared
+  // catalogue (src/lib/native/menu-titles.ts), which has every key used below.
+  NSDictionary<NSString *, NSString *> *_titles;
+  NSMutableDictionary<NSString *, NSMenuItem *> *_titledItems;
   // Actions JS currently handles (MenuProvider reports them via setEnabledActions). nil until
   // the first report, meaning every item stays enabled.
   NSSet<NSString *> *_enabledActions;
@@ -60,27 +64,50 @@ RCT_EXPORT_MODULE();
   return [_enabledActions containsObject:action];
 }
 
+#pragma mark - Titles
+
+// Sets the item's title, and its submenu's: the menu bar shows the submenu's.
+- (void)applyTitleForKey:(NSString *)titleKey toItem:(NSMenuItem *)item {
+  NSString *title = _titles[titleKey];
+  if (!title) return;
+  item.title = title;
+  item.submenu.title = title;
+}
+
+// An item without a title yet. It gets the one for titleKey, now and on every language change.
+- (NSMenuItem *)itemWithTitleKey:(NSString *)titleKey action:(SEL)action keyEquivalent:(NSString *)key {
+  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"" action:action keyEquivalent:key];
+  _titledItems[titleKey] = item;
+  [self applyTitleForKey:titleKey toItem:item];
+  return item;
+}
+
+- (NSMenuItem *)itemWithTitleKey:(NSString *)titleKey submenu:(NSMenu *)submenu {
+  NSMenuItem *item = [self itemWithTitleKey:titleKey action:nil keyEquivalent:@""];
+  item.submenu = submenu;
+  [self applyTitleForKey:titleKey toItem:item];
+  return item;
+}
+
 #pragma mark - Menu Construction Helpers
 
-- (NSMenuItem *)menuItemWithTitle:(NSString *)title
-                           action:(NSString *)actionName
-                    keyEquivalent:(NSString *)key
-                    modifierMask:(NSEventModifierFlags)mask {
-  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
-                                                action:@selector(handleMenuAction:)
-                                         keyEquivalent:key];
+- (NSMenuItem *)menuItemWithTitleKey:(NSString *)titleKey
+                              action:(NSString *)actionName
+                       keyEquivalent:(NSString *)key
+                        modifierMask:(NSEventModifierFlags)mask {
+  NSMenuItem *item = [self itemWithTitleKey:titleKey
+                                     action:@selector(handleMenuAction:)
+                              keyEquivalent:key];
   item.target = self;
   item.representedObject = actionName;
   item.keyEquivalentModifierMask = mask;
   return item;
 }
 
-- (NSMenuItem *)standardItemWithTitle:(NSString *)title
-                               action:(SEL)action
-                        keyEquivalent:(NSString *)key {
-  NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
-                                                action:action
-                                         keyEquivalent:key];
+- (NSMenuItem *)standardItemWithTitleKey:(NSString *)titleKey
+                                  action:(SEL)action
+                           keyEquivalent:(NSString *)key {
+  NSMenuItem *item = [self itemWithTitleKey:titleKey action:action keyEquivalent:key];
   // nil target = first responder chain (standard AppKit pattern)
   item.target = nil;
   return item;
@@ -91,87 +118,81 @@ RCT_EXPORT_MODULE();
 - (NSMenu *)buildAppMenu {
   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Drafto"];
 
-  NSMenuItem *about = [[NSMenuItem alloc] initWithTitle:@"About Drafto"
-                                                 action:@selector(orderFrontStandardAboutPanel:)
-                                          keyEquivalent:@""];
-  about.target = nil;
-  [menu addItem:about];
+  [menu addItem:[self standardItemWithTitleKey:@"about"
+                                        action:@selector(orderFrontStandardAboutPanel:)
+                                 keyEquivalent:@""]];
   [menu addItem:[NSMenuItem separatorItem]];
 
   // No Settings… item: the app has no settings window. Appearance lives in View → Appearance
   // and the account actions in the sidebar's account menu. A Settings… item that does nothing
   // is a Mac App Review rejection.
 
-  NSMenuItem *services = [[NSMenuItem alloc] initWithTitle:@"Services"
-                                                    action:nil
-                                             keyEquivalent:@""];
-  NSMenu *servicesMenu = [[NSMenu alloc] initWithTitle:@"Services"];
-  services.submenu = servicesMenu;
+  NSMenu *servicesMenu = [[NSMenu alloc] initWithTitle:@""];
   [NSApp setServicesMenu:servicesMenu];
-  [menu addItem:services];
+  [menu addItem:[self itemWithTitleKey:@"services" submenu:servicesMenu]];
   [menu addItem:[NSMenuItem separatorItem]];
 
-  NSMenuItem *hide = [self standardItemWithTitle:@"Hide Drafto"
-                                          action:@selector(hide:)
-                                   keyEquivalent:@"h"];
+  NSMenuItem *hide = [self standardItemWithTitleKey:@"hide"
+                                             action:@selector(hide:)
+                                      keyEquivalent:@"h"];
   [menu addItem:hide];
 
-  NSMenuItem *hideOthers = [self standardItemWithTitle:@"Hide Others"
-                                                action:@selector(hideOtherApplications:)
-                                         keyEquivalent:@"h"];
+  NSMenuItem *hideOthers = [self standardItemWithTitleKey:@"hideOthers"
+                                                   action:@selector(hideOtherApplications:)
+                                            keyEquivalent:@"h"];
   hideOthers.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
   [menu addItem:hideOthers];
 
-  NSMenuItem *showAll = [self standardItemWithTitle:@"Show All"
-                                             action:@selector(unhideAllApplications:)
-                                      keyEquivalent:@""];
+  NSMenuItem *showAll = [self standardItemWithTitleKey:@"showAll"
+                                                action:@selector(unhideAllApplications:)
+                                         keyEquivalent:@""];
   [menu addItem:showAll];
   [menu addItem:[NSMenuItem separatorItem]];
 
-  NSMenuItem *quit = [self standardItemWithTitle:@"Quit Drafto"
-                                          action:@selector(terminate:)
-                                   keyEquivalent:@"q"];
+  NSMenuItem *quit = [self standardItemWithTitleKey:@"quit"
+                                             action:@selector(terminate:)
+                                      keyEquivalent:@"q"];
   [menu addItem:quit];
 
   return menu;
 }
 
 - (NSMenu *)buildFileMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"File"];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
 
-  [menu addItem:[self menuItemWithTitle:@"New Note"
-                                 action:@"newNote"
-                          keyEquivalent:@"n"
-                          modifierMask:NSEventModifierFlagCommand]];
+  [menu addItem:[self menuItemWithTitleKey:@"newNote"
+                                    action:@"newNote"
+                             keyEquivalent:@"n"
+                              modifierMask:NSEventModifierFlagCommand]];
 
-  [menu addItem:[self menuItemWithTitle:@"New Notebook"
-                                 action:@"newNotebook"
-                          keyEquivalent:@"n"
-                          modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
+  [menu addItem:[self menuItemWithTitleKey:@"newNotebook"
+                                    action:@"newNotebook"
+                             keyEquivalent:@"n"
+                              modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
 
   [menu addItem:[NSMenuItem separatorItem]];
 
-  [menu addItem:[self standardItemWithTitle:@"Close Window"
-                                     action:@selector(performClose:)
-                              keyEquivalent:@"w"]];
+  [menu addItem:[self standardItemWithTitleKey:@"closeWindow"
+                                        action:@selector(performClose:)
+                                 keyEquivalent:@"w"]];
 
   return menu;
 }
 
 - (NSMenu *)buildEditMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Edit"];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
 
-  [menu addItem:[self standardItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"]];
+  [menu addItem:[self standardItemWithTitleKey:@"undo" action:@selector(undo:) keyEquivalent:@"z"]];
 
-  NSMenuItem *redo = [self standardItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"z"];
+  NSMenuItem *redo = [self standardItemWithTitleKey:@"redo" action:@selector(redo:) keyEquivalent:@"z"];
   redo.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
   [menu addItem:redo];
 
   [menu addItem:[NSMenuItem separatorItem]];
-  [menu addItem:[self standardItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"]];
-  [menu addItem:[self standardItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"]];
-  [menu addItem:[self standardItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"]];
-  [menu addItem:[self standardItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"]];
+  [menu addItem:[self standardItemWithTitleKey:@"cut" action:@selector(cut:) keyEquivalent:@"x"]];
+  [menu addItem:[self standardItemWithTitleKey:@"copy" action:@selector(copy:) keyEquivalent:@"c"]];
+  [menu addItem:[self standardItemWithTitleKey:@"paste" action:@selector(paste:) keyEquivalent:@"v"]];
+  [menu addItem:[self standardItemWithTitleKey:@"selectAll" action:@selector(selectAll:) keyEquivalent:@"a"]];
 
   [menu addItem:[NSMenuItem separatorItem]];
 
@@ -186,105 +207,99 @@ RCT_EXPORT_MODULE();
   // NSInvalidArgumentException (nil inserted into NSArray). Using a concrete
   // target keeps each item enabled so its key-equivalent always fires and the
   // key never reaches the WebView. See docs/adr/0028-desktop-find-in-note.md.
-  NSMenuItem *findParent = [[NSMenuItem alloc] initWithTitle:@"Find" action:nil keyEquivalent:@""];
-  NSMenu *findMenu = [[NSMenu alloc] initWithTitle:@"Find"];
+  NSMenu *findMenu = [[NSMenu alloc] initWithTitle:@""];
 
-  [findMenu addItem:[self menuItemWithTitle:@"Find…"
-                                     action:@"findInNote"
-                              keyEquivalent:@"f"
-                              modifierMask:NSEventModifierFlagCommand]];
+  [findMenu addItem:[self menuItemWithTitleKey:@"findInNote"
+                                        action:@"findInNote"
+                                 keyEquivalent:@"f"
+                                  modifierMask:NSEventModifierFlagCommand]];
 
-  [findMenu addItem:[self menuItemWithTitle:@"Find Next"
-                                     action:@"findNext"
-                              keyEquivalent:@"g"
-                              modifierMask:NSEventModifierFlagCommand]];
+  [findMenu addItem:[self menuItemWithTitleKey:@"findNext"
+                                        action:@"findNext"
+                                 keyEquivalent:@"g"
+                                  modifierMask:NSEventModifierFlagCommand]];
 
-  [findMenu addItem:[self menuItemWithTitle:@"Find Previous"
-                                     action:@"findPrevious"
-                              keyEquivalent:@"g"
-                              modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
+  [findMenu addItem:[self menuItemWithTitleKey:@"findPrevious"
+                                        action:@"findPrevious"
+                                 keyEquivalent:@"g"
+                                  modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
 
-  findParent.submenu = findMenu;
-  [menu addItem:findParent];
+  [menu addItem:[self itemWithTitleKey:@"find" submenu:findMenu]];
 
   return menu;
 }
 
 - (NSMenu *)buildViewMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"View"];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
 
-  [menu addItem:[self menuItemWithTitle:@"Toggle Sidebar"
-                                 action:@"toggleSidebar"
-                          keyEquivalent:@"s"
-                          modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
+  [menu addItem:[self menuItemWithTitleKey:@"toggleSidebar"
+                                    action:@"toggleSidebar"
+                             keyEquivalent:@"s"
+                              modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
 
   [menu addItem:[NSMenuItem separatorItem]];
 
-  [menu addItem:[self menuItemWithTitle:@"Search"
-                                 action:@"openSearch"
-                          keyEquivalent:@"k"
-                          modifierMask:NSEventModifierFlagCommand]];
+  [menu addItem:[self menuItemWithTitleKey:@"search"
+                                    action:@"openSearch"
+                             keyEquivalent:@"k"
+                              modifierMask:NSEventModifierFlagCommand]];
 
-  [menu addItem:[self menuItemWithTitle:@"Trash"
-                                 action:@"showTrash"
-                          keyEquivalent:@"t"
-                          modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
+  [menu addItem:[self menuItemWithTitleKey:@"trash"
+                                    action:@"showTrash"
+                             keyEquivalent:@"t"
+                              modifierMask:NSEventModifierFlagCommand | NSEventModifierFlagShift]];
 
   [menu addItem:[NSMenuItem separatorItem]];
 
   // Appearance submenu
-  NSMenuItem *appearanceItem = [[NSMenuItem alloc] initWithTitle:@"Appearance"
-                                                          action:nil
-                                                   keyEquivalent:@""];
-  NSMenu *appearanceMenu = [[NSMenu alloc] initWithTitle:@"Appearance"];
+  NSMenu *appearanceMenu = [[NSMenu alloc] initWithTitle:@""];
 
-  _themeLightItem = [self menuItemWithTitle:@"Light"
-                                     action:@"themeLight"
-                              keyEquivalent:@""
-                              modifierMask:0];
-  _themeDarkItem = [self menuItemWithTitle:@"Dark"
-                                    action:@"themeDark"
-                             keyEquivalent:@""
-                             modifierMask:0];
-  _themeSystemItem = [self menuItemWithTitle:@"System"
-                                      action:@"themeSystem"
-                               keyEquivalent:@""
-                               modifierMask:0];
+  _themeLightItem = [self menuItemWithTitleKey:@"themeLight"
+                                        action:@"themeLight"
+                                 keyEquivalent:@""
+                                  modifierMask:0];
+  _themeDarkItem = [self menuItemWithTitleKey:@"themeDark"
+                                       action:@"themeDark"
+                                keyEquivalent:@""
+                                 modifierMask:0];
+  _themeSystemItem = [self menuItemWithTitleKey:@"themeSystem"
+                                         action:@"themeSystem"
+                                  keyEquivalent:@""
+                                   modifierMask:0];
   _themeSystemItem.state = NSControlStateValueOn;
 
   [appearanceMenu addItem:_themeLightItem];
   [appearanceMenu addItem:_themeDarkItem];
   [appearanceMenu addItem:_themeSystemItem];
 
-  appearanceItem.submenu = appearanceMenu;
-  [menu addItem:appearanceItem];
+  [menu addItem:[self itemWithTitleKey:@"appearance" submenu:appearanceMenu]];
 
   return menu;
 }
 
 - (NSMenu *)buildWindowMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Window"];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
 
-  [menu addItem:[self standardItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"]];
-  [menu addItem:[self standardItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""]];
+  [menu addItem:[self standardItemWithTitleKey:@"minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"]];
+  [menu addItem:[self standardItemWithTitleKey:@"zoom" action:@selector(performZoom:) keyEquivalent:@""]];
   [menu addItem:[NSMenuItem separatorItem]];
   // Reopens the main window after it was closed (AppKit drops a closed window from this menu's
   // window list). Nil-targeted, so the app delegate's showMainWindow: handles it.
-  [menu addItem:[self standardItemWithTitle:@"Drafto" action:DraftoShowMainWindowSelector() keyEquivalent:@"0"]];
+  [menu addItem:[[NSMenuItem alloc] initWithTitle:@"Drafto" action:DraftoShowMainWindowSelector() keyEquivalent:@"0"]];
   [menu addItem:[NSMenuItem separatorItem]];
-  [menu addItem:[self standardItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""]];
+  [menu addItem:[self standardItemWithTitleKey:@"bringAllToFront" action:@selector(arrangeInFront:) keyEquivalent:@""]];
 
   [NSApp setWindowsMenu:menu];
   return menu;
 }
 
 - (NSMenu *)buildHelpMenu {
-  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Help"];
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
 
-  NSMenuItem *help = [self menuItemWithTitle:@"Drafto Help"
-                                      action:@"openHelp"
-                               keyEquivalent:@""
-                               modifierMask:0];
+  NSMenuItem *help = [self menuItemWithTitleKey:@"draftoHelp"
+                                         action:@"openHelp"
+                                  keyEquivalent:@""
+                                   modifierMask:0];
   [menu addItem:help];
 
   [NSApp setHelpMenu:menu];
@@ -293,8 +308,20 @@ RCT_EXPORT_MODULE();
 
 #pragma mark - Exported Methods
 
-RCT_EXPORT_METHOD(setupMenus) {
+// Builds the menu bar on the first call. A later one, on a language change, renames the items in
+// place: that keeps the items macOS adds itself, the enabled state and the theme checkmark.
+// The argument is a plain NSDictionary: React Native has no converter for one with string values.
+RCT_EXPORT_METHOD(setupMenus:(NSDictionary *)titles) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    self->_titles = titles;
+    if (self->_titledItems) {
+      [self->_titledItems enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSMenuItem *item, BOOL *stop) {
+        [self applyTitleForKey:key toItem:item];
+      }];
+      return;
+    }
+    self->_titledItems = [NSMutableDictionary new];
+
     NSMenu *mainMenu = [[NSMenu alloc] initWithTitle:@"Main Menu"];
 
     // App menu
@@ -302,30 +329,11 @@ RCT_EXPORT_METHOD(setupMenus) {
     appMenuItem.submenu = [self buildAppMenu];
     [mainMenu addItem:appMenuItem];
 
-    // File menu
-    NSMenuItem *fileMenuItem = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
-    fileMenuItem.submenu = [self buildFileMenu];
-    [mainMenu addItem:fileMenuItem];
-
-    // Edit menu
-    NSMenuItem *editMenuItem = [[NSMenuItem alloc] initWithTitle:@"Edit" action:nil keyEquivalent:@""];
-    editMenuItem.submenu = [self buildEditMenu];
-    [mainMenu addItem:editMenuItem];
-
-    // View menu
-    NSMenuItem *viewMenuItem = [[NSMenuItem alloc] initWithTitle:@"View" action:nil keyEquivalent:@""];
-    viewMenuItem.submenu = [self buildViewMenu];
-    [mainMenu addItem:viewMenuItem];
-
-    // Window menu
-    NSMenuItem *windowMenuItem = [[NSMenuItem alloc] initWithTitle:@"Window" action:nil keyEquivalent:@""];
-    windowMenuItem.submenu = [self buildWindowMenu];
-    [mainMenu addItem:windowMenuItem];
-
-    // Help menu
-    NSMenuItem *helpMenuItem = [[NSMenuItem alloc] initWithTitle:@"Help" action:nil keyEquivalent:@""];
-    helpMenuItem.submenu = [self buildHelpMenu];
-    [mainMenu addItem:helpMenuItem];
+    [mainMenu addItem:[self itemWithTitleKey:@"file" submenu:[self buildFileMenu]]];
+    [mainMenu addItem:[self itemWithTitleKey:@"edit" submenu:[self buildEditMenu]]];
+    [mainMenu addItem:[self itemWithTitleKey:@"view" submenu:[self buildViewMenu]]];
+    [mainMenu addItem:[self itemWithTitleKey:@"window" submenu:[self buildWindowMenu]]];
+    [mainMenu addItem:[self itemWithTitleKey:@"help" submenu:[self buildHelpMenu]]];
 
     [NSApp setMainMenu:mainMenu];
   });

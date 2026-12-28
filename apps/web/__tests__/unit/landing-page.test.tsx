@@ -1,8 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
+import { englishTranslator } from "@drafto/shared";
+import { pl } from "@drafto/shared/i18n/messages/pl/index";
 import WelcomePage from "@/app/welcome/page";
+import { LanguageProvider } from "@/components/i18n/language-provider";
 import { FeatureList, LANDING_FEATURES } from "@/components/landing/feature-list";
-import { APP_STORE_URL, GOOGLE_PLAY_PUBLIC } from "@/lib/store-links";
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/store-links";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/",
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 describe("Landing page", () => {
   it("says what Drafto is", () => {
@@ -34,8 +42,9 @@ describe("Landing page", () => {
     expect(
       within(badges).getByRole("link", { name: "Download Drafto on the Mac App Store" }),
     ).toHaveAttribute("href", APP_STORE_URL);
-    expect(within(badges).queryAllByRole("link", { name: /Google Play/ })).toHaveLength(
-      GOOGLE_PLAY_PUBLIC ? 1 : 0,
+    expect(within(badges).getByRole("link", { name: "Get Drafto on Google Play" })).toHaveAttribute(
+      "href",
+      GOOGLE_PLAY_URL,
     );
   });
 
@@ -45,7 +54,10 @@ describe("Landing page", () => {
     const features = screen.getByRole("region", { name: "What Drafto does" });
     for (const feature of LANDING_FEATURES) {
       expect(
-        within(features).getByRole("heading", { level: 3, name: feature.title }),
+        within(features).getByRole("heading", {
+          level: 3,
+          name: englishTranslator.t(feature.titleKey),
+        }),
       ).toBeInTheDocument();
     }
   });
@@ -65,12 +77,38 @@ describe("Landing page", () => {
   });
 });
 
+describe("Landing page in Polish", () => {
+  it("is Polish throughout and links the Polish pages", () => {
+    render(
+      <LanguageProvider locale="pl" messages={pl} preference="system">
+        <WelcomePage />
+      </LanguageProvider>,
+    );
+
+    expect(screen.getByText("Twoje notatki, pięknie uporządkowane")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Co potrafi Drafto" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Pobierz Drafto z App Store" })).toBeInTheDocument();
+    const hrefOf = (name: string) => screen.getByRole("link", { name }).getAttribute("href");
+    expect(hrefOf("Zarejestruj się")).toBe("/pl/rejestracja");
+    expect(hrefOf("Polityka prywatności")).toBe("/pl/polityka-prywatnosci");
+    expect(hrefOf("Pomoc")).toBe("/pl/pomoc");
+    // Login has one address for every language.
+    expect(hrefOf("Zaloguj się")).toBe("/login");
+  });
+});
+
 describe("FeatureList", () => {
   it("renders the features it is given", () => {
-    render(<FeatureList features={[{ title: "Custom", description: "A custom feature." }]} />);
+    render(
+      <FeatureList
+        features={[{ titleKey: "landing.syncTitle", descriptionKey: "landing.editor" }]}
+      />,
+    );
 
-    expect(screen.getByRole("heading", { level: 3, name: "Custom" })).toBeInTheDocument();
-    expect(screen.getByText("A custom feature.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 3, name: englishTranslator.t("landing.syncTitle") }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(englishTranslator.t("landing.editor"))).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
   });
 });

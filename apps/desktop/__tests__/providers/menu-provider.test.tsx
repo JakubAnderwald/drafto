@@ -1,8 +1,10 @@
 import React from "react";
 import { Linking } from "react-native";
+import { publicPageUrl } from "@drafto/shared";
 import { render, act } from "@testing-library/react-native";
 
-import { setEnabledMenuActions, type MenuAction } from "@/lib/native/menu-manager";
+import { setEnabledMenuActions, setupMenus, type MenuAction } from "@/lib/native/menu-manager";
+import { LanguageProvider, useLanguage } from "@/providers/language-provider";
 import { MenuProvider, useMenuActions } from "@/providers/menu-provider";
 
 let mockEmitMenuAction: (action: MenuAction) => void = () => {
@@ -58,6 +60,36 @@ describe("MenuProvider", () => {
     act(() => mockEmitMenuAction("openHelp"));
 
     expect(openURL).toHaveBeenCalledWith("https://drafto.eu/support");
+  });
+
+  it("titles the menus in the app's language, renames them when it changes and keeps them enabled", () => {
+    let choose: ReturnType<typeof useLanguage>["setPreference"] = () => "en";
+    function Chooser() {
+      choose = useLanguage().setPreference;
+      return null;
+    }
+    render(
+      <LanguageProvider>
+        <MenuProvider>
+          <Chooser />
+        </MenuProvider>
+      </LanguageProvider>,
+    );
+    expect(setupMenus).toHaveBeenCalledTimes(1);
+    expect(setupMenus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ file: "File", newNote: "New Note" }),
+    );
+    const enabledReports = jest.mocked(setEnabledMenuActions).mock.calls.length;
+
+    act(() => void choose("pl"));
+
+    expect(setupMenus).toHaveBeenCalledTimes(2);
+    expect(setupMenus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ file: "Plik", newNote: "Nowa notatka" }),
+    );
+    expect(setEnabledMenuActions).toHaveBeenCalledTimes(enabledReports);
+    act(() => mockEmitMenuAction("openHelp"));
+    expect(openURL).toHaveBeenCalledWith(publicPageUrl("support", "pl"));
   });
 
   it("handles Help in the provider even when a screen has registered its own handlers", () => {

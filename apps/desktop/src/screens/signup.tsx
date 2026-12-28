@@ -1,15 +1,17 @@
 import { useState, useMemo } from "react";
 import { Text, View, Pressable, StyleSheet } from "react-native";
 import {
-  SIGNUP_CONFIRMATION_SENT,
+  MIN_PASSWORD_LENGTH,
   SIGNUP_EMAIL_REDIRECT_URL,
   describeAuthError,
   hasFieldErrors,
+  savedLanguageData,
   validateCredentials,
   type AuthFieldErrors,
 } from "@drafto/shared";
 
 import { useAccessibilityAnnouncement } from "@/hooks/use-accessibility-announcement";
+import { useTranslation } from "@/hooks/use-translation";
 import { cryptoReady, supabase } from "@/lib/supabase";
 import { useTheme } from "@/providers/theme-provider";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
@@ -24,6 +26,8 @@ interface SignupScreenProps {
 }
 
 export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [email, setEmail] = useState("");
@@ -57,7 +61,7 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
     const trimmedEmail = email.trim();
     // Both fields are checked on every submit, so the user sees every problem at once, and a
     // malformed address never reaches Supabase (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "signup");
+    const validation = validateCredentials({ email, password }, "signup", i18n);
     setFieldErrors(validation);
     if (hasFieldErrors(validation)) {
       setError(null);
@@ -73,11 +77,15 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: trimmedEmail,
         password,
-        options: { emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL },
+        options: {
+          emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL,
+          // The confirmation email is already in this language.
+          data: savedLanguageData(i18n.locale),
+        },
       });
 
       if (signUpError) {
-        const copy = describeAuthError(signUpError);
+        const copy = describeAuthError(signUpError, i18n);
         if (copy.field) setFieldErrors({ [copy.field]: copy.message });
         else setError(copy.message);
         return;
@@ -99,17 +107,17 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
     return (
       <View style={styles.container} testID="signup-check-email">
         <Text style={styles.title} accessibilityRole="header">
-          Check Your Email
+          {t("auth.checkEmailTitle")}
         </Text>
         <Text style={styles.sentTo}>{sentTo}</Text>
-        <Text style={styles.confirmationText}>{SIGNUP_CONFIRMATION_SENT}</Text>
+        <Text style={styles.confirmationText}>{t("auth.signupConfirmationSent")}</Text>
         <Pressable
           onPress={onNavigateToLogin}
           disabled={!onNavigateToLogin}
           accessibilityRole="button"
-          accessibilityLabel="Back to login"
+          accessibilityLabel={t("auth.backToLogin")}
         >
-          <Text style={styles.link}>Back to login</Text>
+          <Text style={styles.link}>{t("auth.backToLogin")}</Text>
         </Pressable>
       </View>
     );
@@ -117,8 +125,8 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Sign Up</Text>
-      <Text style={styles.subtitle}>Create your Drafto account</Text>
+      <Text style={styles.title}>{t("native.auth.signupTitle")}</Text>
+      <Text style={styles.subtitle}>{t("native.auth.signupSubtitle")}</Text>
 
       {error && (
         <View style={styles.errorContainer} accessibilityRole="alert" testID="signup-error">
@@ -130,8 +138,8 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
         <View style={styles.field}>
           <Input
             testID="signup-email-input"
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={fieldErrors.email}
@@ -147,8 +155,8 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
         <View style={styles.field}>
           <PasswordInput
             testID="signup-password-input"
-            label="Password"
-            placeholder="Min. 6 characters"
+            label={t("auth.password")}
+            placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             value={password}
             onChangeText={handlePasswordChange}
             errorText={fieldErrors.password}
@@ -163,7 +171,7 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
         </View>
 
         <Button
-          title="Sign up"
+          title={t("auth.signup")}
           onPress={handleSignup}
           loading={loading}
           fullWidth
@@ -177,7 +185,7 @@ export function SignupScreen({ onNavigateToLogin }: SignupScreenProps) {
       <View style={styles.footer}>
         <Pressable onPress={onNavigateToLogin} disabled={!onNavigateToLogin}>
           <Text style={styles.footerText}>
-            Already have an account? <Text style={styles.link}>Log in</Text>
+            {t("auth.haveAccount")} <Text style={styles.link}>{t("auth.login")}</Text>
           </Text>
         </Pressable>
       </View>

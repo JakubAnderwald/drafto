@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import { Linking } from "react-native";
+import { publicPageUrl, type Locale } from "@drafto/shared";
 
-import { supportUrl } from "@/lib/config";
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import type { ThemePreference } from "@/providers/theme-provider";
 import {
@@ -11,6 +12,7 @@ import {
   setEnabledMenuActions,
   type MenuAction,
 } from "@/lib/native/menu-manager";
+import { menuTitles } from "@/lib/native/menu-titles";
 
 type MenuActionHandlers = Partial<Record<MenuAction, () => void>>;
 
@@ -44,7 +46,8 @@ function handledActions(handlers: MenuActionHandlers): MenuAction[] {
   return [...PROVIDER_ACTIONS, ...screenActions(handlers)];
 }
 
-function openHelp(): void {
+function openHelp(locale: Locale): void {
+  const supportUrl = publicPageUrl("support", locale);
   Linking.openURL(supportUrl).catch((error: unknown) => {
     console.error("Help → Drafto Help could not open", supportUrl, error);
   });
@@ -52,12 +55,18 @@ function openHelp(): void {
 
 export function MenuProvider({ children }: { children: React.ReactNode }) {
   const { theme, setTheme } = useTheme();
+  const translator = useTranslation();
+  const { locale } = translator;
   const handlersRef = useRef<MenuActionHandlers>({});
 
-  // Set up menus once on mount. Child effects run before this one, so a screen mounted in the
-  // same commit has already registered: report its handlers, not an empty set.
+  // Builds the menus on mount and renames them when the language changes.
   useEffect(() => {
-    setupMenus();
+    setupMenus(menuTitles(translator));
+  }, [translator]);
+
+  // Child effects run before this one, so a screen mounted in the same commit has already
+  // registered: report its handlers, not an empty set.
+  useEffect(() => {
     setEnabledMenuActions(handledActions(handlersRef.current));
   }, []);
 
@@ -78,7 +87,7 @@ export function MenuProvider({ children }: { children: React.ReactNode }) {
       // Help can't wait for a screen to register a handler: a Help item that does nothing on
       // the login screen is a Mac App Review rejection.
       if (action === "openHelp") {
-        openHelp();
+        openHelp(locale);
         return;
       }
 
@@ -90,7 +99,7 @@ export function MenuProvider({ children }: { children: React.ReactNode }) {
     });
 
     return unsubscribe;
-  }, [setTheme]);
+  }, [setTheme, locale]);
 
   // Menu items no handler covers are disabled natively rather than left doing nothing.
   const registerHandlers = useCallback((handlers: MenuActionHandlers) => {

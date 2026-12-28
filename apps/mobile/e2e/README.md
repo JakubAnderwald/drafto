@@ -116,6 +116,7 @@ bash apps/mobile/e2e/run-nested-lists-e2e.sh
 | `10-swipe-hint.yaml`          | One-time swipe hints on each list, Trash tap menu (S-03)       |
 | `11-sign-out-confirm.yaml`    | Sign Out asks first; Cancel (and Android back) stays in (S-02) |
 | `12-signup-email.yaml`        | Sign-up checks the email first, errors inline (11035 M-02)     |
+| `13-polish.yaml`              | Pick Polish in Settings, every tab, restart, back (#1035)      |
 | `search.yaml`                 | Open search, type query, a raw-JSON key finds nothing, dismiss |
 
 ### Android-only
@@ -179,6 +180,10 @@ The main navigation difference between platforms:
   Don't run the confirm leg on two devices at once: they share the dedicated account, and one's sign-out
   ends the other's session. `09-password-visibility.yaml` and `12-signup-email.yaml` run signed
   out, so both combined flows run them first
+- `13-polish.yaml` switches the app to Polish and back. Every other flow matches English texts, so
+  it restores the setting when it fails too (`helpers/language-system.yaml`), and all flows need a
+  device whose own language is English. `ios-all.yaml` and `android-all.yaml` don't include it: run
+  `maestro test apps/mobile/e2e/13-polish.yaml`
 - Flow 07 only ever **cancels** the account-deletion dialog — it must never tap an enabled
   confirm, because the flows share one real E2E account. It is also inlined at the end of
   `ios-all.yaml` and `android-all.yaml`

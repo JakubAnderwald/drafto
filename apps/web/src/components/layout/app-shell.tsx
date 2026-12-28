@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PlainMessageKey } from "@drafto/shared";
 import { NotebooksSidebar } from "@/components/notebooks/notebooks-sidebar";
 import { NoteList } from "@/components/notes/note-list";
 import { handleAuthError } from "@/lib/handle-auth-error";
@@ -18,6 +19,7 @@ import { SearchOverlay } from "@/components/search/search-overlay";
 import { useNoteRemovals, type NoteRemovalOutcome } from "@/hooks/use-note-removals";
 import { usePaneCollapse } from "@/hooks/use-pane-collapse";
 import { useRoutePanel } from "@/hooks/use-route-panel";
+import { useTranslation } from "@/hooks/use-translation";
 import type { NoteListPatch } from "@/lib/note-patch";
 import { reportError } from "@/lib/report-error";
 
@@ -35,23 +37,23 @@ interface NoteListItem {
 // How a failed delete or move is reported and shown.
 interface RemovalFailure {
   where: string;
+  /** For the error report. */
   description: string;
-  message: string;
+  /** For the user. */
+  messageKey: PlainMessageKey;
 }
 
 const DELETE_FAILURE: RemovalFailure = {
   where: "app-shell:delete-note",
   description: "Failed to delete note",
-  message: "Couldn't delete the note.",
+  messageKey: "notes.deleteFailed",
 };
 
 const MOVE_FAILURE: RemovalFailure = {
   where: "app-shell:move-note",
   description: "Failed to move note",
-  message: "Couldn't move the note.",
+  messageKey: "notes.moveFailed",
 };
-
-const CREATE_FAILURE_MESSAGE = "Couldn't create the note. Try again.";
 
 interface InitialNotebook {
   id: string;
@@ -136,11 +138,12 @@ function ListLoadingSkeleton({ label }: { label: string }) {
 }
 
 function EditorLoadingSkeleton() {
+  const { t } = useTranslation();
   return (
     <div
       className="flex flex-1 flex-col gap-4 p-6"
       role="status"
-      aria-label="Loading editor"
+      aria-label={t("notes.loadingEditor")}
       data-testid="editor-skeleton"
     >
       <Skeleton height="2rem" className="w-1/3" />
@@ -234,6 +237,7 @@ export function AppShell({
   initialNotes = [],
   isAdmin = false,
 }: AppShellProps) {
+  const { t } = useTranslation();
   const [selectedNotebookId, setSelectedNotebookId] = useState<string | null>(initialNotebookId);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -265,7 +269,7 @@ export function AppShell({
   // A failed create, delete or move, shown above the note list. The next one of those
   // clears it, and so does a notebook switch: the notebook it was shown with is kept so
   // a render can tell the selection changed (React's "adjust state on a change" pattern).
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<PlainMessageKey | null>(null);
   const [actionErrorNotebookId, setActionErrorNotebookId] = useState(selectedNotebookId);
   if (actionErrorNotebookId !== selectedNotebookId) {
     setActionErrorNotebookId(selectedNotebookId);
@@ -287,8 +291,8 @@ export function AppShell({
   // response that lands after a switch is still reported, but its message would sit
   // over a different notebook's notes. A later action in the same notebook doesn't hide
   // an earlier one's failure: that note still failed, and the user needs to know.
-  const showActionError = useCallback((startedIn: string | null, message: string) => {
-    if (committedNotebookId.current === startedIn) setActionError(message);
+  const showActionError = useCallback((startedIn: string | null, messageKey: PlainMessageKey) => {
+    if (committedNotebookId.current === startedIn) setActionError(messageKey);
   }, []);
 
   useEffect(() => {
@@ -379,7 +383,7 @@ export function AppShell({
         reportError(new Error(`Failed to create note: ${res.status}`), "app-shell:create-note", {
           extra: { status: res.status, notebookId: selectedNotebookId },
         });
-        showActionError(selectedNotebookId, CREATE_FAILURE_MESSAGE);
+        showActionError(selectedNotebookId, "notes.createFailed");
         return;
       }
 
@@ -389,7 +393,7 @@ export function AppShell({
       closeRoutePanel();
     } catch (err) {
       reportError(err, "app-shell:create-note", { extra: { notebookId: selectedNotebookId } });
-      showActionError(selectedNotebookId, CREATE_FAILURE_MESSAGE);
+      showActionError(selectedNotebookId, "notes.createFailed");
     }
   }, [selectedNotebookId, showActionError, closeRoutePanel]);
 
@@ -469,13 +473,13 @@ export function AppShell({
           reportError(new Error(`${failure.description}: ${res.status}`), failure.where, {
             extra: { status: res.status, noteId },
           });
-          showActionError(startedIn, failure.message);
+          showActionError(startedIn, failure.messageKey);
           return;
         }
         outcome = "removed";
       } catch (err) {
         reportError(err, failure.where, { extra: { noteId } });
-        showActionError(startedIn, failure.message);
+        showActionError(startedIn, failure.messageKey);
       } finally {
         settleRemoval(noteId, remainingIds, outcome);
       }
@@ -584,13 +588,13 @@ export function AppShell({
         <div className="flex items-center justify-between p-2">
           <span className="text-fg ml-1 text-sm font-semibold">Drafto</span>
           <div className="flex items-center gap-1">
-            <IconButton size="sm" onClick={() => setSearchOpen(true)} aria-label="Search notes">
+            <IconButton size="sm" onClick={() => setSearchOpen(true)} aria-label={t("search.open")}>
               <SearchIcon />
             </IconButton>
             <IconButton
               size="sm"
               onClick={() => togglePane("notebooks")}
-              aria-label="Collapse notebook list"
+              aria-label={t("nav.collapseNotebooks")}
               className="hidden lg:inline-flex"
             >
               <PanelCollapseIcon />
@@ -627,7 +631,7 @@ export function AppShell({
           <IconButton
             size="sm"
             onClick={() => togglePane("notebooks")}
-            aria-label="Show notebook list"
+            aria-label={t("nav.showNotebooks")}
           >
             <PanelExpandIcon />
           </IconButton>
@@ -650,12 +654,12 @@ export function AppShell({
           <IconButton
             size="sm"
             onClick={handleMobileBackToNotebooks}
-            aria-label="Back to notebooks"
+            aria-label={t("nav.backToNotebooks")}
           >
             <ChevronLeftIcon />
           </IconButton>
           <span className="text-fg ml-1 text-sm font-semibold">
-            {viewingTrash ? "Trash" : "Notes"}
+            {viewingTrash ? t("trash.title") : t("notes.title")}
           </span>
         </div>
 
@@ -664,7 +668,7 @@ export function AppShell({
           <IconButton
             size="sm"
             onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-label="Toggle sidebar"
+            aria-label={t("nav.toggleSidebar")}
           >
             <HamburgerIcon />
           </IconButton>
@@ -672,19 +676,23 @@ export function AppShell({
 
         {/* Desktop: collapse note list */}
         <div className="bg-bg-subtle hidden items-center justify-end p-2 lg:flex">
-          <IconButton size="sm" onClick={() => togglePane("notes")} aria-label="Collapse note list">
+          <IconButton
+            size="sm"
+            onClick={() => togglePane("notes")}
+            aria-label={t("nav.collapseNotes")}
+          >
             <PanelCollapseIcon />
           </IconButton>
         </div>
 
         {actionError && (
           <Alert className="mx-2 mt-2 shrink-0" onDismiss={() => setActionError(null)}>
-            {actionError}
+            {t(actionError)}
           </Alert>
         )}
 
         {viewingTrash ? (
-          <Suspense fallback={<ListLoadingSkeleton label="Loading trash" />}>
+          <Suspense fallback={<ListLoadingSkeleton label={t("trash.loading")} />}>
             <TrashList
               notebooks={notebooks}
               onRestore={handleRestoreNote}
@@ -693,7 +701,7 @@ export function AppShell({
             />
           </Suspense>
         ) : selectedNotebookId ? (
-          <Suspense fallback={<ListLoadingSkeleton label="Loading notes" />}>
+          <Suspense fallback={<ListLoadingSkeleton label={t("notes.loading")} />}>
             <NoteList
               notebookId={selectedNotebookId}
               selectedNoteId={selectedNoteId}
@@ -708,7 +716,7 @@ export function AppShell({
             />
           </Suspense>
         ) : (
-          <EmptyState icon={<NotebookIcon />} message="Select a notebook" />
+          <EmptyState icon={<NotebookIcon />} message={t("notebooks.select")} />
         )}
       </section>
 
@@ -720,7 +728,7 @@ export function AppShell({
           data-testid="notes-rail"
           className="bg-bg border-border hidden w-11 shrink-0 flex-col items-center border-r p-2 lg:flex"
         >
-          <IconButton size="sm" onClick={() => togglePane("notes")} aria-label="Show note list">
+          <IconButton size="sm" onClick={() => togglePane("notes")} aria-label={t("nav.showNotes")}>
             <PanelExpandIcon />
           </IconButton>
         </div>
@@ -744,11 +752,11 @@ export function AppShell({
               variant="ghost"
               size="sm"
               onClick={handleMobileBackToNotes}
-              aria-label="Back to notes"
+              aria-label={t("nav.backToNotes")}
               className="-ml-1.5 gap-1"
             >
               <ChevronLeftIcon />
-              <span className="text-fg font-semibold">Back</span>
+              <span className="text-fg font-semibold">{t("nav.back")}</span>
             </Button>
           </div>
         )}
@@ -764,7 +772,7 @@ export function AppShell({
             />
           </Suspense>
         ) : (
-          <EmptyState icon={<DocumentIcon />} message="Select a note" />
+          <EmptyState icon={<DocumentIcon />} message={t("notes.select")} />
         )}
       </main>
 

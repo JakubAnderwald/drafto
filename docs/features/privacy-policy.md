@@ -1,17 +1,17 @@
 # Privacy policy
 
-**Status:** shipped **Updated:** 2026-11-13
+**Status:** shipped **Updated:** 2026-12-23
 
 ## What it is
 
-The public privacy policy at [drafto.eu/privacy](https://drafto.eu/privacy). The App Store, Mac App Store and Google Play listings link to it, and Apple guideline 5.1.1(i) requires it to be reachable, so it must describe what every platform actually does. The page is static JSX and covers all four platforms. The mobile and desktop apps have no copy of their own.
+The public privacy policy at [drafto.eu/privacy](https://drafto.eu/privacy). The App Store, Mac App Store and Google Play listings link to it, and Apple guideline 5.1.1(i) requires it to be reachable, so it must describe what every platform actually does. The page is static JSX, in English and in Polish ([drafto.eu/pl/polityka-prywatnosci](https://drafto.eu/pl/polityka-prywatnosci)), and covers all four platforms. The mobile and desktop apps have no copy of their own.
 
 ## Current state
 
 The page covers:
 
 - the data controller (Jakub Anderwald, Warsaw, Poland, `support@drafto.eu`)
-- the data collected: account and sign-in data, account approval, notes and note history, support emails, device and usage data (including the usage days under "Days you use Drafto"), cookies and browser storage, offline data
+- the data collected: account and sign-in data (including the language of the account's emails), account approval, notes and note history, support emails, device and usage data (including the usage days under "Days you use Drafto"), cookies and browser storage, offline data
 - the purposes and the GDPR legal basis for each
 - the processor table
 - support email handling (AI assistant, public GitHub issues)
@@ -44,17 +44,18 @@ Not processors, on purpose: Expo (builds are local Fastlane, OTA is off: `update
 
 ## Code paths
 
-| Concern                                         | Path                                                                   |
-| ----------------------------------------------- | ---------------------------------------------------------------------- |
-| Policy page                                     | `apps/web/src/app/privacy/page.tsx`                                    |
-| Support page (contact block)                    | `apps/web/src/app/support/page.tsx`                                    |
-| Account deletion explainer ("What may be kept") | `apps/web/src/app/account/delete/page.tsx`                             |
-| Public routes allowlist                         | `apps/web/src/lib/supabase/middleware.ts` → `PUBLIC_ROUTES`            |
-| Dependency → processor guard                    | `apps/web/__tests__/unit/privacy-policy-processors.test.tsx`           |
-| Content assertions                              | `apps/web/__tests__/integration/legal-pages.test.tsx`                  |
-| Signed-out reachability (unit)                  | `apps/web/__tests__/unit/middleware.test.ts`                           |
-| Signed-out reachability (E2E)                   | `apps/web/e2e/legal-pages.spec.ts`                                     |
-| Factory checks                                  | `scripts/factory-{plan,review}-prompt.md`, `scripts/factory-prompt.md` |
+| Concern                                         | Path                                                                                         |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Policy page                                     | `apps/web/src/app/privacy/policy-en.tsx` and `policy-pl.tsx`; the dates in `policy-dates.ts` |
+| Both languages say the same                     | `apps/web/__tests__/integration/legal-documents-parity.test.tsx`                             |
+| Support page (contact block)                    | `apps/web/src/app/support/support-{en,pl}.tsx`                                               |
+| Account deletion explainer ("What may be kept") | `apps/web/src/app/account/delete/delete-{en,pl}.tsx`                                         |
+| Public routes allowlist                         | `apps/web/src/lib/supabase/middleware.ts` → `PUBLIC_ROUTES`                                  |
+| Dependency → processor guard                    | `apps/web/__tests__/unit/privacy-policy-processors.test.tsx`                                 |
+| Content assertions                              | `apps/web/__tests__/integration/legal-pages.test.tsx`                                        |
+| Signed-out reachability (unit)                  | `apps/web/__tests__/unit/middleware.test.ts`                                                 |
+| Signed-out reachability (E2E)                   | `apps/web/e2e/legal-pages.spec.ts`                                                           |
+| Factory checks                                  | `scripts/factory-{plan,review}-prompt.md`, `scripts/factory-prompt.md`                       |
 
 ## Related ADRs
 
@@ -70,11 +71,11 @@ Not processors, on purpose: Expo (builds are local Fastlane, OTA is off: `update
 - One page describes all four platforms. The store listings point to `https://drafto.eu/privacy` (`privacyUrl` in `apps/mobile/store/metadata/en-US.json`; the Mac App Store URL is set in App Store Connect). Neither native app links to it in-app.
 - Session storage differs by platform and the page says so: cookies on the web, the iOS Keychain or Android Keystore on mobile (`expo-secure-store`), and AsyncStorage on macOS (`apps/desktop/src/lib/supabase.ts`, not the Keychain). Moving macOS to the Keychain is a separate change and triggers the maintenance rule.
 - **Usage days** ([product metrics → Activity days](./product-metrics.md#activity-days-usage_daily)) are recorded on every platform: web from the app shell (with a day marker in session storage), iOS, Android and macOS after a sync (with up to 30 unsent days in the local database), and MCP tool calls server-side. The page describes each of these. The store disclosures are edited by hand, outside the repo: since #821 the App Store Connect privacy details (iOS and macOS) and the Play Console Data safety form must declare this usage data, linked to the account.
-- `apps/mobile/store/metadata/privacy-policy.md` is an older Markdown copy kept with the store metadata, and `apps/mobile/store/metadata/store-listing.md` still calls it the "source of truth". Both have pre-#648 text; the source of truth is `apps/web/src/app/privacy/page.tsx`. Sync or retire the copy, and fix the `store-listing.md` line, in a follow-up. Any change under `apps/mobile/` makes the factory queue a mobile beta build, which is why it was left out of #648.
+- `apps/mobile/store/metadata/privacy-policy.md` is an older Markdown copy kept with the store metadata, and `apps/mobile/store/metadata/store-listing.md` still calls it the "source of truth". Both have pre-#648 text; the source of truth is `apps/web/src/app/privacy/policy-en.tsx`. Sync or retire the copy, and fix the `store-listing.md` line, in a follow-up. Any change under `apps/mobile/` makes the factory queue a mobile beta build, which is why it was left out of #648.
 
 ## Modifying safely
 
-**Maintenance checklist.** This is the rule in [`CLAUDE.md` → Privacy Policy Maintenance](../../CLAUDE.md#privacy-policy-maintenance). Update `apps/web/src/app/privacy/page.tsx`, and its "Last updated" date, in the same PR whenever a change:
+**Maintenance checklist.** This is the rule in [`CLAUDE.md` → Privacy Policy Maintenance](../../CLAUDE.md#privacy-policy-maintenance). Update `apps/web/src/app/privacy/policy-en.tsx` and `policy-pl.tsx`, and `LAST_UPDATED` in `policy-dates.ts`, in the same PR whenever a change:
 
 1. adds, removes, or swaps a third-party service or SDK that receives user data (analytics, error tracking, email, AI, auth provider, hosting, storage)
 2. collects a new category of personal data, or a new field on the user or account
@@ -90,7 +91,7 @@ Also: a route that must be reachable signed out (legal, support, store-review pa
   - The first cell of each row is exactly the service name. The guard test matches on it.
   - The page must not say note content is used to train AI models, and must not claim more than the code does: no Keychain on macOS, no database backups (production is on the Supabase Free tier), no "anonymous" analytics. Usage days are tied to the account ID, so they aren't anonymous either, and the page must not say the native apps send Drafto no usage data at all.
   - `/privacy` and `/support` stay in `PUBLIC_ROUTES`. Prefix matching makes any `/privacy/*` or `/support/*` route public too, so keep those static.
-- **Page structure:** the numbered sections and the "On this page" contents box both come from `SECTIONS` in `page.tsx`, so a new section is one entry there plus a `<NumberedSection {...section("id")}>` block (`apps/web/src/components/legal/`). Sharing-table rows come from `PROCESSORS`; a new processor is one entry there. The pages are styled by the `.doc-prose` class in `apps/web/src/app/globals.css`, not by Tailwind's `prose`: the typography plugin is not installed, so `prose` does nothing. See [design system → Long-form documents](./design-system.md#long-form-documents).
+- **Page structure:** the numbered sections and the "On this page" contents box both come from `SECTIONS` in each language's file, so a new section is one entry there plus a `<NumberedSection {...section("id")}>` block (`apps/web/src/components/legal/`). Sharing-table rows come from `PROCESSORS`; a new processor is one entry there. The pages are styled by the `.doc-prose` class in `apps/web/src/app/globals.css`, not by Tailwind's `prose`: the typography plugin is not installed, so `prose` does nothing. See [design system → Long-form documents](./design-system.md#long-form-documents).
 - **Guard test blind spots:** the dependency scan reads only the `package.json` files of `apps/web`, `apps/mobile`, `apps/desktop` and `packages/shared`. It cannot see:
   - a service called over plain `fetch` with no SDK
   - anything running from `scripts/` on the Mac mini: Zoho, Anthropic and GitHub in the support pipeline are pinned only by the test's `EXPECTED_ROWS`

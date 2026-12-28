@@ -10,17 +10,13 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { useAppleDeletionConfirmation } from "@/hooks/use-apple-deletion-confirmation";
+import { useTranslation } from "@/hooks/use-translation";
 import { startAppleConfirmation, type AppleConfirmation } from "@/lib/apple-revocation";
 import { useTheme } from "@/providers/theme-provider";
 import { fontFamily, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-export const DELETE_ACCOUNT_WARNING =
-  "This permanently deletes your Drafto account and all of your notebooks, notes and attachments. This cannot be undone.";
-export const DELETE_ACCOUNT_PROMPT = "Type DELETE to confirm";
-export const DELETE_ACCOUNT_OFFLINE_NOTE = "Deleting your account needs an internet connection.";
-export const DELETE_ACCOUNT_APPLE_NOTICE = appleDeletionNotice("browser");
-export const DELETE_ACCOUNT_APPLE_WAITING = "Confirm with Apple in your browser…";
+type AccountDeletionFailure = Exclude<AccountDeletionResult, { status: "ok" }>;
 
 interface DeleteAccountPanelProps {
   onCancel: () => void;
@@ -62,13 +58,15 @@ export function DeleteAccountPanel({
   isOffline = false,
   disabled = false,
 }: DeleteAccountPanelProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const apple = useAppleDeletionConfirmation();
 
   const [confirmation, setConfirmation] = useState("");
   const [isPending, setIsPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<AccountDeletionFailure | null>(null);
   const [isWaitingForApple, setIsWaitingForApple] = useState(false);
   // The Apple step in progress. Cleared by Cancel and on unmount, so a grant that lands
   // afterwards deletes nothing.
@@ -100,7 +98,7 @@ export function DeleteAccountPanel({
   const handleConfirm = async () => {
     if (!canConfirm || inFlightRef.current) return;
     inFlightRef.current = true;
-    setError(null);
+    setFailure(null);
 
     if (!apple.required) {
       await sendDeletion();
@@ -152,19 +150,21 @@ export function DeleteAccountPanel({
     if (!mountedRef.current || result.status === "ok") return;
     inFlightRef.current = false;
     setIsPending(false);
-    setError(describeAccountDeletionFailure(result));
+    setFailure(result);
   };
+
+  const prompt = t("account.deleteTypeToConfirm", { word: ACCOUNT_DELETE_CONFIRMATION });
 
   return (
     <View style={styles.container}>
-      <Text style={styles.warning}>{DELETE_ACCOUNT_WARNING}</Text>
+      <Text style={styles.warning}>{t("account.deleteWarning")}</Text>
       {apple.required ? (
         <Text testID="delete-account-apple-notice" style={styles.note}>
-          {DELETE_ACCOUNT_APPLE_NOTICE}
+          {appleDeletionNotice("browser", i18n)}
         </Text>
       ) : null}
 
-      <Text style={styles.label}>{DELETE_ACCOUNT_PROMPT}</Text>
+      <Text style={styles.label}>{prompt}</Text>
       <TextInput
         testID="delete-account-input"
         style={styles.input}
@@ -172,33 +172,33 @@ export function DeleteAccountPanel({
         onChangeText={setConfirmation}
         placeholder={ACCOUNT_DELETE_CONFIRMATION}
         placeholderTextColor={semantic.fgSubtle}
-        accessibilityLabel={DELETE_ACCOUNT_PROMPT}
+        accessibilityLabel={prompt}
         autoCorrect={false}
         editable={!isBusy}
         autoFocus
-        // @ts-expect-error -- RN macOS supports onKeyDown but types are incomplete
-        onKeyDown={(e: { nativeEvent: { key: string } }) => {
+        // A single-line macOS field sends Escape to onKeyPress, never to onKeyDown.
+        onKeyPress={(e) => {
           if (e.nativeEvent.key === "Escape" && !isBusy) {
             onCancel();
           }
         }}
       />
 
-      {isOffline ? <Text style={styles.note}>{DELETE_ACCOUNT_OFFLINE_NOTE}</Text> : null}
-      {error ? (
+      {isOffline ? <Text style={styles.note}>{t("native.settings.deleteOffline")}</Text> : null}
+      {failure ? (
         <Text style={styles.error} accessibilityRole="alert">
-          {error}
+          {describeAccountDeletionFailure(failure, i18n)}
         </Text>
       ) : null}
 
       {isWaitingForApple ? (
         <View style={styles.actions}>
           <Text testID="delete-account-apple-waiting" style={styles.label}>
-            {DELETE_ACCOUNT_APPLE_WAITING}
+            {t("native.mac.appleWaiting")}
           </Text>
           <Button
             testID="delete-account-apple-skip"
-            title="Continue without Apple"
+            title={t("native.mac.appleSkip")}
             variant="danger"
             size="sm"
             fullWidth
@@ -207,7 +207,7 @@ export function DeleteAccountPanel({
           />
           <Button
             testID="delete-account-apple-cancel"
-            title="Cancel"
+            title={t("common.cancel")}
             variant="secondary"
             size="sm"
             fullWidth
@@ -218,7 +218,7 @@ export function DeleteAccountPanel({
         <View style={styles.actions}>
           <Button
             testID="delete-account-confirm"
-            title="Delete account"
+            title={t("account.deleteTitle")}
             variant="danger"
             size="sm"
             fullWidth
@@ -228,7 +228,7 @@ export function DeleteAccountPanel({
           />
           <Button
             testID="delete-account-cancel"
-            title="Cancel"
+            title={t("common.cancel")}
             variant="secondary"
             size="sm"
             fullWidth

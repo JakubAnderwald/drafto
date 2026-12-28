@@ -31,6 +31,8 @@ fail() {
 source "$(dirname "$0")/lib/ax-helpers.sh"
 # shellcheck source=lib/testflight-notes.sh
 source "$(dirname "$0")/lib/testflight-notes.sh"
+# shellcheck source=lib/app-language.sh
+source "$(dirname "$0")/lib/app-language.sh"
 
 # ── Setup ──────────────────────────────────────
 
@@ -44,6 +46,11 @@ fi
 # Ensure Drafto is frontmost
 osascript -e 'tell application "Drafto" to activate'
 sleep 1
+
+if ! drafto_is_english; then
+  echo "Error: $DRAFTO_ENGLISH_HINT"
+  exit 1
+fi
 
 # ── Auth setup ────────────────────────────────
 # If the app is sitting on the login screen, sign in with the E2E test user.
@@ -142,7 +149,7 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
       return 1
     fi
     has_window_element_exact "Show password" || { fail "$check" "the field did not hide again"; return 1; }
-    cliclick kd:cmd t:a ku:cmd kp:delete
+    clear_focused_field
     wait_for_ui
     click_window_element_exact "$submit" || true
     wait_for_ui
@@ -197,7 +204,7 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
   # empty field is ever revealed in the window or a screenshot. It ends hidden again, so the
   # sign-in below types into a secure field.
   click_element_by_desc "Password"
-  cliclick kd:cmd t:a ku:cmd kp:delete
+  clear_focused_field
   wait_for_ui
   # The keystrokes clear the field only if the click focused it. Confirm it holds focus and
   # is empty (retrying the click and clear once) before anything reveals it.
@@ -209,7 +216,7 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
     fi
     if [ "$attempt" = 1 ]; then
       click_element_by_desc "Password" || true
-      cliclick kd:cmd t:a ku:cmd kp:delete
+      clear_focused_field
       wait_for_ui
     fi
   done
@@ -251,9 +258,10 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
     exit 1
   fi
 
-  click_element_by_desc "Email"
+  # Type only into a field that is focused and empty, so nothing lands anywhere else.
+  clear_text_field "Email" || { echo "Error: could not focus and clear Email — aborting." >&2; exit 1; }
   cliclick t:"$E2E_TEST_EMAIL"
-  click_element_by_desc "Password"
+  clear_text_field "Password" || { echo "Error: could not focus and clear Password — aborting." >&2; exit 1; }
   cliclick t:"$E2E_TEST_PASSWORD"
   click_element_by_desc "Log in"
   # Poll up to 15s for the sidebar to render. Fail fast if it never does — the
@@ -271,6 +279,11 @@ if has_element "Email" && has_element "Password" && has_element "Log in"; then
     echo "Error: Login did not complete within 15s — aborting." >&2
     exit 1
   fi
+  # The notebook list fills in when the first sync ends, and the tests below need it.
+  for _ in $(seq 1 30); do
+    [ -z "$(scroll_row_center "$(scroll_area_under "New notebook")")" ] || break
+    sleep 1
+  done
 else
   echo ""
   echo "TEST 0: Login password field has a show/hide toggle"
@@ -376,7 +389,7 @@ if click_element_by_desc "App menu"; then
       pass "Delete account opens the confirmation panel"
       click_element_by_desc "Type DELETE to confirm" || true
       sleep 0.5
-      cliclick kp:esc
+      press_escape
       wait_for_ui
       if has_element "Type DELETE to confirm"; then
         fail "Delete account panel" "Still open after Escape"
@@ -405,7 +418,7 @@ fi
 
 # Escape closes the open menu.
 if click_element_by_desc "App menu" && wait_for_ui && has_element "Sign out"; then
-  cliclick kp:esc
+  press_escape
   wait_for_ui
   if has_element "Sign out"; then
     fail "App menu Escape" "Menu still open after Escape"
@@ -415,7 +428,7 @@ if click_element_by_desc "App menu" && wait_for_ui && has_element "Sign out"; th
   fi
 else
   fail "App menu Escape" "Menu did not open"
-  cliclick kp:esc # best effort, in case it opened without its items being visible
+  press_escape # best effort, in case it opened without its items being visible
 fi
 
 # Clicking the App menu button again closes it.
@@ -428,7 +441,7 @@ if click_element_by_desc "App menu" && wait_for_ui && has_element "Sign out"; th
   fi
 else
   fail "App menu second click" "Menu did not open"
-  cliclick kp:esc # best effort, in case it opened without its items being visible
+  press_escape # best effort, in case it opened without its items being visible
 fi
 
 # ──────────────────────────────────────────────
@@ -495,7 +508,7 @@ echo ""
 echo "TEST 5: Create a new note"
 # ──────────────────────────────────────────────
 # Press Escape first to dismiss any open create-notebook input
-cliclick kp:esc
+press_escape
 wait_for_ui
 
 # The note goes into this run's own notebook from TEST 4, which starts empty. TEST 5b may
@@ -514,7 +527,7 @@ fi
 # is there even when no notebook is selected and the note list has no "New note" button.
 if has_window_element_exact "New note"; then
   BEFORE_NOTE_COUNT=$(get_element_count)
-  TEST5_UNTITLED_BEFORE=$(count_rows_in_area "$(scroll_area_under "New note")" "Untitled") || TEST5_UNTITLED_BEFORE=""
+  TEST5_UNTITLED_BEFORE=$(count_note_rows "Untitled") || TEST5_UNTITLED_BEFORE=""
   if ! click_window_element_exact "New note"; then
     TEST5_UNTITLED_BEFORE=""
     fail "Create note" "The 'New note' button went away before it could be clicked"
@@ -524,7 +537,7 @@ if has_window_element_exact "New note"; then
 
   AFTER_NOTE_COUNT=$(get_element_count)
   AFTER_DESCS=$(get_all_descs)
-  TEST5_UNTITLED_AFTER=$(count_rows_in_area "$(scroll_area_under "New note")" "Untitled") || TEST5_UNTITLED_AFTER=""
+  TEST5_UNTITLED_AFTER=$(count_note_rows "Untitled") || TEST5_UNTITLED_AFTER=""
 
   screencapture -x /tmp/drafto_e2e_new_note.png
 
@@ -551,7 +564,7 @@ echo "TEST 5b: Delete a note from the keyboard (#864)"
 NOTE_AREA=$(scroll_area_under "New note")
 if [ -z "$E2E_NB_POS" ] || [ "$TEST5_UNTITLED_BEFORE" != "0" ] || [ "$TEST5_UNTITLED_AFTER" != "1" ]; then
   fail "Keyboard delete" "TEST 5's note isn't provably the only Untitled row in '$E2E_NB_NAME' (${TEST5_UNTITLED_BEFORE:-?} -> ${TEST5_UNTITLED_AFTER:-?}); nothing deleted"
-elif ! UNTITLED_BEFORE=$(count_rows_in_area "$NOTE_AREA" "Untitled"); then
+elif ! UNTITLED_BEFORE=$(count_note_rows "Untitled"); then
   fail "Keyboard delete" "Could not read the note list's rows (scroll area '$NOTE_AREA')"
 elif [ "$UNTITLED_BEFORE" != "1" ]; then
   # Re-checked live: the row clicked below must still be the only Untitled one.
@@ -566,9 +579,9 @@ else
     if [ "$(row_focused_in_area "$NOTE_AREA" "Untitled")" != "true" ]; then
       fail "Keyboard delete" "Clicking the note row didn't give it keyboard focus; ⌫ not pressed"
     else
-      cliclick kp:delete
+      press_backspace
       wait_for_ui
-      if ! UNTITLED_AFTER=$(count_rows_in_area "$NOTE_AREA" "Untitled"); then
+      if ! UNTITLED_AFTER=$(count_note_rows "Untitled"); then
         fail "Keyboard delete" "Could not read the note list's rows after ⌫"
       elif [ "$UNTITLED_AFTER" -lt "$UNTITLED_BEFORE" ]; then
         pass "⌫ on the clicked note row moves it to Trash ($UNTITLED_BEFORE -> $UNTITLED_AFTER)"
@@ -601,7 +614,7 @@ if click_element_by_desc "Search"; then
     pass "Search query typed"
 
     # Close search with Escape
-    cliclick kp:esc
+    press_escape
     sleep 1
   else
     fail "Search" "No UI change after clicking Search button"
@@ -674,34 +687,25 @@ fi
 echo ""
 echo "TEARDOWN: Delete E2E test notebook"
 # ──────────────────────────────────────────────
-# Both delete buttons are hover-gated (accessibilityElementsHidden={!hovered}),
-# so the cursor must move over the row before the Delete button enters the
-# accessibility tree. notebook.markAsDeleted() cascades to child notes via
-# WatermelonDB, so deleting the notebook also collects the orphan note from
-# Test 5 — no second pass needed.
-# The row is inside the sidebar's scroll area; its Delete button appears there
-# too once hovered.
+# The app refuses to delete a notebook with notes in it, so this works once TEST 5b has moved the
+# note to Trash. A row's Delete button is inside the row and takes clicks only while the pointer is
+# over it. The app then asks, and Delete is pressed only when the question names this notebook.
 NB_POS=$(find_element_center_by_desc "$E2E_NB_NAME")
-if [ -n "$NB_POS" ]; then
-  # RN macOS onHoverIn fires on real mouse motion, not on teleport. Move to a
-  # different position first, then to the notebook row, so the cursor crosses
-  # the row boundary and triggers the hover state that surfaces Delete.
-  cliclick "m:10,10"
-  sleep 0.2
-  cliclick "m:$NB_POS"
-  sleep 1.0
-  if click_element_by_desc "Delete notebook"; then
-    sleep 1
-    if has_element "$E2E_NB_NAME"; then
-      echo "  ⚠  Cleanup: Delete clicked but notebook still visible (state left behind)"
-    else
-      echo "  ✅ Cleanup: E2E notebook removed"
-    fi
-  else
-    echo "  ⚠  Cleanup: 'Delete notebook' button not in a11y tree (hover may have failed)"
-  fi
-else
+if [ -z "$NB_POS" ]; then
   echo "  ℹ  Cleanup: No matching E2E notebook to delete (Test 4 may have failed)"
+else
+  # Hover needs real pointer motion that crosses into the row, not a jump onto it.
+  cliclick "m:10,10" w:200 "m:$NB_POS" w:600
+  DELETE_POS=$(row_button_center "$(scroll_area_under "New notebook")" "$E2E_NB_NAME" "Delete notebook")
+  [ -z "$DELETE_POS" ] || cliclick "c:$DELETE_POS"
+  sleep 1
+  confirm_dialog_about "$E2E_NB_NAME" "Delete" || true
+  sleep 1
+  if has_element "$E2E_NB_NAME"; then
+    echo "  ⚠  Cleanup: '$E2E_NB_NAME' is still there (state left behind)"
+  else
+    echo "  ✅ Cleanup: E2E notebook removed"
+  fi
 fi
 
 # ──────────────────────────────────────────────

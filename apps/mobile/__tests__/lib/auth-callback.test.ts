@@ -11,7 +11,7 @@ jest.mock("@/lib/supabase", () => ({
 }));
 
 import {
-  APPLE_SIGN_IN_FAILED_MESSAGE,
+  APPLE_SIGN_IN_FAILED,
   claimAuthCallbackDelivery,
   completeAuthCallback,
   takeAuthCallback,
@@ -82,10 +82,10 @@ describe("completeAuthCallback", () => {
     mockExchangeCodeForSession.mockResolvedValue({ data: {}, error: { message: "flow expired" } });
 
     expect(await completeAuthCallback(`drafto://auth/callback?code=${code}`)).toEqual({
-      error: "flow expired",
+      error: { ...APPLE_SIGN_IN_FAILED, detail: "flow expired" },
     });
     expect(await completeAuthCallback(`drafto://auth/callback?code=${code}`)).toEqual({
-      error: "flow expired",
+      error: { ...APPLE_SIGN_IN_FAILED, detail: "flow expired" },
     });
     expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
   });
@@ -94,7 +94,7 @@ describe("completeAuthCallback", () => {
     mockExchangeCodeForSession.mockRejectedValue(new Error("offline"));
 
     expect(await completeAuthCallback(`drafto://auth/callback?code=${freshCode()}`)).toEqual({
-      error: APPLE_SIGN_IN_FAILED_MESSAGE,
+      error: APPLE_SIGN_IN_FAILED,
     });
   });
 
@@ -103,7 +103,9 @@ describe("completeAuthCallback", () => {
       "drafto://auth/callback?error=server_error&error_code=unexpected_failure&error_description=Unable%20to%20exchange%20external%20code",
     );
 
-    expect(await outcome).toEqual({ error: "Unable to exchange external code" });
+    expect(await outcome).toEqual({
+      error: { ...APPLE_SIGN_IN_FAILED, detail: "Unable to exchange external code" },
+    });
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
 
@@ -120,7 +122,7 @@ describe("completeAuthCallback", () => {
       "drafto://auth/callback#access_token=forged&refresh_token=forged",
     );
 
-    expect(await outcome).toEqual({ error: APPLE_SIGN_IN_FAILED_MESSAGE });
+    expect(await outcome).toEqual({ error: APPLE_SIGN_IN_FAILED });
     expect(mockSetSession).not.toHaveBeenCalled();
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
@@ -169,7 +171,7 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     await settle();
 
     expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
-    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED_MESSAGE);
+    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED);
   });
 
   it("shows the generic message for an error link, never the link's own text", async () => {
@@ -178,7 +180,7 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     );
     await settle();
 
-    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED_MESSAGE);
+    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED);
   });
 
   it("stays silent for a cancel", async () => {
@@ -201,7 +203,7 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     });
     await settle();
 
-    expect(inSession).toEqual({ error: "flow expired" });
+    expect(inSession).toEqual({ error: { ...APPLE_SIGN_IN_FAILED, detail: "flow expired" } });
     expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
     expect(getAuthCallbackError()).toBeNull();
   });
@@ -217,7 +219,7 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     });
     await settle();
 
-    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED_MESSAGE);
+    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED);
   });
 
   it("shares an error link's outcome with the session, so it is not reported twice", async () => {
@@ -229,7 +231,7 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     });
     await settle();
 
-    expect(inSession).toEqual({ error: "Nope" });
+    expect(inSession).toEqual({ error: { ...APPLE_SIGN_IN_FAILED, detail: "Nope" } });
     expect(getAuthCallbackError()).toBeNull();
   });
 
@@ -239,11 +241,11 @@ describe("claimAuthCallbackDelivery (the router's copy)", () => {
     claimAuthCallbackDelivery("drafto://auth/callback?error=server_error");
     await settle();
 
-    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED_MESSAGE);
+    expect(getAuthCallbackError()).toBe(APPLE_SIGN_IN_FAILED);
   });
 
   it("clears a held error once a code signs in", async () => {
-    reportAuthCallbackError(APPLE_SIGN_IN_FAILED_MESSAGE);
+    reportAuthCallbackError(APPLE_SIGN_IN_FAILED);
 
     claimAuthCallbackDelivery(`drafto://auth/callback?code=${freshCode()}`);
     await settle();

@@ -1,14 +1,6 @@
 import React from "react";
 import { AccessibilityInfo } from "react-native";
-import {
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  PASSWORD_REQUIRED_MESSAGE,
-  PASSWORD_TOO_SHORT_MESSAGE,
-  SIGNUP_CONFIRMATION_SENT,
-  SIGNUP_EMAIL_REDIRECT_URL,
-  USER_ALREADY_EXISTS_MESSAGE,
-} from "@drafto/shared";
+import { SIGNUP_EMAIL_REDIRECT_URL, englishTranslator, MIN_PASSWORD_LENGTH } from "@drafto/shared";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
 import { SignupScreen } from "../../src/screens/signup";
@@ -56,9 +48,13 @@ describe("SignupScreen", () => {
     fireEvent.press(getByText("Sign up"));
 
     await waitFor(() => {
-      expect(getByTestId("signup-email-input-error")).toHaveTextContent(EMAIL_REQUIRED_MESSAGE);
+      expect(getByTestId("signup-email-input-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailRequired"),
+      );
     });
-    expect(getByTestId("signup-password-input-error")).toHaveTextContent(PASSWORD_REQUIRED_MESSAGE);
+    expect(getByTestId("signup-password-input-error")).toHaveTextContent(
+      englishTranslator.t("auth.passwordRequired"),
+    );
 
     expect(mockSignUp).not.toHaveBeenCalled();
   });
@@ -72,7 +68,7 @@ describe("SignupScreen", () => {
 
     await waitFor(() => {
       expect(getByTestId("signup-password-input-error")).toHaveTextContent(
-        PASSWORD_TOO_SHORT_MESSAGE,
+        englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
       );
     });
 
@@ -88,9 +84,11 @@ describe("SignupScreen", () => {
       fireEvent.press(getByTestId("signup-submit"));
 
       expect(mockSignUp).not.toHaveBeenCalled();
-      expect(getByTestId("signup-email-input-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(getByTestId("signup-email-input-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
       expect(getByTestId("signup-password-input-error")).toHaveTextContent(
-        PASSWORD_TOO_SHORT_MESSAGE,
+        englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
       );
       expect(queryByTestId("signup-error")).toBeNull();
     });
@@ -118,7 +116,7 @@ describe("SignupScreen", () => {
 
       await waitFor(() => {
         expect(screen.getByTestId("signup-email-input-error")).toHaveTextContent(
-          INVALID_EMAIL_MESSAGE,
+          englishTranslator.t("auth.emailInvalid"),
         );
       });
       expect(screen.queryByText(/Unable to validate/)).toBeNull();
@@ -133,7 +131,10 @@ describe("SignupScreen", () => {
       expect(mockSignUp).toHaveBeenCalledWith({
         email: "test@example.com",
         password: "password123",
-        options: { emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL },
+        options: {
+          emailRedirectTo: SIGNUP_EMAIL_REDIRECT_URL,
+          data: { drafto_lang: "en" },
+        },
       });
     });
   });
@@ -171,7 +172,7 @@ describe("SignupScreen", () => {
     });
     expect(screen.getByText("Check Your Email")).toBeTruthy();
     expect(screen.getByText("test@example.com")).toBeTruthy();
-    expect(screen.getByText(SIGNUP_CONFIRMATION_SENT)).toBeTruthy();
+    expect(screen.getByText(englishTranslator.t("auth.signupConfirmationSent"))).toBeTruthy();
     // The form is gone, so it cannot be submitted again for a second email.
     expect(screen.queryByText("Sign up")).toBeNull();
     expect(screen.queryByPlaceholderText("Min. 6 characters")).toBeNull();
@@ -190,7 +191,7 @@ describe("SignupScreen", () => {
     fillAndSubmit(screen);
 
     await waitFor(() => {
-      expect(screen.getByText(SIGNUP_CONFIRMATION_SENT)).toBeTruthy();
+      expect(screen.getByText(englishTranslator.t("auth.signupConfirmationSent"))).toBeTruthy();
     });
   });
 
@@ -223,7 +224,7 @@ describe("SignupScreen", () => {
     fireEvent.press(getByText("Sign up"));
 
     await waitFor(() => {
-      expect(getByText(USER_ALREADY_EXISTS_MESSAGE)).toBeTruthy();
+      expect(getByText(englishTranslator.t("auth.userExists"))).toBeTruthy();
     });
     expect(queryByTestId("signup-check-email")).toBeNull();
   });
@@ -278,13 +279,15 @@ describe("SignupScreen — VoiceOver announcements (PrimeTestLab 11035 review)",
 
     fillAndSubmit(screen);
     await waitFor(() => {
-      expect(screen.getByTestId("signup-error")).toHaveTextContent(USER_ALREADY_EXISTS_MESSAGE);
+      expect(screen.getByTestId("signup-error")).toHaveTextContent(
+        englishTranslator.t("auth.userExists"),
+      );
     });
-    expect(announced(USER_ALREADY_EXISTS_MESSAGE)).toBe(1);
+    expect(announced(englishTranslator.t("auth.userExists"))).toBe(1);
 
     fireEvent.press(screen.getByText("Sign up"));
     await waitFor(() => {
-      expect(announced(USER_ALREADY_EXISTS_MESSAGE)).toBe(2);
+      expect(announced(englishTranslator.t("auth.userExists"))).toBe(2);
     });
   });
 });

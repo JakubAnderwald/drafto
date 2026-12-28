@@ -10,6 +10,15 @@
 //                                             oldest-first. Each entry carries
 //                                             messageId + folderId + subject
 //                                             + addresses (no headers).
+//        [--with-content 1]                   With --with-content 1 (the
+//                                             runner's bundle builder): sorted
+//                                             oldest-first, and the newest 5
+//                                             messages carry `content`, the
+//                                             full body as plain text in an
+//                                             <email> envelope (`summary` is
+//                                             only Zoho's short preview).
+//   get-content <folderId> <messageId>      → {content} for one message, the
+//                                             same `content` get-thread adds.
 //   get-headers <folderId> <messageId>      → parsed header object for one
 //                                             message. Zoho's header endpoint
 //                                             requires the folder id of the
@@ -47,7 +56,12 @@
 //                                             with 404 JSON_PARSE_ERROR.
 //   send --to <addr> --subject <s>          → sends a fresh non-reply email; sender
 //        --body-file <path>                   always the OAuth user. Used for admin
-//                                             notifications.
+//                                             notifications. An escalation
+//                                             subject also gets the reply code
+//                                             and the customer's full message
+//                                             from DRAFTO_ESCALATION_CODE and
+//                                             DRAFTO_ESCALATION_MESSAGE_FILE,
+//                                             which the runner exports.
 //   add-label <threadId> <labelName>        → applies a label to a thread; refuses
 //                                             any name not under "Drafto/Support/".
 //                                             Creates the label lazily if it
@@ -75,6 +89,8 @@ import path from "node:path";
 import { loadConfig, getAccessToken, invalidateAccessToken, _resetForTests } from "./zoho-auth.mjs";
 import { parseFlags } from "./parse-flags.mjs";
 import { isMainModule } from "./is-main.mjs";
+import { htmlToText, wrapEmail } from "./email-text.mjs";
+import { ESCALATION_SUBJECT_PREFIX, composeEscalationEmail } from "./escalation.mjs";
 
 const SUPPORT_NAMESPACE = "Drafto/Support/";
 
@@ -132,6 +148,11 @@ const ZOHO_API_PATHS = {
   //   }}
   // Inline parts (cid:) are returned in a separate array; we surface both
   // through `getAttachmentInfo` and tag inline ones with `isInline: true`.
+  // Full message body. Folder-scoped like /header. Response shape:
+  //   {data: {messageId, content: "<html>"}}
+  // /messages/view only carries `summary`, a ~100-character preview.
+  messageContent: (accountId, folderId, messageId) =>
+    `/api/accounts/${accountId}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`,
   attachmentInfo: (accountId, folderId, messageId) =>
     `/api/accounts/${accountId}/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo`,
   // Binary attachment content. Returns the raw bytes with Content-Type set to
@@ -407,6 +428,61 @@ export async function getThread(threadId) {
   return res.data ?? res.messages ?? [];
 }
 
+// Full body of one message as plain text, uncapped.
+export async function getMessageText(folderId, messageId) {
+  if (!folderId) throw new Error("folderId required");
+  if (!messageId) throw new Error("messageId required");
+  const cfg = await loadConfig();
+  const res = await zohoApi(
+    "GET",
+    ZOHO_API_PATHS.messageContent(cfg.accountId, folderId, messageId),
+  );
+  const html = res.data?.content ?? res.content ?? "";
+  return htmlToText(html);
+}
+
+// The same text as the agent gets it: capped, in an <email> envelope.
+export async function getContent(folderId, messageId) {
+  return wrapEmail(await getMessageText(folderId, messageId));
+}
+
+// Full bodies are fetched for only the newest messages of a thread: one API
+// call each, and the bundle reaches `claude` as a command-line argument, so
+// a long thread with every body would cost dozens of calls and could pass
+// macOS's 1 MiB argument limit. Older messages keep their `summary`.
+export const CONTENT_MESSAGE_LIMIT = 5;
+
+export function receivedMs(msg) {
+  const raw = msg?.receivedTime ?? msg?.sentDateInGMT;
+  if (raw === undefined || raw === null || raw === "") return 0;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return n;
+  const parsed = Date.parse(String(raw));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// getThread oldest-first, with the full body under `content` for the newest
+// CONTENT_MESSAGE_LIMIT messages. A message whose body can't be fetched keeps
+// its `summary` and gets `contentError`, so one failed fetch never hides the
+// rest of the thread.
+export async function getThreadWithContent(threadId) {
+  const messages = [...(await getThread(threadId))].sort((x, y) => receivedMs(x) - receivedMs(y));
+  const firstWithContent = Math.max(0, messages.length - CONTENT_MESSAGE_LIMIT);
+  const out = [];
+  for (const [i, msg] of messages.entries()) {
+    if (i < firstWithContent) {
+      out.push(msg);
+      continue;
+    }
+    try {
+      out.push({ ...msg, content: await getContent(msg.folderId, msg.messageId ?? msg.id) });
+    } catch (err) {
+      out.push({ ...msg, contentError: err.message });
+    }
+  }
+  return out;
+}
+
 export async function getHeaders(folderId, messageId) {
   if (!folderId) throw new Error("folderId required");
   if (!messageId) throw new Error("messageId required");
@@ -587,17 +663,41 @@ export async function replyToMessage(messageId, bodyFile, { to, subject } = {}) 
   return res.data ?? res;
 }
 
+// Set by support-agent.sh for the thread being handled. An unreadable message
+// file costs the email its message text, never the email itself. The recipient
+// comes from the model, so it is checked here: the code and the customer's
+// message go only to the admin address the runner names.
+async function escalationContext(to, env = process.env) {
+  const admin = env.DRAFTO_ESCALATION_TO;
+  if (env.DRAFTO_ESCALATION_CODE && to.trim().toLowerCase() !== admin?.trim().toLowerCase()) {
+    throw new Error("an escalation email may only go to the configured admin address");
+  }
+  const file = env.DRAFTO_ESCALATION_MESSAGE_FILE;
+  let message = "";
+  if (file) {
+    try {
+      message = await fs.readFile(file, "utf8");
+    } catch (err) {
+      process.stderr.write(`escalation message file unreadable: ${err.message}\n`);
+    }
+  }
+  return { code: env.DRAFTO_ESCALATION_CODE, message };
+}
+
 export async function sendFresh({ to, subject, bodyFile }) {
   if (!to) throw new Error("--to required");
   if (!subject) throw new Error("--subject required");
   if (!bodyFile) throw new Error("--body-file required");
-  const body = await fs.readFile(bodyFile, "utf8");
+  const draft = { subject, body: await fs.readFile(bodyFile, "utf8") };
+  const email = subject.startsWith(ESCALATION_SUBJECT_PREFIX)
+    ? composeEscalationEmail({ ...draft, ...(await escalationContext(to)) })
+    : draft;
   const cfg = await loadConfig();
   const payload = {
     fromAddress: cfg.primaryEmail,
     toAddress: to,
-    subject,
-    content: body,
+    subject: email.subject,
+    content: email.body,
     mailFormat: "plaintext",
     askReceipt: "no",
   };
@@ -693,7 +793,11 @@ async function main(argv) {
     case "list-pending":
       return listPending();
     case "get-thread":
-      return getThread(positional[0]);
+      return flags["with-content"] === "true" || flags["with-content"] === "1"
+        ? getThreadWithContent(positional[0])
+        : getThread(positional[0]);
+    case "get-content":
+      return getContent(positional[0], positional[1]).then((content) => ({ content }));
     case "find-linked-issue":
       return findLinkedIssue(positional[0]);
     case "get-headers":
@@ -719,7 +823,7 @@ async function main(argv) {
     case "-h":
     case undefined:
       process.stdout.write(
-        "Usage: zoho-cli.mjs <list-pending|get-thread <threadId>|find-linked-issue <threadId>|get-headers <folderId> <messageId>|get-attachment-info <folderId> <messageId>|download-attachment <folderId> <messageId> <attachmentId> --out <path>|reply <messageId> --to <addr> --subject <s> --body-file <path>|send --to <addr> --subject <s> --body-file <path>|add-label <threadId> <label>|add-message-label <messageId> <label>|move-to-folder <threadId> <folder>>\n",
+        "Usage: zoho-cli.mjs <list-pending|get-thread <threadId> [--with-content 1]|get-content <folderId> <messageId>|find-linked-issue <threadId>|get-headers <folderId> <messageId>|get-attachment-info <folderId> <messageId>|download-attachment <folderId> <messageId> <attachmentId> --out <path>|reply <messageId> --to <addr> --subject <s> --body-file <path>|send --to <addr> --subject <s> --body-file <path>|add-label <threadId> <label>|add-message-label <messageId> <label>|move-to-folder <threadId> <folder>>\n",
       );
       return null;
     default:

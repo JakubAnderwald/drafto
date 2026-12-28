@@ -145,5 +145,88 @@ describe("Search API", () => {
       expect(response.status).toBe(200);
       expect(mockReportError).not.toHaveBeenCalled();
     });
+
+    describe("for the title an untitled note is shown with", () => {
+      const untitledRow = {
+        id: "note-untitled",
+        title: "Untitled",
+        notebook_id: "nb-1",
+        is_trashed: false,
+        trashed_at: null,
+        updated_at: "2026-03-15T00:00:00+00:00",
+      };
+      const content = [{ type: "paragraph", content: [{ type: "text", text: "milk and eggs" }] }];
+      const limit = vi.fn();
+      const order = vi.fn(() => ({ limit }));
+      const inTitles = vi.fn(() => ({ order }));
+      const eqUser = vi.fn(() => ({ in: inTitles }));
+
+      function search(query: string, headers: Record<string, string>) {
+        return new NextRequest(
+          `http://localhost:3000/api/notes/search?q=${encodeURIComponent(query)}`,
+          { headers },
+        );
+      }
+
+      beforeEach(() => {
+        authenticateAs("user-1");
+        mockFrom.mockImplementation((table: string) =>
+          table === "profiles" ? approvedProfile : { select: () => ({ eq: eqUser }) },
+        );
+        mockRpc.mockResolvedValue({ data: [], error: null });
+        limit.mockResolvedValue({ data: [{ ...untitledRow, content }], error: null });
+      });
+
+      it("adds the user's untitled notes in Polish, with a snippet and no content", async () => {
+        const { GET } = await import("@/app/api/notes/search/route");
+        const response = await GET(search("BEZ TYTUŁU", { cookie: "drafto_lang=pl" }));
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual([
+          { ...untitledRow, content_snippet: "milk and eggs" },
+        ]);
+        expect(eqUser).toHaveBeenCalledWith("user_id", "user-1");
+        expect(inTitles).toHaveBeenCalledWith("title", ["Untitled", ""]);
+        expect(order).toHaveBeenCalledWith("updated_at", { ascending: false });
+        expect(limit).toHaveBeenCalledWith(50);
+      });
+
+      it("follows the browser's language when none was chosen", async () => {
+        const { GET } = await import("@/app/api/notes/search/route");
+        const response = await GET(search("bez", { "accept-language": "pl-PL,pl;q=0.9" }));
+
+        expect(await response.json()).toHaveLength(1);
+      });
+
+      it("makes no second query in English", async () => {
+        const { GET } = await import("@/app/api/notes/search/route");
+        const headers = { cookie: "drafto_lang=en", "accept-language": "pl" };
+
+        expect(await (await GET(search("Bez tytułu", headers))).json()).toEqual([]);
+        expect(await (await GET(search("Untitled", headers))).json()).toEqual([]);
+        expect(mockFrom).not.toHaveBeenCalledWith("notes");
+      });
+
+      it("makes no second query in Polish for any other text", async () => {
+        const { GET } = await import("@/app/api/notes/search/route");
+        const response = await GET(search("zakupy", { cookie: "drafto_lang=pl" }));
+
+        expect(await response.json()).toEqual([]);
+        expect(mockFrom).not.toHaveBeenCalledWith("notes");
+      });
+
+      it("fails the search when the untitled notes can't be read", async () => {
+        limit.mockResolvedValue({ data: null, error: { message: "read failed" } });
+
+        const { GET } = await import("@/app/api/notes/search/route");
+        const response = await GET(search("bez", { cookie: "drafto_lang=pl" }));
+
+        expect(response.status).toBe(500);
+        expect(mockReportError).toHaveBeenCalledWith(
+          { message: "read failed" },
+          "api:notes-search",
+        );
+      });
+    });
   });
 });

@@ -2,14 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
-import {
-  EMAIL_REQUIRED_MESSAGE,
-  INVALID_EMAIL_MESSAGE,
-  PASSWORD_REQUIRED_MESSAGE,
-  PASSWORD_TOO_SHORT_MESSAGE,
-  SIGNUP_CONFIRMATION_SENT,
-  USER_ALREADY_EXISTS_MESSAGE,
-} from "@drafto/shared";
+import { englishTranslator, MIN_PASSWORD_LENGTH } from "@drafto/shared";
 
 // Mock next/navigation
 const mockPush = vi.fn();
@@ -107,11 +100,14 @@ describe("Signup page", () => {
       password: "securepass",
       options: {
         emailRedirectTo: `${window.location.origin}/auth/callback`,
+        data: { drafto_lang: "en" },
       },
     });
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Check Your Email");
     expect(screen.getByText("new@example.com")).toBeInTheDocument();
-    expect(screen.getByText(SIGNUP_CONFIRMATION_SENT)).toBeInTheDocument();
+    expect(
+      screen.getByText(englishTranslator.t("auth.signupConfirmationSent")),
+    ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to login" })).toHaveAttribute("href", "/login");
     expect(screen.getByRole("link", { name: "Back to login" })).toHaveClass("ui-link");
     expect(screen.getByRole("link", { name: "Back to login" })).not.toHaveClass("text-primary-600");
@@ -137,7 +133,9 @@ describe("Signup page", () => {
     await user.type(screen.getByLabelText("Password"), "securepass");
     await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-    expect(await screen.findByText(SIGNUP_CONFIRMATION_SENT)).toBeInTheDocument();
+    expect(
+      await screen.findByText(englishTranslator.t("auth.signupConfirmationSent")),
+    ).toBeInTheDocument();
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -176,7 +174,9 @@ describe("Signup page", () => {
     await user.type(screen.getByLabelText("Password"), "password123");
     await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(USER_ALREADY_EXISTS_MESSAGE);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      englishTranslator.t("auth.userExists"),
+    );
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -193,9 +193,11 @@ describe("Signup page", () => {
 
       expect(mockSignUp).not.toHaveBeenCalled();
       const email = screen.getByLabelText("Email");
-      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
       expect(email).toHaveAttribute("aria-invalid", "true");
-      expect(email).toHaveAccessibleDescription(INVALID_EMAIL_MESSAGE);
+      expect(email).toHaveAccessibleDescription(englishTranslator.t("auth.emailInvalid"));
       // The first invalid field gets focus, so a screen reader reads its error.
       expect(email).toHaveFocus();
       // The inline error is the only alert: no top banner.
@@ -212,9 +214,11 @@ describe("Signup page", () => {
       await user.type(screen.getByLabelText("Password"), "abc");
       await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(INVALID_EMAIL_MESSAGE);
+      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailInvalid"),
+      );
       expect(screen.getByTestId("signup-password-error")).toHaveTextContent(
-        PASSWORD_TOO_SHORT_MESSAGE,
+        englishTranslator.t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }),
       );
       expect(mockSignUp).not.toHaveBeenCalled();
     });
@@ -227,9 +231,11 @@ describe("Signup page", () => {
 
       await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(EMAIL_REQUIRED_MESSAGE);
+      expect(screen.getByTestId("signup-email-error")).toHaveTextContent(
+        englishTranslator.t("auth.emailRequired"),
+      );
       expect(screen.getByTestId("signup-password-error")).toHaveTextContent(
-        PASSWORD_REQUIRED_MESSAGE,
+        englishTranslator.t("auth.passwordRequired"),
       );
     });
 
@@ -268,7 +274,7 @@ describe("Signup page", () => {
       await user.click(screen.getByRole("button", { name: "Sign up" }));
 
       expect(await screen.findByTestId("signup-email-error")).toHaveTextContent(
-        INVALID_EMAIL_MESSAGE,
+        englishTranslator.t("auth.emailInvalid"),
       );
       expect(screen.queryByText(/Unable to validate/)).not.toBeInTheDocument();
       expect(screen.getAllByRole("alert")).toEqual([screen.getByTestId("signup-email-error")]);

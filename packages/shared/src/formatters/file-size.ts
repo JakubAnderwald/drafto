@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, localizeDecimal, type Locale } from "../i18n/locale";
+
 const UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
 /** Binary steps, as the storage quota counts: 1 KB = 1024 bytes. */
@@ -16,7 +18,7 @@ function formatUnitValue(value: number, unit: number): string {
  * "1024 KB"). A size that isn't a finite, non-negative number has no display
  * and returns "".
  */
-export function formatFileSize(bytes: number): string {
+export function formatFileSize(bytes: number, locale: Locale = DEFAULT_LOCALE): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "";
   let value = bytes;
   let unit = 0;
@@ -30,5 +32,5 @@ export function formatFileSize(bytes: number): string {
     unit += 1;
     text = formatUnitValue(value, unit);
   }
-  return `${text} ${UNITS[unit]}`;
+  return `${localizeDecimal(text, locale)} ${UNITS[unit]}`;
 }

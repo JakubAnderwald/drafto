@@ -3,6 +3,7 @@ import { View, Text, Pressable, StyleSheet, ActivityIndicator, Platform } from "
 import * as AppleAuthentication from "expo-apple-authentication";
 import Svg, { Path } from "react-native-svg";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 import { fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
@@ -48,6 +49,8 @@ interface OAuthButtonsProps {
 
 export function OAuthButtons({ onError }: OAuthButtonsProps) {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [loadingProvider, setLoadingProvider] = useState<OAuthProvider | null>(null);
   const [showAppleButton, setShowAppleButton] = useState(true);
@@ -64,7 +67,8 @@ export function OAuthButtons({ onError }: OAuthButtonsProps) {
     clearAuthCallbackError();
     setLoadingProvider(provider);
 
-    const result = provider === "google" ? await signInWithGoogle() : await signInWithApple();
+    const result =
+      provider === "google" ? await signInWithGoogle(i18n) : await signInWithApple(i18n);
 
     if (result.error) {
       onError?.(result.error);
@@ -77,7 +81,7 @@ export function OAuthButtons({ onError }: OAuthButtonsProps) {
     <View style={styles.container}>
       <View style={styles.dividerRow}>
         <View style={styles.dividerLine} />
-        <Text style={styles.dividerText}>or continue with</Text>
+        <Text style={styles.dividerText}>{t("auth.orContinueWith")}</Text>
         <View style={styles.dividerLine} />
       </View>
 
@@ -90,7 +94,7 @@ export function OAuthButtons({ onError }: OAuthButtonsProps) {
         onPress={() => handleOAuth("google")}
         disabled={loadingProvider !== null}
         accessibilityRole="button"
-        accessibilityLabel="Sign in with Google"
+        accessibilityLabel={t("native.auth.withGoogle")}
       >
         {loadingProvider === "google" ? (
           <ActivityIndicator color={semantic.fg} size="small" />
@@ -112,7 +116,7 @@ export function OAuthButtons({ onError }: OAuthButtonsProps) {
           onPress={() => handleOAuth("apple")}
           disabled={loadingProvider !== null}
           accessibilityRole="button"
-          accessibilityLabel="Sign in with Apple"
+          accessibilityLabel={t("native.auth.withApple")}
         >
           {loadingProvider === "apple" ? (
             <ActivityIndicator color={semantic.fg} size="small" />

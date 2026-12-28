@@ -5,7 +5,7 @@ import {
   storeRatingAttentionLine,
   storeRatingViews,
 } from "@/lib/metrics/store-ratings";
-import { APP_STORE_URL, GOOGLE_PLAY_PUBLIC, GOOGLE_PLAY_URL } from "@/lib/store-links";
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/store-links";
 
 const row = (
   store: StoreRatingRow["store"],
@@ -107,24 +107,25 @@ describe("storeRatingViews (ADR 0118)", () => {
       sourceHref: APP_STORE_URL,
       sourceLabel: "Mac App Store listing",
     });
-    // While the Android app isn't public, its listing would 404: link the Play Console.
-    expect(GOOGLE_PLAY_PUBLIC).toBe(false);
-    expect(android).toMatchObject({ sourceHref: PLAY_CONSOLE_URL, sourceLabel: "Play Console" });
-    expect(PLAY_CONSOLE_URL).toBe("https://play.google.com/console");
+    expect(android).toMatchObject({
+      sourceHref: GOOGLE_PLAY_URL,
+      sourceLabel: "Google Play listing",
+    });
   });
 
-  it("links the Google Play listing once the app is public", async () => {
+  it("links the Play Console while the Android app isn't public, as its listing would 404", async () => {
     vi.resetModules();
     vi.doMock("@/lib/store-links", () => ({
       APP_STORE_URL,
       GOOGLE_PLAY_URL,
-      GOOGLE_PLAY_PUBLIC: true,
+      GOOGLE_PLAY_PUBLIC: false,
     }));
     const { storeRatingViews: views } = await import("@/lib/metrics/store-ratings");
     expect(views([])[1]).toMatchObject({
-      sourceHref: GOOGLE_PLAY_URL,
-      sourceLabel: "Google Play listing",
+      sourceHref: PLAY_CONSOLE_URL,
+      sourceLabel: "Play Console",
     });
+    expect(PLAY_CONSOLE_URL).toBe("https://play.google.com/console");
   });
 });
 

@@ -1,6 +1,6 @@
 # Search
 
-**Status:** shipped **Updated:** 2026-11-30
+**Status:** shipped **Updated:** 2026-12-27
 
 ## What it is
 
@@ -16,6 +16,9 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 - **Mobile and desktop**: search runs entirely against the local WatermelonDB using `Q.like` across `notes.title`, `notes.content_text`, and joined `notebooks.name`. `content_text` is a local-only column (schema v4) holding the note's visible text, extracted from the BlockNote JSON in `notes.content` by the shared `extractTextFromContent`, so an editor document's structural tokens such as `paragraph`, `default` or `textColor` never match. Content that isn't an editor document (not valid JSON, or JSON of another shape such as `{"paragraph":"hello"}`) is stored verbatim, as desktop's note loader shows it, so its keys can match ([ADR-0110](../adr/0110-native-search-derived-content-text.md)). The hook (`use-search.ts`, identical in both apps) waits 300 ms after the last keystroke before querying and returns at most 50 notes, ordered by `updated_at desc` alone (web ranks title, then notebook, then content matches first, and orders by `updated_at desc` within each). No network round-trip, so it works fully offline.
 - **Server implementation** (web): `extract_text_from_jsonb` recursively pulls `$.**.text` from the BlockNote/TipTap JSONB and `search_notes` ILIKEs against title, extracted text, and notebook name. Results are `auth.uid()`-scoped via `security invoker`, capped at 50, ordered title-match → notebook-match → content-match → `updated_at desc`.
 - **Not** `tsvector`/GIN. Plain `ILIKE` with no index — see ADR 0012 for the rationale and revisit conditions.
+- **Untitled notes**: a note without a title is stored as `Untitled` (or blank) and shown translated, "Bez tytułu" in Polish. When the query is part of the title on screen, in any letter case, search adds those notes on every platform. The rule is `queryMatchesUntitled`, next to `displayNoteTitle` in `packages/shared/src/notes/note-title.ts`. It is never true in English, where the stored title is the one on screen. Only notes stored with exactly one of `UNTITLED_STORED_TITLES` are added, so "Untitled" in another note's text or title doesn't count.
+  - **Mobile and desktop** add one condition to the same local query, so it works offline.
+  - **Web**: the route takes the language from the request (the `drafto_lang` cookie, then `Accept-Language`), reads the user's 50 newest untitled notes next to `search_notes`, and merges them as title matches (`mergeUntitledNotes`), capped at 50.
 - Snippets: the server returns a ~100-char substring centered on the first content hit.
 
 ## Code paths
@@ -25,6 +28,8 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 | Search RPC + JSONB text extraction             | `supabase/migrations/20260314000001_search_function.sql`                                            |
 | Extend search to notebook titles               | `supabase/migrations/20260320000001_search_notebook_titles.sql`                                     |
 | Web API route                                  | `apps/web/src/app/api/notes/search/route.ts`                                                        |
+| Web merge of untitled notes                    | `apps/web/src/lib/search-results.ts`                                                                |
+| When a query matches the title on screen       | `queryMatchesUntitled` in `packages/shared/src/notes/note-title.ts`                                 |
 | Web search overlay UI (debounced, cancelable)  | `apps/web/src/components/search/search-overlay.tsx`                                                 |
 | Web overlay invocation + notebook list         | `apps/web/src/components/layout/app-shell.tsx`                                                      |
 | Mobile search tab screen                       | `apps/mobile/app/search.tsx`                                                                        |
@@ -34,9 +39,9 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 | Desktop search overlay                         | `apps/desktop/src/components/search/search-overlay.tsx`                                             |
 | Desktop search hook                            | `apps/desktop/src/hooks/use-search.ts`                                                              |
 | Shared text extractor (parity with server RPC) | `packages/shared/src/editor/extract-text.ts`                                                        |
-| Web unit test (API + validation)               | `apps/web/__tests__/unit/notes-search.test.ts`                                                      |
+| Web unit tests (API, merge)                    | `apps/web/__tests__/unit/notes-search.test.ts`, `search-results.test.ts`                            |
 | Web integration test (overlay)                 | `apps/web/__tests__/integration/search-overlay.test.tsx`                                            |
-| Web E2E                                        | `apps/web/e2e/search.spec.ts`                                                                       |
+| Web E2E                                        | `apps/web/e2e/search.spec.ts`, `polish.spec.ts` (an untitled note)                                  |
 | Mobile sheet close buttons (iOS)               | `apps/mobile/app/_layout.tsx`, `apps/mobile/src/components/navigation/header-close-button.tsx`      |
 | Mobile unit test                               | `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/mobile/__tests__/screens/search.test.tsx`   |
 | Mobile E2E                                     | `apps/mobile/e2e/search.yaml` (Android, iOS), `apps/mobile/e2e/ios-only/search.yaml` (iOS)          |
@@ -59,17 +64,19 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 
 - Invariants:
   - `search_notes` is `security invoker` — it relies on RLS and `auth.uid()` scoping. Do not change to `security definer` without re-adding an explicit user filter.
-  - Result cap: 50 rows (web `search_notes`, and `SEARCH_RESULT_LIMIT` in the native `use-search.ts`). Changing this requires reviewing overlay rendering and test fixtures.
+  - Result cap: 50 rows (web `search_notes` and `SEARCH_RESULT_LIMIT` in `search-results.ts`, and `SEARCH_RESULT_LIMIT` in the native `use-search.ts`). Changing this requires reviewing overlay rendering and test fixtures.
   - Web rank order (titles → notebook names → content → `updated_at desc`) is user-observable and tested. Mobile/desktop order by `updated_at desc` alone.
   - `extract_text_from_jsonb` must stay `immutable` to remain inlineable; breaking this will regress search latency further.
   - Mobile/desktop `sanitizeLikeString` usage prevents user input from being interpreted as `Q.like` wildcards — keep it.
   - Mobile/desktop: any new code that writes `notes.content` locally must set `contentText = contentTextFor(content)` in the same update. `content_text` is local-only and must never be added to `pushNoteChanges`.
 - Tests that catch regressions:
-  - `apps/web/__tests__/unit/notes-search.test.ts` — auth, query validation, RPC shape.
+  - `apps/web/__tests__/unit/notes-search.test.ts` — auth, query validation, RPC shape, untitled notes by language.
+  - `apps/web/__tests__/unit/search-results.test.ts` — merge order, no duplicates, the cap.
+  - `packages/shared/__tests__/note-title.test.ts` — when a query matches the title on screen.
   - `apps/web/__tests__/integration/search-overlay.test.tsx` — debounce, abort, keyboard nav, the failed-search state and Retry.
   - `apps/web/e2e/search.spec.ts`, `apps/mobile/e2e/search.yaml`.
   - `apps/mobile/__tests__/hooks/use-search.test.ts`, `apps/desktop/__tests__/hooks/use-search.test.ts` — debounce, result cap, `content_text` clause.
-  - `apps/{mobile,desktop}/__tests__/db/search-content-text.test.ts` — on a real LokiJS database, structural tokens don't match and body text does.
+  - `apps/{mobile,desktop}/__tests__/db/search-content-text.test.ts` — on a real LokiJS database, structural tokens don't match and body text does, and untitled notes are found in Polish only.
   - `apps/{mobile,desktop}/__tests__/db/content-text.test.ts`, `backfill-content-text.test.ts`.
 - Files that must change together:
   - Changing the JSONB content shape (see Editor brief) → update `extract_text_from_jsonb` in a new migration and the shared `extractTextFromContent` (native `content_text` follows it on the next write; existing rows keep the old extraction until rewritten).

@@ -2,27 +2,31 @@ import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
+import type { PlainNativeMessageKey } from "@drafto/shared/i18n/native";
+
+import { useTranslation } from "@/hooks/use-translation";
 import { Card } from "@/components/ui/card";
 import { useTheme } from "@/providers/theme-provider";
 import { fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import type { SwipeHintList } from "@/lib/swipe-hint-store";
 
-export const SWIPE_HINT_TEXT: Record<SwipeHintList, string> = {
-  notes: "Swipe left on a note to move it to Trash. Long-press a note to rename it.",
-  notebooks: "Swipe left on a notebook to delete it. Long-press a notebook to rename it.",
-  trash:
-    "Swipe right on a note to restore it, or left to delete it forever. You can also tap a note.",
-};
+const HINT_KEYS = {
+  notes: "native.notes.swipeHint",
+  notebooks: "native.notebooks.swipeHint",
+  trash: "native.trash.swipeHint",
+} as const satisfies Record<SwipeHintList, PlainNativeMessageKey>;
 
 interface SwipeHintProps {
-  text: string;
+  /** The list whose rows it explains. */
+  list: SwipeHintList;
   onDismiss: () => void;
 }
 
 /** A dismissible list-header tip that says the rows below hide actions behind a swipe. */
-export function SwipeHint({ text, onDismiss }: SwipeHintProps) {
+export function SwipeHint({ list, onDismiss }: SwipeHintProps) {
   const { semantic } = useTheme();
+  const { t } = useTranslation();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
   return (
@@ -36,11 +40,11 @@ export function SwipeHint({ text, onDismiss }: SwipeHintProps) {
           accessibilityElementsHidden
           importantForAccessibility="no"
         />
-        <Text style={styles.text}>{text}</Text>
+        <Text style={styles.text}>{t(HINT_KEYS[list])}</Text>
         <Pressable
           testID="swipe-hint-dismiss"
           accessibilityRole="button"
-          accessibilityLabel="Dismiss hint"
+          accessibilityLabel={t("native.dismissHint")}
           hitSlop={spacing.sm}
           onPress={onDismiss}
           style={styles.dismiss}

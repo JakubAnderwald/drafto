@@ -5,8 +5,10 @@ import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-cont
 import { Q } from "@nozbe/watermelondb";
 
 import * as SecureStore from "expo-secure-store";
+import { duplicateNotebookNameMessage } from "@drafto/shared";
+import { nativeTranslator } from "@drafto/shared/i18n/native";
 
-import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { render, fireEvent, waitFor, act, setDeviceLanguages } from "../helpers/test-utils";
 import { swipeActionLabels, triggerSwipeAction } from "../helpers/swipe-actions";
 import NotebooksScreen from "../../app/(tabs)/index";
 import { FAB_MARGIN, FAB_SIZE, LIST_RESTING_PADDING } from "@/components/ui/fab";
@@ -460,6 +462,25 @@ describe("NotebooksScreen", () => {
       mockDatabaseWrite.mockImplementation(async (fn: () => Promise<void>) => {
         await fn();
       });
+    });
+
+    it("shows the error in the new language when the language changes", async () => {
+      mockDatabaseGet.mockReturnValue({ create: jest.fn(), query: storedNotebooksQuery });
+      const utils = render(<NotebooksScreen />);
+      fireEvent.changeText(openCreateBar(utils), "Project Ideas");
+      await act(async () => {
+        fireEvent(utils.getByTestId("notebook-name-input"), "submitEditing");
+      });
+
+      setDeviceLanguages("pl-PL");
+      try {
+        utils.rerender(<NotebooksScreen />);
+        expect(utils.getByTestId("notebook-name-error").props.children).toBe(
+          duplicateNotebookNameMessage("Project Ideas", nativeTranslator("pl")),
+        );
+      } finally {
+        setDeviceLanguages("en-US");
+      }
     });
 
     it("refuses to create a notebook whose name is taken, and keeps the field open", async () => {

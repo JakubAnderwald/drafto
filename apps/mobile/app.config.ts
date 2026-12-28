@@ -76,6 +76,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   updates: {
     enabled: false,
   },
+  // Polish versions of the strings iOS reads from Info.plist (the photo permission below).
+  locales: { pl: "./locales/pl.json" },
   // iOS permission purpose strings live here, NOT in a checked-in Info.plist:
   // apps/mobile/ios is untracked and every release lane runs
   // `expo prebuild --clean`, so a hand-edited plist would be erased. App Review
@@ -104,6 +106,15 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
         // blocks CAMERA / RECORD_AUDIO in the Android manifest.
         cameraPermission: false,
         microphonePermission: false,
+      },
+    ],
+    [
+      "expo-localization",
+      {
+        // Lets the user pick the app's language in the system settings: iOS reads
+        // CFBundleLocalizations, Android 13+ the generated locales_config.xml. The app follows
+        // it while its own Language setting is on "System default".
+        supportedLocales: { ios: ["en", "pl"], android: ["en", "pl"] },
       },
     ],
     "expo-font",

@@ -1,0 +1,75 @@
+appId: eu.drafto.mobile
+# device-lane: no-sign-in
+tags:
+  - polish
+# The choice stays on the device, and every other flow matches English texts, so a failed run puts
+# it back too.
+onFlowComplete:
+  - runFlow: helpers/language-system.yaml
+---
+# Flow 13: the app in Polish (#1035)
+#
+# Picks Polski in Settings and checks that the open screen changes at once, that every tab,
+# the search screen and the sign-out dialog are Polish, and that the choice
+# survives a restart. Then it goes back to the system language.
+#
+# Needs a device whose own language is English, like every other flow. Signs in when needed, with
+# the same variables as helpers/sign-in-if-needed.yaml. Changes no note or notebook; the shared
+# E2E account's email language ends as English again.
+#
+# On iOS a tab's label is "Kosz, karta, 2 z 3", on Android just "Kosz", so tabs match "Kosz.*".
+
+- runFlow: helpers/sign-in-if-needed.yaml
+
+# --- Pick Polish ---
+- tapOn: "Settings.*"
+- scrollUntilVisible:
+    element:
+      id: "language-option-pl"
+    direction: DOWN
+    timeout: 10000
+- tapOn:
+    id: "language-option-pl"
+
+# --- The open screen changes at once ---
+- extendedWaitUntil:
+    visible: "(?i)wygląd"
+    timeout: 10000
+# Section titles can be uppercased on screen, so match them case-insensitively.
+- assertVisible: "(?i)język"
+- assertNotVisible: "(?i)language"
+
+# --- Sign-out asks in Polish; Cancel stays in ---
+- scrollUntilVisible:
+    element:
+      id: "sign-out-button"
+    direction: DOWN
+    timeout: 10000
+- tapOn:
+    id: "sign-out-button"
+- extendedWaitUntil:
+    visible: "Anuluj"
+    timeout: 20000
+- tapOn: "Anuluj"
+
+# --- The other tabs and search ---
+- tapOn: "Kosz.*"
+- assertNotVisible: "Trash.*"
+- tapOn: "Notatniki.*"
+- tapOn:
+    id: "search-button"
+- extendedWaitUntil:
+    visible: "Szukaj.*"
+    timeout: 10000
+
+# --- The choice survives a restart ---
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: "Notatniki.*"
+    timeout: 60000
+- assertNotVisible: "Notebooks.*"
+
+# --- Back to the system language ---
+- runFlow: helpers/language-system.yaml
+- assertVisible: "Settings.*"

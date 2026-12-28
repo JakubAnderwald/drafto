@@ -6,15 +6,22 @@ import {
   NONCE_HEADER,
   setsOwnContentSecurityPolicy,
 } from "@/lib/security/content-security-policy";
+import { LOCALE_HEADER } from "@/lib/i18n/config";
 import { updateSession } from "@/lib/supabase/middleware";
 import type { NextRequest } from "next/server";
 
-// The request headers that choose the nonce a page renders with. Next.js falls back to the
-// report-only policy when there is no enforced one, so a client's copy of any of them goes.
-const CLIENT_NONCE_HEADERS = [NONCE_HEADER, CSP_HEADER, "content-security-policy-report-only"];
+// The request headers only middleware may set, so a client's copy of any of them goes. The first
+// three choose the nonce a page renders with: Next.js falls back to the report-only policy when
+// there is no enforced one. The last names the language of a public page's address.
+const INTERNAL_HEADERS = [
+  NONCE_HEADER,
+  CSP_HEADER,
+  "content-security-policy-report-only",
+  LOCALE_HEADER,
+];
 
 export async function middleware(request: NextRequest) {
-  for (const name of CLIENT_NONCE_HEADERS) {
+  for (const name of INTERNAL_HEADERS) {
     request.headers.delete(name);
   }
 
@@ -30,7 +37,7 @@ export async function middleware(request: NextRequest) {
     nonce,
     supabaseUrl: env.NEXT_PUBLIC_SUPABASE_URL,
     posthogHost: env.NEXT_PUBLIC_POSTHOG_HOST,
-    isDevelopment: process.env.NODE_ENV === "development",
+    isDevelopment: env.NODE_ENV === "development",
   });
   request.headers.set(NONCE_HEADER, nonce);
   request.headers.set(CSP_HEADER, policy);
@@ -48,7 +55,7 @@ export const config = {
   //   and never send a session cookie. A client with a bad key retries every minute or so, which
   //   made it most of the team's middleware runs.
   // - MCP OAuth probing, which such a client runs after every 401. None of these paths is a
-  //   route, so they get a 404 instead of a 307 to /login and a second middleware run:
+  //   route, so each gets the app's 404 without a middleware run:
   //   `/.well-known/oauth-*` and `/.well-known/openid-configuration` (discovery), then `/register`,
   //   `/authorize` and `/token` (the MCP SDK's fallbacks when discovery finds nothing). The 404
   //   still renders per request, because the root layout reads the CSP nonce (ADR-0069).
@@ -63,7 +70,8 @@ export const config = {
   // `oauth-*` and `openid-configuration` exclusions: a route added there would get no session and
   // must authenticate itself, never through `x-verified-*` headers. `/api/health`, `/api/mcp`,
   // the two crawler files, the two association files and the mcptry file are also in PUBLIC_ROUTES, in case a
-  // matcher edit ever drops one of them; the OAuth paths are not, and would go back to /login.
+  // matcher edit ever drops one of them; the OAuth paths are not, and would get the middleware's
+  // own 404 (ADR-0123).
   // The skipped paths get `next.config.ts`'s static security headers but no CSP. Of them, only
   // the OAuth probes' 404 is a page with scripts, and with no CSP those scripts run unblocked.
   matcher: [

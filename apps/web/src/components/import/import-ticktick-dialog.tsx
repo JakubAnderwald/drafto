@@ -1,12 +1,19 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { contentFullMessage } from "@drafto/shared";
+import { contentFullMessage, type Translator } from "@drafto/shared";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useTranslation } from "@/hooks/use-translation";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
+import { describeImportError } from "@/lib/import/import-error";
 import { parseTickTickCsv } from "@/lib/import/ticktick-parser";
 import { handleAuthError } from "@/lib/handle-auth-error";
-import type { TickTickGroup, TickTickImportBatchResult } from "@/lib/import/ticktick-types";
+import type {
+  TickTickGroup,
+  TickTickImportBatchResult,
+  TickTickItem,
+} from "@/lib/import/ticktick-types";
 
 interface ImportTickTickDialogProps {
   onClose: () => void;
@@ -17,7 +24,21 @@ type ImportStatus = "idle" | "parsing" | "importing" | "done" | "error";
 
 const BATCH_SIZE = 20;
 
+/**
+ * What to show for one entry of a batch's `errors`, which the API writes in English as
+ * `"<item title>": <reason>`.
+ */
+function describeItemError(error: string, items: TickTickItem[], i18n: Translator): string {
+  const item = items.find(({ title }) => error.startsWith(`"${title}": `));
+  const fallback = item
+    ? i18n.t("import.itemFailed", { title: item.title })
+    : i18n.t("import.unknownError");
+  return describeApiError({ error }, fallback, i18n);
+}
+
 export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDialogProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const [status, setStatus] = useState<ImportStatus>("idle");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
@@ -43,14 +64,14 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
       groups = parseTickTickCsv(text);
     } catch (err) {
       setStatus("error");
-      setErrorMessage(err instanceof Error ? err.message : "Failed to parse CSV file");
+      setErrorMessage(describeImportError(err, t("import.csvParseFailed"), i18n));
       return;
     }
 
     const totalItems = groups.reduce((sum, group) => sum + group.items.length, 0);
     if (totalItems === 0) {
       setStatus("error");
-      setErrorMessage("No items found in the TickTick export");
+      setErrorMessage(t("import.tickTickNoItems"));
       return;
     }
 
@@ -84,9 +105,11 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
           if (handleAuthError(res)) return;
 
           if (!res.ok) {
-            const errBody = await res.json().catch(() => null);
+            const errBody: unknown = await res.json().catch(() => null);
             totalFailed += batch.length;
-            allErrors.push(errBody?.error || `Batch failed: ${res.status}`);
+            allErrors.push(
+              describeApiError(errBody, t("import.batchFailed", { status: res.status }), i18n),
+            );
             continue;
           }
 
@@ -98,13 +121,21 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
           const batchQuotaMessage = result.contentQuotaExceeded
             ? (result.contentQuotaMessage ?? null)
             : null;
-          allErrors.push(...result.errors.filter((e) => e !== batchQuotaMessage));
+          allErrors.push(
+            ...result.errors
+              .filter((e) => e !== batchQuotaMessage)
+              .map((e) => describeItemError(e, batch, i18n)),
+          );
           // The quota refuses by size, so later (smaller) items may still fit: keep going.
           if (result.contentQuotaExceeded)
-            quotaMessage = batchQuotaMessage ?? contentFullMessage(null, null);
+            quotaMessage = describeApiError(
+              { error: batchQuotaMessage },
+              contentFullMessage(null, null, i18n),
+              i18n,
+            );
         } catch (err) {
           totalFailed += batch.length;
-          allErrors.push(err instanceof Error ? err.message : "Network error");
+          allErrors.push(describeImportError(err, t("transfer.networkError"), i18n));
         }
 
         setProgress((prev) => ({ ...prev, current: prev.current + batch.length }));
@@ -118,26 +149,29 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
     setStatus("done");
 
     if (allErrors.length > 0) {
-      setErrorMessage(`Completed with errors:\n${allErrors.join("\n")}`);
+      setErrorMessage(t("import.completedWithErrors", { errors: allErrors.join("\n") }));
     }
 
     if (lastNotebookId) {
       onComplete(lastNotebookId);
     }
-  }, [selectedFile, onComplete]);
+  }, [selectedFile, onComplete, i18n, t]);
 
   const statusText = (() => {
     switch (status) {
       case "parsing":
-        return "Parsing file...";
+        return t("import.parsingFile");
       case "importing":
-        return `Importing item ${Math.min(progress.current + 1, progress.total)} of ${progress.total}...`;
+        return t("import.importingItem", {
+          current: Math.min(progress.current + 1, progress.total),
+          total: progress.total,
+        });
       case "done":
         return failedCount > 0
-          ? `Done: ${importedCount} imported, ${failedCount} failed`
-          : `Done: ${importedCount} notes imported`;
+          ? t("import.doneSome", { imported: importedCount, failed: failedCount })
+          : t("import.doneAll", { count: importedCount });
       case "error":
-        return "Import failed";
+        return t("import.failed");
       default:
         return null;
     }
@@ -151,17 +185,15 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
       data-testid="import-ticktick-dialog"
     >
       <div className="bg-bg mx-4 w-full max-w-md rounded-xl p-6 shadow-lg">
-        <h2 className="text-fg mb-4 text-lg font-semibold">Import from TickTick</h2>
+        <h2 className="text-fg mb-4 text-lg font-semibold">{t("import.tickTickTitle")}</h2>
 
         <div className="space-y-4">
-          <p className="text-fg-muted text-sm">
-            Export your TickTick data as CSV (Settings → Backup) and upload the file below. Each
-            TickTick list becomes a Drafto notebook, and each task or note becomes a note.
-            Checklists are preserved as checkable items.
-          </p>
+          <p className="text-fg-muted text-sm">{t("import.tickTickIntro")}</p>
 
           <div>
-            <label className="text-fg-muted mb-1 block text-sm font-medium">CSV file</label>
+            <label className="text-fg-muted mb-1 block text-sm font-medium">
+              {t("import.csvFile")}
+            </label>
             <input
               ref={fileInputRef}
               type="file"
@@ -198,9 +230,11 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
               )}
               <span className="text-fg-muted text-sm">{statusText}</span>
               {status === "done" && failedCount > 0 && (
-                <Badge variant="warning">{failedCount} failed</Badge>
+                <Badge variant="warning">{t("import.failedCount", { count: failedCount })}</Badge>
               )}
-              {status === "done" && failedCount === 0 && <Badge variant="success">Complete</Badge>}
+              {status === "done" && failedCount === 0 && (
+                <Badge variant="success">{t("transfer.complete")}</Badge>
+              )}
             </div>
           )}
 
@@ -216,7 +250,7 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
 
         <div className="mt-6 flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose} disabled={isProcessing}>
-            {status === "done" ? "Close" : "Cancel"}
+            {status === "done" ? t("common.close") : t("common.cancel")}
           </Button>
           {status !== "done" && (
             <Button
@@ -225,7 +259,7 @@ export function ImportTickTickDialog({ onClose, onComplete }: ImportTickTickDial
               disabled={!selectedFile || isProcessing}
               data-testid="start-ticktick-import-button"
             >
-              Import
+              {t("import.start")}
             </Button>
           )}
         </div>

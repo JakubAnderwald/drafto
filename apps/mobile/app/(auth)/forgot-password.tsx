@@ -4,6 +4,8 @@ import { Link } from "expo-router";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { describeAuthError, validateEmailField } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
+import { Message } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useNetworkStatus } from "@/hooks/use-network-status";
@@ -16,10 +18,10 @@ import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-const OFFLINE_MESSAGE = "You're offline. Reconnect to the internet and try again.";
-
 export default function ForgotPasswordScreen() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // The form sits in a narrow centred column on a wide window (ADR-0119).
   const { columnStyle } = useReadableLayout(layout.formMaxWidth);
@@ -50,7 +52,7 @@ export default function ForgotPasswordScreen() {
     // An empty or malformed address is refused here, under the field (PrimeTestLab 11035 M-02).
     // Set in the same batch as the attempt bump, so a field error left by the last try (one the
     // server sent) is cleared now rather than spoken again while this request is in flight.
-    const invalid = validateEmailField(email);
+    const invalid = validateEmailField(email, i18n);
     setEmailError(invalid);
     if (invalid) {
       setRetryable(false);
@@ -61,7 +63,7 @@ export default function ForgotPasswordScreen() {
     // Offline is a retry, not a failure — the request never left the device.
     if (!isConnected) {
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
       return;
     }
 
@@ -75,7 +77,7 @@ export default function ForgotPasswordScreen() {
       });
 
       if (resetError) {
-        const copy = describeAuthError(resetError);
+        const copy = describeAuthError(resetError, i18n);
         if (copy.field === "email") setEmailError(copy.message);
         else setError(copy.message);
         return;
@@ -87,7 +89,7 @@ export default function ForgotPasswordScreen() {
       // offer the same retry rather than a dead end.
       console.error("Password reset request failed:", err);
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
     } finally {
       setLoading(false);
     }
@@ -96,13 +98,15 @@ export default function ForgotPasswordScreen() {
   if (sentTo) {
     return (
       <View style={styles.confirmationContainer}>
-        <Text style={styles.title}>Check Your Email</Text>
+        <Text style={styles.title}>{t("auth.checkEmailTitle")}</Text>
         <Text style={styles.confirmationText}>
-          We&apos;ve sent a password reset link to <Text style={styles.strong}>{sentTo}</Text>. Open
-          it on this device to set a new password.
+          <Message
+            id="native.auth.resetLinkSent"
+            values={{ email: <Text style={styles.strong}>{sentTo}</Text> }}
+          />
         </Text>
         <Link href="/(auth)/login" dismissTo style={styles.link}>
-          Back to login
+          {t("auth.backToLogin")}
         </Link>
       </View>
     );
@@ -118,8 +122,8 @@ export default function ForgotPasswordScreen() {
         contentContainerStyle={[styles.container, columnStyle]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>Forgot Password</Text>
-        <Text style={styles.subtitle}>We&apos;ll email you a link to set a new password</Text>
+        <Text style={styles.title}>{t("auth.forgotTitle")}</Text>
+        <Text style={styles.subtitle}>{t("native.auth.forgotSubtitle")}</Text>
 
         {error && (
           <View
@@ -134,8 +138,8 @@ export default function ForgotPasswordScreen() {
 
         <View style={styles.form}>
           <Input
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={emailError}
@@ -151,7 +155,7 @@ export default function ForgotPasswordScreen() {
           />
 
           <Button
-            title={retryable ? "Try again" : "Send reset link"}
+            title={t(retryable ? "errors.tryAgain" : "auth.sendResetLink")}
             onPress={handleSubmit}
             loading={loading}
             disabled={loading}
@@ -164,7 +168,7 @@ export default function ForgotPasswordScreen() {
 
         <View style={styles.footer}>
           <Link href="/(auth)/login" dismissTo style={styles.link}>
-            Back to login
+            {t("auth.backToLogin")}
           </Link>
         </View>
       </ScrollView>

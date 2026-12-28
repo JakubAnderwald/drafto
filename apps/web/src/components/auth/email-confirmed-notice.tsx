@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { EMAIL_CONFIRMED } from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 
 /**
  * Confirms the email address on the login page. The sign-up confirmation email of the mobile
@@ -10,6 +10,7 @@ import { EMAIL_CONFIRMED } from "@drafto/shared";
  * ignored here. Callers must render it inside a `<Suspense>` boundary (it reads search params).
  */
 export function EmailConfirmedNotice() {
+  const { t } = useTranslation();
   const searchParams = useSearchParams();
 
   if (searchParams.get("confirmed") !== "1") return null;
@@ -20,7 +21,7 @@ export function EmailConfirmedNotice() {
       data-testid="email-confirmed-notice"
       className="bg-success-bg text-success-text mb-4 rounded-md p-3 text-sm"
     >
-      {EMAIL_CONFIRMED}
+      {t("auth.emailConfirmed")}
     </div>
   );
 }
