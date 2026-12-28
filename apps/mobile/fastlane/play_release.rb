@@ -449,6 +449,17 @@ module PlayRelease
     raise StoreTexts::Refused, same.map { |language| "the #{language} \"What's New\" is identical to the previous release's" }
   end
 
+  # Runs a listing write. Google Play turning a text down (HTTP 400) is a
+  # refusal: sending it again can't help. Supply reports every API error as a
+  # FastlaneError, so the cause tells them apart; the others stay errors.
+  def self.refusing_rejections(language)
+    yield
+  rescue StandardError => e
+    raise unless e.cause.respond_to?(:status_code) && e.cause.status_code == 400
+
+    raise StoreTexts::Refused, "Google Play turned down the #{language} listing: #{e.message.gsub(/\s+/, ' ').strip[0, 300]}"
+  end
+
   # Writes the listings that differ, creating a missing language. The listing's
   # promo video is not one of our texts, so it is sent back as it is.
   def self.save_listings(client, texts, log)
@@ -461,10 +472,12 @@ module PlayRelease
       wanted = LISTING_FIELDS.keys.to_h { |field| [field, StoreTexts.normalise(fields[field])] }
       next if current && listing_fields(current) == wanted
 
-      client.update_listing_for_language(
-        language: language, title: wanted["title"], short_description: wanted["shortDescription"],
-        full_description: wanted["fullDescription"], video: current&.video
-      )
+      refusing_rejections(language) do
+        client.update_listing_for_language(
+          language: language, title: wanted["title"], short_description: wanted["shortDescription"],
+          full_description: wanted["fullDescription"], video: current&.video
+        )
+      end
       say(log, "#{current ? 'Changed' : 'Created'} the #{language} store listing")
     end
   end
@@ -731,7 +744,7 @@ module PlayRelease
   end
 
   private_class_method :promote_in_edit, :listing_fields, :release_notes, :draft_notes, :refuse_unseen_texts!, :newest_live_release, :refuse_repeated_notes!,
-                       :save_listings, :text_problems, :committed_text_problems,
+                       :save_listings, :refusing_rejections, :text_problems, :committed_text_problems,
                        :refuse_other_codes!, :refuse_serving_fallback!, :newer_live_releases, :drop_country_targeting,
                        :in_edit, :finish_edit, :in_review_behavior, :apply_status, :write_track, :result_for, :say
 

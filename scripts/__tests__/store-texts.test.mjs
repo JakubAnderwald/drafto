@@ -307,6 +307,36 @@ describe("the approved file", () => {
     assert.equal(createHash("sha256").update(json).digest("hex"), sha256);
     assert.equal(payloadFile(structuredClone(payload)).sha256, sha256);
   });
+  it("a later read that failed is a problem until one works", () => {
+    const t = goodTexts();
+    t.reads = { ios: { at: null, attempts: 1, error: "exit 1" } };
+    assert.match(platformProblems(t, "ios").join(), /couldn't be read \(exit 1\)/);
+    assert.deepEqual(platformProblems(t, "ios", { compare: false }), []);
+    t.reads.ios.error = null;
+    assert.deepEqual(platformProblems(t, "ios"), []);
+  });
+  it("very long texts leave out what the store holds, never what ships", () => {
+    const t = goodTexts();
+    const long = (c) => c.repeat(4000);
+    for (const p of ["ios", "android", "macos"]) {
+      const field = p === "android" ? "fullDescription" : "description";
+      for (const [locale, fields] of Object.entries(t.listing[p])) {
+        fields[field] = long("n");
+        t.store[p].listing[locale] = { ...t.store[p].listing[locale], [field]: long("o") };
+      }
+      for (const lang of ["en", "pl"])
+        t.edits[`${p}:${lang}`] = {
+          text: `${p}${lang} ${"w".repeat(480)}`,
+          commentId: 1,
+          draftKey: "k1",
+        };
+    }
+    const md = renderTextsSection(t, ["ios", "android", "macos"]).join("\n");
+    assert.ok(md.length < 45_000, `${md.length}`);
+    assert.equal(md.includes(long("o")), false);
+    assert.equal(md.split(long("n")).length - 1, 6);
+    assert.match(md, /Now: another text \(see the store\)/);
+  });
   it("knows notes typed in a language the listing doesn't have yet", () => {
     const t = goodTexts();
     delete t.store.android.listing["pl-PL"];

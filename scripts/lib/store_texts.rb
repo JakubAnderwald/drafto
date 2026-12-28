@@ -235,13 +235,16 @@ module StoreTexts
 
   # Runs a write. App Store Connect turning a text down is a refusal: sending it
   # again can't help. Spaceship raises other classes for a failed login, a rate
-  # limit and a server error, which stay errors, so the train tries again.
+  # limit and a server error, which stay errors, so the train tries again. A
+  # localization's update wraps every one of them in AppStoreLocalizationError,
+  # so there the cause tells them apart.
   def self.refusing_rejections(locale)
     yield
   rescue StandardError => e
-    raise unless e.class.name == "Spaceship::UnexpectedResponse" && !e.message.start_with?("Temporary App Store Connect error")
+    error = e.class.name == "Spaceship::AppStoreLocalizationError" && e.cause ? e.cause : e
+    raise unless error.class.name == "Spaceship::UnexpectedResponse" && !error.message.start_with?("Temporary App Store Connect error")
 
-    raise Refused, "App Store Connect turned down the #{locale} texts: #{e.message.gsub(/\s+/, ' ').strip[0, 300]}"
+    raise Refused, "App Store Connect turned down the #{locale} texts: #{error.message.gsub(/\s+/, ' ').strip[0, 300]}"
   end
 
   def self.save_localization(loc, locale, fields, mapping, log, create:)

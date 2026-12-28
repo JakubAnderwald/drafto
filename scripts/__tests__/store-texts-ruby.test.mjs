@@ -183,22 +183,44 @@ describe("StoreTexts.apple_save!", { skip }, () => {
   });
 
   it("a text App Store Connect turns down is a refusal; other failures stay errors", () => {
-    const failing = (error) =>
-      ruby(
-        `v = editable\nv.get_app_store_version_localizations.first.define_singleton_method(:update) { |**_| raise ${error} }\nsave(v)`,
-        `module Spaceship
+    // As in fastlane 2.242.0: a localization's update wraps every error, a
+    // create on the version doesn't.
+    const SPACESHIP = `module Spaceship
   class UnexpectedResponse < StandardError; end
   class TooManyRequestsError < StandardError; end
-end`,
+  class AppStoreLocalizationError < StandardError; end
+end`;
+    const failing = (error) =>
+      ruby(
+        `v = editable
+v.get_app_store_version_localizations.first.define_singleton_method(:update) do |**_|
+  raise ${error}
+rescue => e
+  raise Spaceship::AppStoreLocalizationError, "An exception has occurred for locale: en-US. #{e.message}"
+end
+save(v)`,
+        SPACESHIP,
       ).error;
+    assert.match(
+      ruby(
+        `v = editable
+v.define_singleton_method(:create_app_store_version_localization) { |**_| raise Spaceship::UnexpectedResponse, "Bad keyword" }
+save(v, locales: { "en-US" => WANT, "pl" => WANT })`,
+        SPACESHIP,
+      ).error,
+      /^StoreTexts::Refused: .*Bad keyword/,
+    );
     assert.match(
       failing('Spaceship::UnexpectedResponse, "An attribute value is invalid. - no emoji"'),
       /^StoreTexts::Refused: App Store Connect turned down the en-US texts: An attribute.*no emoji/,
     );
-    assert.match(failing('Spaceship::TooManyRequestsError, "slow down"'), /^Spaceship::TooMany/);
+    assert.match(
+      failing('Spaceship::TooManyRequestsError, "slow down"'),
+      /^Spaceship::AppStoreLocalizationError.*slow down/,
+    );
     assert.match(
       failing('Spaceship::UnexpectedResponse, "Temporary App Store Connect error: {}"'),
-      /^Spaceship::UnexpectedResponse/,
+      /^Spaceship::AppStoreLocalizationError.*Temporary/,
     );
   });
   it("refuses a language nobody approved", () => {
@@ -423,6 +445,22 @@ describe("PlayRelease.promote with approved texts", { skip }, () => {
       assert.equal(did(r).at(-1), "abort");
     });
   }
+  it("a listing Google Play turns down is a refusal; other failures stay errors", () => {
+    const failing = (status) =>
+      play(`c = FakePlay.new([old_release], [listing])
+api = Class.new(StandardError) { define_method(:status_code) { ${status} } }
+c.define_singleton_method(:update_listing_for_language) do |**_|
+  raise api, "badRequest"
+rescue => e
+  raise "Google Api Error: #{e.message} - Title is not allowed"
+end
+promote(c)`);
+    const refused = failing(400);
+    assert.match(refused.error, /^StoreTexts::Refused: Google Play turned down the pl-PL listing/);
+    assert.equal(did(refused).includes("commit"), false);
+    for (const status of [401, 403, 429, 503])
+      assert.match(failing(status).error, /^RuntimeError: Google Api Error/);
+  });
   it("a dry run only validates", () => {
     const r = play(`promote(FakePlay.new([old_release], [listing]), dry_run: true)`);
     assert.deepEqual(did(r), ["begin", "listing", "track", "validate", "abort"]);

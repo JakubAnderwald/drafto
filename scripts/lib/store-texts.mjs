@@ -360,8 +360,10 @@ export function platformProblems(texts, platform, { compare = true } = {}) {
   const out = [];
   const store = texts?.store?.[platform];
   const listing = texts?.listing?.[platform] ?? {};
-  if (!store && compare) {
-    const error = texts?.reads?.[platform]?.error;
+  // A failed read also counts when an older one worked: the store may have
+  // changed since. The next read that works clears it.
+  const error = texts?.reads?.[platform]?.error;
+  if (compare && (!store || error)) {
     out.push(
       error
         ? `the store's current texts couldn't be read (${error}); the train tries again`
@@ -500,7 +502,11 @@ function approvedLines(platform, payload) {
   });
 }
 
-function listingLines(texts, platform) {
+// GitHub takes 65,536 characters in an issue body. A longer texts section leaves
+// out what the store holds now; what the approval ships is always shown.
+const SECTION_MAX = 45_000;
+
+function listingLines(texts, platform, { withNow }) {
   const diff = listingDiff(texts, platform);
   if (!texts.store?.[platform]) return [];
   if (!diff.length) return ["", `**${PLATFORM_LABEL[platform]}:** same as the store.`];
@@ -510,8 +516,8 @@ function listingLines(texts, platform) {
       "",
       `<details><summary>${d.locale}: ${FIELD_LABEL[d.field]}</summary>`,
       "",
-      d.from ? "Now:" : "Now: empty.",
-      ...(d.from ? ["", ...fenced(d.from)] : []),
+      !d.from ? "Now: empty." : withNow ? "Now:" : "Now: another text (see the store).",
+      ...(d.from && withNow ? ["", ...fenced(d.from)] : []),
       "",
       "After this release:",
       "",
@@ -568,7 +574,9 @@ export function renderTextsSection(
   if (!open.length) return lines;
   lines.push("", "### Store listing");
   if (!compare) lines.push("", "_A dry run doesn't read the stores, so nothing is compared here._");
-  for (const p of open) lines.push(...listingLines(texts, p));
+  const listing = (withNow) => open.flatMap((p) => listingLines(texts, p, { withNow }));
+  const full = listing(true);
+  lines.push(...([...lines, ...full].join("\n").length > SECTION_MAX ? listing(false) : full));
   if (open.includes("android")) {
     lines.push(
       "",
@@ -610,7 +618,7 @@ export function textsNotShownComment(column) {
 
 export function textsMismatchComment(platform, problems) {
   return [
-    `⚠️ **${PLATFORM_LABEL[platform]} is released, but its texts don't read back as approved:**`,
+    `⚠️ **${PLATFORM_LABEL[platform]}'s release was committed, but its texts don't read back as approved:**`,
     "",
     ...problems.map((p) => `- ${p}.`),
     "",

@@ -526,7 +526,10 @@ describe("a promote lane that refuses the texts", () => {
       env: ON,
     });
     assert.ok(state.train.stores.android.promotedAt);
-    assert.match(lastComment(w, n), /Android is released, but.*\n\n- the en-US title differs/);
+    assert.match(
+      lastComment(w, n),
+      /Android's release was committed, but.*\n\n- the en-US title differs/,
+    );
   });
 });
 
