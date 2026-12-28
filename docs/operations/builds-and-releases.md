@@ -93,7 +93,8 @@ JSON object on the same line. A script that runs a lane reads the **last** stdou
 line starting with `DRAFTO_RESULT `. fastlane's summary table still prints after it.
 The lanes write the line straight to stdout, so it carries no fastlane timestamp. A
 lane that fails or refuses prints no such line, so a missing line means the lane did
-not confirm success. It does not prove the store is unchanged. A refusal (the tag
+not confirm success. The one exception is a `promote` that refuses its
+[store texts](#store-texts-in-the-promote-lanes): it prints `textsRefused` and fails. It does not prove the store is unchanged. A refusal (the tag
 guard, or a Play refusal inside its edit) writes nothing, but a lane can fail after a
 write went through. The Apple `promote` lanes set the phased-release and
 automatic-release settings before `deliver` submits, and a Play commit can land even
@@ -407,9 +408,11 @@ that is the only one in a production draft is promoted, keeping the draft's name
 notes. If production has an unfinished rollout (`inProgress` or `halted`) of an older
 code, the promote replaces it and lists that code in `superseded`.
 
-The lane writes no release notes, pushes no tag and posts no "Now live" comment.
-Write the production "What's new" on the release in the Play Console, as for
-[the rebuild lane](#release-to-google-play-production-track).
+The lane pushes no tag and posts no "Now live" comment. Run by hand, it writes no
+release notes either: write the production "What's new" on the release in the Play
+Console, as for [the rebuild lane](#release-to-google-play-production-track). The
+release train passes `texts:` and the lane saves the
+[approved store texts](#store-texts-in-the-promote-lanes) in the same edit.
 
 #### Play commits the whole app, not one edit
 
@@ -827,9 +830,42 @@ in valid state` and `You must provide a value for the attribute 'whatsNew'`.
 > run. Use it to check the build the real run would pick; select a build by hand in
 > App Store Connect if that is what you want.
 
-Store metadata (description, keywords, screenshots, privacy labels) is **not**
-managed from the repo — `skip_metadata` / `skip_screenshots` are on, so everything
-on the version page is whatever you entered in App Store Connect.
+Run by hand, the lane changes no store metadata: `skip_metadata` / `skip_screenshots`
+are on, so everything on the version page is whatever App Store Connect holds.
+
+### Store texts in the promote lanes
+
+The release train saves "What's New" and the listing texts to the stores
+([ADR-0132](../adr/0132-release-train-writes-the-store-texts.md); what the operator
+sees is in [dark-factory.md → Store texts](../features/dark-factory.md#store-texts)).
+The listing texts live in the repo, one file per language:
+
+| File                                             | Used for                                                                                                                                                              |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/mobile/store/metadata/{en-US,pl-PL}.json`  | iOS. `googlePlay` holds Google Play's title and descriptions. `name`, `subtitle` and `privacyUrl` also apply to the Mac, because App Store Connect keeps them per app |
+| `apps/desktop/store/metadata/{en-US,pl-PL}.json` | The Mac App Store's description, keywords, promotional text, support and marketing links                                                                              |
+
+Screenshots, review information, age rating, privacy answers and pricing stay manual.
+
+- **Reading:** `pnpm release:texts:ios`, `pnpm release:texts:android` (in `apps/mobile`)
+  and `pnpm release:texts` (in `apps/desktop`) print the store's current texts in
+  `DRAFTO_RESULT` under `texts`. They change nothing.
+- **Saving:** the three `promote` lanes take `texts:<sha256>`, which names
+  `store-texts-<sha256>.json` in `DRAFTO_STORE_TEXTS_DIR`. Only the train writes that
+  file, after the approval. The lane checks the hash, the platform and the version,
+  writes only the fields that differ, reads them back and compares, all before it
+  submits. On Play this happens inside the release's own edit, so a refusal commits
+  nothing.
+- **Refusing:** a "What's New" identical to the previous version's, a language nobody
+  approved, a store text that changed since the Release issue showed it, a text the
+  store turns down, or one that reads back differently. The lane then fails with
+  `DRAFTO_RESULT {"platform":…,"textsRefused":[…]}` and submits nothing.
+- **After a Play commit** the lane reads the texts once more. A difference there comes
+  as `textsMismatch` in a successful result: the edit is already committed, so nothing
+  is undone and the train goes on. It comments on the Release issue; check the texts in
+  Play Console.
+- **App Store Connect locks the name, subtitle and privacy link** while either app is
+  in review. The lane refuses only when it would have to change one of them.
 
 ### App Store status and phased release (iOS)
 

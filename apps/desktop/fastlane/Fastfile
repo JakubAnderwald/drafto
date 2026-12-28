@@ -7,6 +7,9 @@ default_platform(:mac)
 BUNDLE_ID = "eu.drafto.mobile"
 PROJECT_ROOT = File.expand_path("..", __dir__)
 
+# The release train's store texts, shared with apps/mobile/fastlane/Fastfile.
+require File.expand_path("../../../scripts/lib/store_texts.rb", __dir__)
+
 # App Review answers App Store Connect otherwise blocks a submission on. Drafto
 # integrates no ad framework (no IDFA), reaches the network only over HTTPS/TLS
 # provided by the OS (exempt encryption — the same claim as
@@ -994,6 +997,55 @@ def upload_store_screenshots(platform:, app_identifier:)
   UI.success("Uploaded #{pngs.length} screenshots (#{platform})")
 end
 
+# ---------- store texts (ADR-0132) ----------
+
+# The approved texts named by the lane's texts: option (a sha256), or nil
+# without one. The release train writes the file and sets DRAFTO_STORE_TEXTS_DIR.
+def approved_store_texts(options, platform:, version: nil)
+  sha256 = options[:texts].to_s.strip
+  return nil if sha256.empty?
+
+  StoreTexts.load(dir: ENV.fetch("DRAFTO_STORE_TEXTS_DIR", nil), sha256: sha256, platform: platform, version: version)
+rescue ArgumentError => e
+  UI.user_error!(e.message)
+end
+
+# Runs the block, and turns a text the store can't take as approved into a
+# DRAFTO_RESULT line the train reads, then a failed lane.
+def refusing_store_texts(platform:)
+  yield
+rescue StoreTexts::Refused => e
+  emit_drafto_result("platform" => platform, "textsRefused" => e.reasons)
+  UI.user_error!("Nothing was submitted: #{e.message}")
+end
+
+# What App Store Connect holds for the texts lane. Read-only.
+def appstore_texts(asc_platform:, app_identifier:, platform:)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  UI.user_error!("#{app_identifier} not found in App Store Connect") if app.nil?
+
+  { "platform" => platform,
+    "texts" => StoreTexts.apple_read(
+      app: app, platform: Spaceship::ConnectAPI::Platform.map(asc_platform), app_infos: app_infos_of(app)
+    ) }
+end
+
+# Every app-information record of the app: on sale, in review and in preparation.
+def app_infos_of(app)
+  -> { Spaceship::ConnectAPI.get_app_infos(app_id: app.id).to_models }
+end
+
+# Saves the approved texts to the version being prepared and reads them back.
+def save_appstore_texts(approved, asc_platform:, app_identifier:, platform:, version:)
+  app = Spaceship::ConnectAPI::App.find(app_identifier)
+  refusing_store_texts(platform: platform) do
+    StoreTexts.apple_save!(
+      app: app, platform: Spaceship::ConnectAPI::Platform.map(asc_platform), app_infos: app_infos_of(app),
+      version: version, approved: approved, log: ->(message) { UI.message(message) }
+    )
+  end
+end
+
 # ---------- macOS ----------
 
 platform :mac do
@@ -1009,9 +1061,10 @@ platform :mac do
     restoring_lane_rewritten_files { build_and_submit(destination: "appstore", submit: options[:submit]) }
   end
 
-  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), require_tag: (false; true requires build_number: and its desktop@<version>+<build> release tag, which only a build of merged main has). Prints a final DRAFTO_RESULT line."
+  desc "Submit an ALREADY-UPLOADED macOS TestFlight build for Mac App Store review. Does NOT build — no CocoaPods, no Metro, no build_mac_app — so it needs no dependency preflight and is safe from any checkout with the Ruby gems installed. Options: build_number: (default: newest macOS build of the package.json version), submit: (true), phased_release: (true), automatic_release: (false), texts: (the sha256 of the train's approved store texts, saved and read back before submitting), require_tag: (false; true requires build_number: and its desktop@<version>+<build> release tag, which only a build of merged main has). Prints a final DRAFTO_RESULT line."
   lane :promote do |options|
     app_version = package_json_version
+    texts = approved_store_texts(options, platform: "macos", version: app_version)
     submit = option_bool(options, :submit, true)
     phased_release = option_bool(options, :phased_release, true)
     automatic_release = option_bool(options, :automatic_release, false)
@@ -1043,13 +1096,18 @@ platform :mac do
     # before anything is submitted. Gated on submit: submit:false is a dry run and
     # must leave the version's release settings untouched.
     if submit
-      apply_appstore_release_settings(
+      version = apply_appstore_release_settings(
         asc_platform: "osx",
         app_identifier: BUNDLE_ID,
         app_version: app_version,
         phased_release: phased_release,
         automatic_release: automatic_release
       )
+      if texts
+        save_appstore_texts(
+          texts, asc_platform: "osx", app_identifier: BUNDLE_ID, platform: "macos", version: version
+        )
+      end
     end
 
     # automatic_release:/phased_release: are INERT on this call — deliver reads
@@ -1121,7 +1179,22 @@ platform :mac do
       build: build_number.to_s,
       submitted: submitted,
       phasedRelease: phased_release,
-      automaticRelease: automatic_release
+      automaticRelease: automatic_release,
+      **(texts ? { texts: options[:texts].to_s } : {})
+    )
+  end
+
+  desc "Read-only: the store texts App Store Connect holds for macOS (listing, What's New of the version being prepared and of the one on sale). Prints a final DRAFTO_RESULT line."
+  lane :store_texts do
+    app_store_connect_api_key(
+      key_id: ENV["ASC_API_KEY_ID"],
+      issuer_id: ENV["ASC_API_ISSUER_ID"],
+      key_filepath: ENV["ASC_API_KEY_P8_PATH"],
+      key_content: ENV["ASC_API_KEY_P8"],
+      in_house: false
+    )
+    emit_drafto_result(
+      appstore_texts(asc_platform: "osx", app_identifier: BUNDLE_ID, platform: "macos")
     )
   end
 
