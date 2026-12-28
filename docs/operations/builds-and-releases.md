@@ -861,8 +861,8 @@ Screenshots, review information, age rating, privacy answers and pricing stay ma
   store turns down, or one that reads back differently. The lane then fails with
   `DRAFTO_RESULT {"platform":…,"textsRefused":[…]}` and submits nothing.
 - **After a Play commit** the lane reads the texts once more. A difference there comes
-  as `textsMismatch` in a successful result: the release is already out, so nothing is
-  undone and the train goes on. It comments on the Release issue; check the texts in
+  as `textsMismatch` in a successful result: the edit is already committed, so nothing
+  is undone and the train goes on. It comments on the Release issue; check the texts in
   Play Console.
 - **App Store Connect locks the name, subtitle and privacy link** while either app is
   in review. The lane refuses only when it would have to change one of them.
