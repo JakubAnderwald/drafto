@@ -16,6 +16,8 @@
 // scripts/release-train.sh to run in a beta build root:
 //   {type:"dispatch-candidates", issue, sha, lanes:[...], logKeys:{lane: key}}
 //   {type:"store-lane", id, op, platform, root, sha, cwd, command, args, commandLine}
+// or, needing no root, {type:"draft-texts", issue, key, input}: have "What's
+// New" drafted from <input> (ADR-0132) and report with record-draft.
 // The runner reports back through record-dispatch / record-store-lane. Every
 // store lane is validated by dispatch-release.mjs assertTrainStoreLane here,
 // and again by the runner before it runs. Nothing here runs a store lane,
@@ -41,6 +43,7 @@
 //                                                    when only one store got a release
 //   record-dispatch --lane mobile|desktop --json '<dispatch output>' [--sha <cut sha>]
 //   record-store-lane --op <op> --platform ios|android|macos --rc <rc> --log <file> [--id <id>]
+//   record-draft --key <key> --rc <rc> --file <out>  the "What's New" drafting call's output
 //   retry                                           a blocked train → where it was; stalled rollouts
 //                                                    resume; a halt that gave up is tried again
 //   reset-train                                     forget the open train (the issue is left)
@@ -64,6 +67,8 @@ import {
   readSync,
   closeSync,
   fstatSync,
+  writeFileSync,
+  renameSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -165,6 +170,25 @@ import {
   haltFailedComment,
   rolloutStalledComment,
 } from "./release-train-decide.mjs";
+import {
+  approveTexts,
+  currentTextsHash,
+  heldPlatforms,
+  holdRefused,
+  noteSavedTexts,
+  prepareTexts,
+  recordDraftOutput,
+  recordTextsRead,
+  textsForRecut,
+  textsOn,
+  writeApproved,
+} from "./release-train-texts.mjs";
+import {
+  heldTextsComment,
+  redraftedComment,
+  textsMismatchComment,
+  textsNotShownComment,
+} from "./store-texts.mjs";
 import { APPLIED_LABEL, CONFIG_PATH, TEMPLATES_PATH } from "./hosted-config.mjs";
 
 const execFileP = promisify(execFile);
@@ -438,6 +462,17 @@ export function createGithub({ repo = REPO } = {}) {
         labels: (v.labels ?? []).map((l) => l?.name).filter(Boolean),
       };
     },
+    // A card's title and body, for the "What's New" draft. The body is data.
+    async issueText(number) {
+      const v = JSON.parse(
+        await gh(["issue", "view", String(number), "--repo", repo, "--json", "title,body,labels"]),
+      );
+      return {
+        title: v.title ?? "",
+        body: v.body ?? "",
+        labels: (v.labels ?? []).map((l) => l.name),
+      };
+    },
     // The PR whose merge into main made commit <sha>, or null.
     async mergedPr(sha) {
       const list = JSON.parse((await gh(["api", `repos/${repo}/commits/${sha}/pulls`])) || "[]");
@@ -448,6 +483,8 @@ export function createGithub({ repo = REPO } = {}) {
       return {
         number: pr.number,
         headSha: pr.head?.sha ?? null,
+        headRef: pr.head?.ref ?? "",
+        body: pr.body ?? "",
         labels: (pr.labels ?? []).map((l) => l?.name).filter(Boolean),
       };
     },
@@ -595,6 +632,27 @@ export function createDefaultDeps({ repoRoot = SCRIPT_REPO_ROOT, env = process.e
       factoryPaused: async () =>
         isFactoryPaused(await loadFactoryState(path.join(repoRoot, "logs", "factory-state.json"))),
     },
+    // A store link's own HTTP status, 0 when it doesn't answer. A redirect isn't
+    // followed. English is asked for because the site sends a Polish browser
+    // from an English address to the Polish one.
+    linkStatus: async (url) => {
+      try {
+        const res = await fetch(url, {
+          redirect: "manual",
+          headers: { "accept-language": "en" },
+          signal: AbortSignal.timeout(15_000),
+        });
+        await res.body?.cancel();
+        return res.status;
+      } catch {
+        return 0;
+      }
+    },
+    writeFile: (file, text) => {
+      const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+      writeFileSync(tmp, text, { mode: 0o600 });
+      renameSync(tmp, file);
+    },
     // "green" | "failed" | "timeout" (= pending) from one look at main's checks.
     mainCi: async (sha) => (await waitForMainCi({ sha, waitMs: 0, intervalMs: 1 })).result,
     proc: {
@@ -692,6 +750,29 @@ function commentOnce(train, ctx, key, body) {
   });
 }
 
+// Queues a comment about the store texts. It is saved together with the state
+// change it tells about, because a hold nobody hears of would leave the release
+// waiting: when the post fails, a later tick posts it (postTextNotices).
+function queueTextNotice(train, key, body) {
+  train.textNotices.push({ key, body });
+}
+
+// Never throws. Posts the queued comments in order, stopping at a failure.
+async function postTextNotices(train, ctx) {
+  while (train.textNotices.length) {
+    const { key, body } = train.textNotices[0];
+    try {
+      await commentOnce(train, ctx, key, body);
+    } catch (err) {
+      ctx.log(
+        `WARNING: could not comment on #${train.issue} about the store texts (${err.message}); a later tick posts it`,
+      );
+      return;
+    }
+    train.textNotices.shift();
+  }
+}
+
 function newTrainId() {
   return randomBytes(4).toString("hex");
 }
@@ -739,9 +820,42 @@ async function syncBody(state, ctx) {
     train.bodyHash = h;
     edited = true;
   }
+  await noteShownTexts(train, ctx);
   // The published body now shows this train's gate coverage.
   await noteShownCoverage(train, ctx);
   return edited;
+}
+
+// Record which store texts the published body shows. When they changed while
+// the issue already sat in Approved, that drag was about the texts before, so
+// it is disarmed and the next step sends the issue back for a fresh one.
+async function noteShownTexts(train, ctx) {
+  if (!train.texts) return;
+  const hash = currentTextsHash(train);
+  if (hash === train.texts.shownHash) return;
+  const armed = train.approval ? "heldArmedAt" : "armedAt";
+  if (train[armed]) {
+    const item = await ctx.deps.board.itemFor(train.issue);
+    if (item?.status === COLUMN.approved) {
+      train[armed] = null;
+      train.texts.unseenDrag = true;
+    }
+  }
+  train.texts.shownHash = hash;
+}
+
+// Send an issue whose drag came before the texts it shows now back to <column>.
+async function returnUnseenDrag(state, train, ctx, column) {
+  ctx.log(
+    `#${train.issue} is in Approved, but its store texts changed since the issue showed them`,
+  );
+  await moveIssue(train, ctx, column);
+  train.texts.unseenDrag = false;
+  queueTextNotice(train, `texts-not-shown:${ctx.iso()}`, textsNotShownComment(column));
+  await ctx.save();
+  await syncBody(state, ctx);
+  await postTextNotices(train, ctx);
+  return null;
 }
 
 // Record the gate coverage the published body shows (train.shownCoverage),
@@ -1238,6 +1352,10 @@ function resetToCollecting(train) {
   train.hostedConfigHash = null;
   train.hostedConfigPrs = null;
   train.shownCoverage = {};
+  train.texts = textsForRecut(train.texts);
+  train.approvedTexts = {};
+  train.textsHeld = {};
+  train.heldArmedAt = null;
   train.armedAt = null;
   train.blockedFrom = null;
   train.blockedReason = null;
@@ -1950,6 +2068,19 @@ async function simulateCandidates(state, train, ctx, lanes) {
   return cont("simulated candidates");
 }
 
+// The store-text step (release-train-texts.mjs) with this file's I/O.
+function textsStep(state, train, ctx) {
+  return prepareTexts(train, ctx, {
+    readStore: (platform) =>
+      emitStoreLane(ctx, storeLaneSpec("texts", platform), {
+        id: `train:${train.issue}:${platform}:texts`,
+        sha: train.cutSha,
+        train,
+      }),
+    range: () => unreleasedCommits(state, ctx, train.cutSha),
+  });
+}
+
 async function becomeReady(state, train, ctx) {
   train.state = "ready";
   train.readyAt = ctx.iso();
@@ -2048,7 +2179,13 @@ async function handleBuilding(state, train, ctx) {
     if (w === "blocked") return null;
     if (w === "found") progressed = true;
   }
-  if (candidatesComplete(train)) return becomeReady(state, train, ctx);
+  if (candidatesComplete(train)) {
+    if (textsOn(train, ctx)) {
+      const t = await textsStep(state, train, ctx);
+      if (t.waiting) return t.action;
+    }
+    return becomeReady(state, train, ctx);
+  }
   if (progressed) return cont("recorded lane outcomes");
   const missing = lanesOf(train.platforms).filter((l) => {
     if (laneHasCandidates(train, l)) return false;
@@ -2081,13 +2218,27 @@ async function handleReady(state, train, ctx, issue) {
   if (r) return r;
   // A train cut with no app changes (an operator /cut) needs no drag either.
   if (!anyPlatform(train.platforms)) return closeOutWithoutRelease(state, train, ctx, train.cutSha);
+  const texts = textsOn(train, ctx);
+  const shownHash = train.texts?.shownHash ?? null;
+  if (texts) {
+    const t = await textsStep(state, train, ctx);
+    if (t.waiting) return t.action;
+  }
   const item = await ctx.deps.board.itemFor(train.issue);
   if (item?.itemId) train.itemId = item.itemId;
   if (item?.status !== COLUMN.approved) {
     // Outside Approved since these candidates were posted: the next drag there
     // is about them.
     train.armedAt ??= ctx.iso();
+    if (train.texts) train.texts.unseenDrag = false;
     return null;
+  }
+  if (
+    texts &&
+    (train.texts.unseenDrag || (train.armedAt && currentTextsHash(train) !== shownHash))
+  ) {
+    train.armedAt = ctx.iso();
+    return returnUnseenDrag(state, train, ctx, COLUMN.onBeta);
   }
   if (!train.armedAt) {
     // Already in Approved when the candidates were posted: a drag made before
@@ -2124,14 +2275,51 @@ async function handleReady(state, train, ctx, issue) {
     );
     return null;
   }
+  const held = texts ? approveTexts(train, ctx).held : [];
   train.approval = { at: ctx.iso(), sha: train.cutSha };
   if (ctx.dryRun) train.simulated = true;
   train.state = "releasing";
   ctx.log(`release train #${train.issue} is approved at ${sha12(train.cutSha)}; releasing`);
+  if (held.length) queueHeldNotice(train, ctx, held);
   await ctx.save();
   await moveIssue(train, ctx, COLUMN.releasing);
   await commentOnce(train, ctx, "releasing", releasingComment(train));
+  await postTextNotices(train, ctx);
   return cont("approved");
+}
+
+function queueHeldNotice(train, ctx, platforms) {
+  queueTextNotice(train, `texts-held:${ctx.iso()}`, heldTextsComment(train, platforms));
+}
+
+// An approved train with platforms held back over their texts: keep the texts
+// on the issue current, and take a fresh drag to Approved as the approval of
+// those platforms.
+async function heldTextsStep(state, train, ctx) {
+  if (!textsOn(train, ctx) || !heldPlatforms(train).length) return null;
+  const { shownHash } = train.texts;
+  const t = await textsStep(state, train, ctx);
+  if (t.waiting) return t.action;
+  const item = await ctx.deps.board.itemFor(train.issue);
+  if (item?.status !== COLUMN.approved) {
+    train.heldArmedAt ??= ctx.iso();
+    train.texts.unseenDrag = false;
+    return null;
+  }
+  if (!train.heldArmedAt || currentTextsHash(train) !== shownHash) {
+    train.heldArmedAt = ctx.iso();
+    return returnUnseenDrag(state, train, ctx, COLUMN.releasing);
+  }
+  const { approved, held } = approveTexts(train, ctx);
+  train.heldArmedAt = null;
+  ctx.log(
+    `#${train.issue}: texts approved for ${approved.join(", ") || "no platform"}${held.length ? `; still held: ${held.join(", ")}` : ""}`,
+  );
+  if (held.length) queueHeldNotice(train, ctx, held);
+  await ctx.save();
+  await moveIssue(train, ctx, COLUMN.releasing);
+  await postTextNotices(train, ctx);
+  return cont("approved held texts");
 }
 
 // The one store-lane action <platform> needs now, or null.
@@ -2158,19 +2346,33 @@ function storeAction(state, train, ctx, platform) {
       train,
     });
   };
+  // The approved texts go with the promote; a held platform isn't promoted. A
+  // train approved while the feature was off has neither.
+  const texts = ctx.knobs.texts;
+  const held = texts && train.textsHeld?.[platform];
+  const withTexts = () => {
+    if (!texts || !train.approvedTexts?.[platform]) return {};
+    // Neither pass runs the lane, so neither writes or records anything.
+    if (ctx.dryRun || ctx.noRoot) return { texts: train.approvedTexts[platform].sha256 };
+    noteSavedTexts(state, train, platform);
+    return { texts: writeApproved(train, ctx, platform) };
+  };
   if (platform === "android") {
     if (s.promotedAt) return null;
     if (s.verify) return emit("status", {});
+    if (held) return null;
     return emit("promote", {
       versionCode: train.candidates.android?.versionCode,
       rollout: ctx.knobs.playSteps[0],
+      ...withTexts(),
     });
   }
   if (s.releasedAt) return null;
   const version = train.versions[platform === "ios" ? "mobile" : "desktop"];
   if (!s.submittedAt) {
     if (s.verify) return emit("status", { version });
-    return emit("promote", { build: train.candidates[platform]?.build });
+    if (held) return null;
+    return emit("promote", { build: train.candidates[platform]?.build, ...withTexts() });
   }
   const last = Date.parse(s.lastPollAt ?? s.submittedAt) || 0;
   if (ctx.nowMs() - last < ctx.knobs.pollMin * MIN) return null;
@@ -2467,7 +2669,12 @@ async function finishTrain(state, train, ctx) {
 
 async function handleReleasing(state, train, ctx) {
   await finishReviewResume(train, ctx);
-  if (allReleased(train)) return finishTrain(state, train, ctx);
+  if (allReleased(train)) {
+    // Finishing clears the train, and an unposted comment with it.
+    if (!train.textNotices.length) return finishTrain(state, train, ctx);
+    ctx.log(`#${train.issue}: finishing once its comments about the store texts are posted`);
+    return null;
+  }
   if (train.platforms.web && !platformReleased(train, "web") && storesReleased(train)) {
     const r = await promoteWeb(state, train, ctx);
     if (r) return r;
@@ -2479,7 +2686,7 @@ async function handleReleasing(state, train, ctx) {
     const a = storeAction(state, train, ctx, platform);
     if (a) return a;
   }
-  return null;
+  return heldTextsStep(state, train, ctx);
 }
 
 const RELEASE_ORDER = Object.freeze(["ios", "macos", "android"]);
@@ -2650,6 +2857,7 @@ async function trainStep(state, ctx) {
     ctx.log(`release train #${train.issue} is held (${PAUSE_LABEL} label)`);
     return null;
   }
+  await postTextNotices(train, ctx);
   if (!train.hostedConfigPrs) await checkConfigPrs(state, train, ctx);
   await syncGateLabels(train, ctx, issue);
   let action;
@@ -2830,6 +3038,18 @@ async function storeFailure(state, train, ctx, platform, s, why) {
 
 async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logPath }) {
   const train = state.train;
+  if (op === "texts") {
+    // The store may be read before the approval, and again for a held platform.
+    if (!train?.texts) return { recorded: false };
+    recordTextsRead(train, ctx, {
+      platform,
+      rc,
+      result,
+      where: logPath ? `; log ${logPath}` : "",
+      saved: state.savedTexts[platform],
+    });
+    return { recorded: true };
+  }
   // A blocked train takes only the status reads of its App Review watch.
   const watched =
     train?.state === "blocked" && op === "status" && reviewWatchPlatform(train) === platform;
@@ -2842,6 +3062,16 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
   const ok = rc === 0 && result != null;
   const why = rc === 0 ? "no DRAFTO_RESULT line" : `exit ${rc}`;
   const where = logPath ? `; log ${logPath}` : "";
+  if (op === "promote" && Array.isArray(result?.textsRefused) && train.approvedTexts[platform]) {
+    // The lane checked the texts before it submitted anything.
+    holdRefused(train, platform, result.textsRefused);
+    s.verify = false;
+    ctx.log(`${platform}: not submitted, its texts were refused${where}`);
+    queueHeldNotice(train, ctx, [platform]);
+    await ctx.save();
+    await postTextNotices(train, ctx);
+    return { recorded: true };
+  }
   if (platform === "android") {
     const code = train.candidates.android?.versionCode;
     if (op === "promote") {
@@ -2867,6 +3097,15 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
       });
       pushRollout(state, train, ctx, rollout, { status: result.status ?? null });
       ctx.log(`Google Play production: versionCode ${code} at ${Math.round(rollout * 100)}%`);
+      if (Array.isArray(result.textsMismatch) && result.textsMismatch.length) {
+        queueTextNotice(
+          train,
+          `texts-mismatch:${platform}`,
+          textsMismatchComment(platform, result.textsMismatch.map(String)),
+        );
+        await ctx.save();
+        await postTextNotices(train, ctx);
+      }
       return { recorded: true };
     }
     if (op === "status") {
@@ -3194,6 +3433,20 @@ export async function recordStoreLane(
     return r;
   }
   throw new Error(`unknown store-lane id: ${key}`);
+}
+
+// The "What's New" drafting call's output (a draft-texts action).
+export async function recordDraft(state, ctx, { key, rc, output = "" }) {
+  const train = state.train;
+  const { recorded, changed = [] } = recordDraftOutput(train, ctx, { key, rc, output });
+  if (!recorded) {
+    ctx.log(`no train waits for the draft ${key}; ignoring it`);
+    return { recorded: false };
+  }
+  if (changed.length) queueTextNotice(train, `redrafted:${key}`, redraftedComment(changed));
+  await ctx.save();
+  await postTextNotices(train, ctx);
+  return { recorded: true };
 }
 
 // ── Operator commands ───────────────────────────────────────────────────────
@@ -3764,6 +4017,18 @@ export async function main(argv, { env = process.env, deps } = {}) {
         log: ctx.logs,
       }));
     }
+    case "record-draft": {
+      for (const f of ["key", "rc", "file"]) {
+        if (flags[f] === undefined) throw new Error(`record-draft requires --${f}`);
+      }
+      if (!/^\d+$/.test(String(flags.rc)))
+        throw new Error(`--rc must be an exit code, got ${flags.rc}`);
+      const output = io.proc.readTail(flags.file);
+      return locked(async (state, ctx) => ({
+        ...(await recordDraft(state, ctx, { key: flags.key, rc: Number(flags.rc), output })),
+        log: ctx.logs,
+      }));
+    }
     case "retry":
       return locked((state, ctx) => retryTrain(state, ctx));
     case "reset-train":
@@ -3788,7 +4053,7 @@ export async function main(argv, { env = process.env, deps } = {}) {
     case "-h":
       return {
         usage:
-          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web|card-scope> [flags]; see the header of scripts/lib/release-train.mjs",
+          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|record-draft|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web|card-scope> [flags]; see the header of scripts/lib/release-train.mjs",
       };
     default:
       throw new Error(`Unknown subcommand: ${sub}`);

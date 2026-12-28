@@ -4,6 +4,7 @@
 // and the Release issue's body and comments. No I/O: scripts/lib/release-train.mjs
 // feeds these with what it read from git, GitHub, the board and Vercel.
 
+import { renderTextsSection } from "./store-texts.mjs";
 import { createHash } from "node:crypto";
 import {
   laneRebuildTriggers,
@@ -53,6 +54,7 @@ export const KNOB_DEFAULTS = Object.freeze({
   webWaitMin: 60,
   pollMin: 30,
   storeMaxAttempts: 3,
+  texts: true,
 });
 
 const POSITIVE_INT = /^[1-9]\d*$/;
@@ -108,6 +110,8 @@ export function parseKnobs(env = {}, overrides = {}) {
     webWaitMin: int("FACTORY_TRAIN_WEB_WAIT_MIN", KNOB_DEFAULTS.webWaitMin),
     pollMin: int("FACTORY_TRAIN_POLL_MIN", KNOB_DEFAULTS.pollMin),
     storeMaxAttempts: int("FACTORY_TRAIN_STORE_MAX_ATTEMPTS", KNOB_DEFAULTS.storeMaxAttempts),
+    // The store texts (ADR-0132) are on unless this is exactly 0.
+    texts: String(env.FACTORY_TRAIN_TEXTS ?? "").trim() !== "0",
     warnings,
   };
 }
@@ -356,11 +360,13 @@ export function storeLaneSpec(op, platform, params = {}) {
     "automatic_release:true",
     "phased_release:true",
   ];
+  const texts = params.texts ? [`texts:${params.texts}`] : [];
   let args;
   if (platform === "ios" || platform === "macos") {
     const prefix = platform === "ios" ? ":ios" : "";
-    if (op === "promote")
-      args = [`release:promote${prefix}`, `build_number:${params.build}`, ...apple];
+    if (op === "promote") {
+      args = [`release:promote${prefix}`, `build_number:${params.build}`, ...apple, ...texts];
+    } else if (op === "texts") args = [`release:texts${prefix}`];
     else if (op === "status") args = [`release:status${prefix}`, `version:${params.version}`];
     else if (op === "phased") {
       args = [`release:phased${prefix}`, `action:${params.action}`, `version:${params.version}`];
@@ -372,6 +378,7 @@ export function storeLaneSpec(op, platform, params = {}) {
         `version_code:${params.versionCode}`,
         `rollout:${formatRollout(params.rollout)}`,
         "require_tag:true",
+        ...texts,
         ...(params.dryRun ? ["dry_run:true"] : []),
       ];
     } else if (op === "rollout") {
@@ -382,6 +389,7 @@ export function storeLaneSpec(op, platform, params = {}) {
       ];
     } else if (op === "halt") args = ["release:halt:android", `version_code:${params.versionCode}`];
     else if (op === "status") args = ["release:status:android"];
+    else if (op === "texts") args = ["release:texts:android"];
   }
   if (!args) throw new Error(`no ${op} lane for ${platform}`);
   const spec = { platform, op, root, cwd, command: "pnpm", args };
@@ -1148,6 +1156,18 @@ export function renderIssueBody(
   }
   if (!p.mobile && !p.desktop && !p.web) lines.push("| — | — | — |");
 
+  if (knobs.texts && !closingOut) {
+    lines.push(
+      ...renderTextsSection(t.texts, storePlatformsOf(p), {
+        approved: Object.fromEntries(
+          Object.entries(t.approvedTexts ?? {}).map(([k, x]) => [k, x.payload]),
+        ),
+        held: t.textsHeld ?? {},
+        compare: !(t.dryRun || knobs.dryRun),
+      }),
+    );
+  }
+
   lines.push("", "### Gates");
   const migs = t.migrations ?? [];
   if (migs.length) {
@@ -1176,7 +1196,9 @@ export function renderIssueBody(
       "### How to ship",
       "",
       "1. Smoke-test every candidate above. They use the **production** database, the same as users.",
-      "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
+      knobs.texts && storePlatformsOf(p).length
+        ? "2. Read the store texts above, then drag this issue to **Approved**. That is the production approval for every platform in the train and for its texts."
+        : "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
       "3. The factory submits iOS and macOS (automatic release, phased), starts the Google Play staged rollout, and promotes drafto.eu once every store has released.",
       "",
       "Comment `/cut` to cut the candidates now instead of waiting for `main` to go quiet.",

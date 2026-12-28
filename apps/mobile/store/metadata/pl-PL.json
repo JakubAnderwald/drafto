@@ -3,9 +3,15 @@
   "subtitle": "Notatki, także bez internetu",
   "description": "Drafto to szybka aplikacja do notatek, która działa także bez internetu i synchronizuje się na wszystkich Twoich urządzeniach.\n\nPorządkuj myśli w notatnikach, pisz w wygodnym edytorze i nie trać ani słowa, nawet bez połączenia. Gdy wróci internet, zmiany zsynchronizują się same.\n\nNajważniejsze funkcje:\n- Edytor z formatowaniem, nagłówkami, listami i blokami kodu\n- Notatki uporządkowane w notatnikach\n- Praca offline: czytaj, pisz i edytuj bez internetu\n- Automatyczna synchronizacja między urządzeniami\n- Tryb ciemny (systemowy lub włączany ręcznie)\n- Kosz z możliwością przywracania, więc nic nie zginie przez przypadek\n- Obrazy i pliki dołączane do notatek\n- Linki otwierające konkretną notatkę\n- Szybkość i lekkość\n\nDrafto działa też w przeglądarce na drafto.eu. Notatki w telefonie i w przeglądarce są zawsze zsynchronizowane.",
   "keywords": "notatki,notatnik,notes,offline,synchronizacja,edytor,pisanie,markdown,organizer,zapiski,drafto",
+  "promotionalText": "Pisz wszędzie, także bez internetu. Drafto synchronizuje notatki i notatniki na iPhonie, iPadzie, Macu i w przeglądarce. Prosto, szybko i bez rozpraszania.",
   "primaryCategory": "Productivity",
   "secondaryCategory": "Utilities",
   "privacyUrl": "https://drafto.eu/pl/polityka-prywatnosci",
   "supportUrl": "https://drafto.eu/pl/pomoc",
-  "marketingUrl": "https://drafto.eu/pl"
+  "marketingUrl": "https://drafto.eu/pl",
+  "googlePlay": {
+    "title": "Drafto",
+    "shortDescription": "Notatki, także bez internetu",
+    "fullDescription": "Drafto to szybka aplikacja do notatek, która działa także bez internetu i synchronizuje się na wszystkich Twoich urządzeniach.\n\nPorządkuj myśli w notatnikach, pisz w wygodnym edytorze i nie trać ani słowa, nawet bez połączenia. Gdy wróci internet, zmiany zsynchronizują się same.\n\nNajważniejsze funkcje:\n- Edytor z formatowaniem, nagłówkami, listami i blokami kodu\n- Notatki uporządkowane w notatnikach\n- Praca offline: czytaj, pisz i edytuj bez internetu\n- Automatyczna synchronizacja między urządzeniami\n- Tryb ciemny (systemowy lub włączany ręcznie)\n- Kosz z możliwością przywracania, więc nic nie zginie przez przypadek\n- Obrazy i pliki dołączane do notatek\n- Linki otwierające konkretną notatkę\n- Szybkość i lekkość\n\nDrafto działa też w przeglądarce na drafto.eu. Notatki w telefonie i w przeglądarce są zawsze zsynchronizowane."
+  }
 }

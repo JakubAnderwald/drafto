@@ -611,6 +611,7 @@ describe("every launchd entry script that runs claude prefers the stable copy", 
     "factory-agent.sh",
     "support-agent.sh",
     "nightly-support.sh",
+    "release-train.sh",
   ]) {
     it(name, () => {
       const src = readFileSync(join(scripts, name), "utf8");

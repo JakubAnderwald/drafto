@@ -1,11 +1,17 @@
 {
   "name": "Drafto",
   "subtitle": "Notes, offline & synced",
-  "description": "Drafto is a fast, offline-first note-taking app that syncs seamlessly across all your devices.\n\nOrganize your thoughts in notebooks, write with a rich text editor, and never lose a word — even without an internet connection. Changes sync automatically when you're back online.\n\nKey features:\n- Rich text editor with formatting, headings, lists, and code blocks\n- Organize notes into notebooks\n- Offline-first: read, write, and edit without internet\n- Automatic background sync across devices\n- Dark mode (system or manual toggle)\n- Trash with restore — nothing is lost by accident\n- Attach images and files to your notes\n- Deep linking to open notes directly\n- Fast and lightweight\n\nDrafto is also available as a web app at drafto.eu. Your notes stay in sync between mobile and web.",
-  "keywords": "notes,notebook,offline,sync,editor,writing,markdown,organizer,productivity,drafto",
+  "description": "Drafto is a fast, offline-first note-taking app that keeps your notes in sync across iPhone, iPad, Mac and the web.\n\nOrganize your thoughts in notebooks, write with a rich text editor, and never lose a word, even without an internet connection. Changes sync automatically when you're back online.\n\nFEATURES\n  • Rich text editor with headings, lists, checklists and code blocks\n  • Notebooks to keep notes organised\n  • Works offline: read, write and edit without a connection\n  • Automatic sync across your devices and the web app at drafto.eu\n  • Search across all your notes and notebooks\n  • Attach images and files to your notes\n  • Light and dark mode, following your system or set manually\n  • Trash with restore, so nothing is lost by accident\n  • Delete your account and all your data from Settings at any time",
+  "keywords": "notes,notebook,notepad,offline,sync,editor,writing,organizer,journal,memo,checklist,ideas,lists",
+  "promotionalText": "Write anywhere, even offline. Drafto keeps your notes and notebooks in sync across iPhone, iPad, Mac and the web - clean, fast and distraction-free.",
   "primaryCategory": "Productivity",
   "secondaryCategory": "Utilities",
   "privacyUrl": "https://drafto.eu/privacy",
   "supportUrl": "https://drafto.eu/support",
-  "marketingUrl": "https://drafto.eu"
+  "marketingUrl": "https://drafto.eu",
+  "googlePlay": {
+    "title": "Drafto",
+    "shortDescription": "Notes - free, offline & synced",
+    "fullDescription": "Drafto is a fast, offline-first note-taking app that syncs seamlessly across all your devices.\n\nOrganize your thoughts in notebooks, write with a rich text editor, and never lose a word — even without an internet connection. Changes sync automatically when you're back online.\n\nKey features:\n- Rich text editor with formatting, headings, lists, and code blocks\n- Organize notes into notebooks\n- Offline-first: read, write, and edit without internet\n- Automatic background sync across devices\n- Dark mode (system or manual toggle)\n- Trash with restore — nothing is lost by accident\n- Attach images and files to your notes\n- Deep linking to open notes directly\n- Fast and lightweight\n\nDrafto is also available as a web app at drafto.eu. Your notes stay in sync between mobile and web."
+  }
 }

@@ -77,7 +77,7 @@ The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.
 On iOS and Android:
 
 - **What the system shows:** the photo permission text is in `app.config.ts` (English) and `locales/pl.json`. `supportedLocales` declares both languages for the per-app language setting. A change to either needs a new native build.
-- **Store listings:** `store/metadata/{en-US,pl-PL}.json`. A test checks the stores' length limits.
+- **Store listings:** `apps/mobile/store/metadata/{en-US,pl-PL}.json`, and `apps/desktop/store/metadata/` for the Mac. The release train saves them to the stores ([dark-factory.md → Store texts](./dark-factory.md#store-texts)). A test checks the stores' length limits.
 
 On macOS:
 
