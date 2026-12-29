@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decide, e2eNeeded } from "../ci-e2e-needed.mjs";
 
@@ -138,18 +140,60 @@ describe(".github/workflows/ci.yml wiring", () => {
     assert.match(e2e, /\n {4}if: \$\{\{ !cancelled\(\) \}\}\n/);
   });
 
-  it("skips E2E only on an explicit needed=false", () => {
-    assert.match(e2e, /needs\.e2e-scope\.outputs\.needed/);
-    assert.match(e2e, /\[ "\$E2E_NEEDED" = "false" \]/);
+  const steps = e2e.split("\n      - ").slice(1);
+  const gate = steps.findIndex((s) => /\n {8}id: gate\n/.test(s));
+
+  // Runs the gate step's own shell script and returns the `run` output it writes.
+  function runGate({ hasSecrets, needed }) {
+    const script = steps[gate].split("\n        run: |\n")[1].replace(/^ {10}/gm, "");
+    const dir = mkdtempSync(join(tmpdir(), "ci-e2e-gate-"));
+    try {
+      const output = join(dir, "output");
+      execFileSync("bash", ["-euo", "pipefail", "-c", script], {
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_OUTPUT: output,
+          HAS_SECRETS: hasSecrets,
+          E2E_NEEDED: needed,
+        },
+        stdio: "ignore",
+      });
+      return readFileSync(output, "utf8");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("feeds the gate the secrets check and the scope job's answer", () => {
+    assert.ok(gate > 0, "the gate step follows the secrets check");
+    assert.match(
+      steps[gate],
+      /HAS_SECRETS: \$\{\{ steps\.check-secrets\.outputs\.has_secrets \}\}/,
+    );
+    assert.match(steps[gate], /E2E_NEEDED: \$\{\{ needs\.e2e-scope\.outputs\.needed \}\}/);
   });
 
-  it("gates every step after the gate on its output", () => {
-    const steps = e2e.split("\n      - ").slice(1);
-    const gate = steps.findIndex((s) => /id: gate\n/.test(s));
-    assert.ok(gate > 0, "the gate step follows the secrets check");
-    for (const step of steps.slice(gate + 1)) {
-      assert.match(step, /steps\.(gate\.outputs\.run|report-scan\.outcome)/, step.split("\n")[0]);
-      assert.doesNotMatch(step, /has_secrets/, step.split("\n")[0]);
+  it("skips E2E only on an explicit needed=false, or without secrets", () => {
+    assert.equal(runGate({ hasSecrets: "true", needed: "false" }), "run=false\n");
+    assert.equal(runGate({ hasSecrets: "true", needed: "true" }), "run=true\n");
+    // The scope job failed or was skipped, so its output is empty.
+    assert.equal(runGate({ hasSecrets: "true", needed: "" }), "run=true\n");
+    assert.equal(runGate({ hasSecrets: "false", needed: "true" }), "run=false\n");
+  });
+
+  it("runs every step after the gate only when the gate says so", () => {
+    const conditions = steps.slice(gate + 1).map((step) => {
+      const [first] = step.split("\n");
+      return [first, step.match(/\n {8}if: (.+)/)?.[1] ?? "no if:"];
+    });
+    const special = {
+      "name: Scan Playwright report for credentials":
+        "failure() && steps.gate.outputs.run == 'true'",
+      "uses: actions/upload-artifact@v4": "failure() && steps.report-scan.outcome == 'success'",
+    };
+    assert.ok(conditions.length > Object.keys(special).length);
+    for (const [first, condition] of conditions) {
+      assert.equal(condition, special[first] ?? "steps.gate.outputs.run == 'true'", first);
     }
   });
 });
