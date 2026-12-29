@@ -142,6 +142,7 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0109](./0109-production-release-train.md)                                     | Production Release Train                                                        | Accepted           | 2026-11-28 |
 | [0110](./0110-native-search-derived-content-text.md)                           | Native Search Matches a Derived Plain-Text Column, Not Raw Note JSON            | Accepted           | 2026-11-30 |
 | [0111](./0111-factory-noop-red-ci-updates-stale-base.md)                       | No-op Red on a Stale PR Gets Main Merged In; a New Failing Step a New Fix Pass  | Accepted           | 2026-11-30 |
+| [0112](./0112-ci-skips-web-e2e-for-non-web-prs.md)                             | CI Skips Web E2E for PRs That Can't Affect the Web App                          | Accepted           | 2026-12-01 |
 | [0113](./0113-factory-device-lane-holds-testing.md)                            | The Device Lane Holds a Testing Card Until Its Run Ends                         | Accepted           | 2026-12-01 |
 | [0114](./0114-factory-follow-up-issues.md)                                     | Every Factory Stage Can Propose a Follow-up Issue; the Factory Files It         | Accepted           | 2026-12-01 |
 | [0115](./0115-unattended-claude-stable-path.md)                                | Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path         | Accepted           | 2026-12-05 |
