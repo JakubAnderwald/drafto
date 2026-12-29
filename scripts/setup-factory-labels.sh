@@ -61,7 +61,6 @@ LABELS=(
   "status:on-beta|D4C5F9|Merged; waiting for the release train to ship it to production."
   "status:releasing|F9D0C4|Release train approved; the stores and drafto.eu are rolling out."
   "status:released|2E7D32|Merged + beta channels dispatched (Phase D); with the release train on, live in production."
-  "status:done|0E8A16|Final acceptance from reporter; issue closed."
   "status:blocked|B60205|Spec incomplete, retry budget exhausted, or hard gate."
 
   # Operator gates.

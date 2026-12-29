@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deriveNeedsAttention } from "@/lib/metrics/needs-attention";
-import type { HostedUsageRow, PlatformLimitRow } from "@/lib/metrics/rpc-schemas";
+import type { HostedUsageRow, PlatformLimitRow, StoreRatingRow } from "@/lib/metrics/rpc-schemas";
 import type { ProductMetrics } from "@/lib/metrics/types";
 
 const limit = (
@@ -29,12 +29,15 @@ describe("deriveNeedsAttention", () => {
       emptiedNotes: { status: "ok", data: [] },
       platformLimits: { status: "ok", data: [limit("database", 20, "ok")] },
       hostedReadings: { status: "ok", data: [] },
+      storeRatings: { status: "ok", data: [] },
     });
     expect(result).toEqual({
       emptiedNotes: [],
       limits: [],
       hostedLimits: [],
       readoutStaleSince: null,
+      storeRatings: [],
+      storeRatingProblems: [],
       unchecked: [],
       isClear: true,
     });
@@ -53,6 +56,7 @@ describe("deriveNeedsAttention", () => {
         ],
       },
       hostedReadings: { status: "ok", data: [] },
+      storeRatings: { status: "ok", data: [] },
     });
     expect(result.emptiedNotes).toEqual([note]);
     expect(result.limits.map((l) => l.resource)).toEqual(["storage", "x", "database"]);
@@ -64,6 +68,7 @@ describe("deriveNeedsAttention", () => {
       emptiedNotes: { status: "error", message: "boom" },
       platformLimits: { status: "unavailable" },
       hostedReadings: { status: "unavailable" },
+      storeRatings: { status: "unavailable" },
     });
     expect(result.unchecked).toEqual([
       { check: "Emptied notes", reason: "boom" },
@@ -91,9 +96,10 @@ describe("deriveNeedsAttention", () => {
       captured_at: "2026-11-15T19:00:00+00:00",
       stale,
     });
-    const base: Pick<ProductMetrics, "emptiedNotes" | "platformLimits"> = {
+    const base: Pick<ProductMetrics, "emptiedNotes" | "platformLimits" | "storeRatings"> = {
       emptiedNotes: { status: "ok", data: [] },
       platformLimits: { status: "ok", data: [] },
+      storeRatings: { status: "ok", data: [] },
     };
 
     it("flags readings at warn or critical, worst first", () => {
@@ -149,6 +155,117 @@ describe("deriveNeedsAttention", () => {
       expect(result.unchecked).toEqual([
         { check: "Hosting usage", reason: "metrics_hosted_usage failed: timeout" },
       ]);
+      expect(result.isClear).toBe(false);
+    });
+  });
+
+  describe("app store ratings (ADR 0118)", () => {
+    const rating = (
+      store: StoreRatingRow["store"],
+      flags: Partial<StoreRatingRow> = {},
+    ): StoreRatingRow => ({
+      store,
+      average_rating: 4.2,
+      rating_count: 30,
+      new_review_count: 1,
+      lowest_new_review_star: 1,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: 4.5,
+      previous_rating_count: 29,
+      previous_captured_at: "2026-11-08T19:00:00+00:00",
+      rating_change: -0.3,
+      rating_count_change: 1,
+      stale: false,
+      rating_dropped: false,
+      low_star_review: false,
+      ...flags,
+    });
+    const base: Pick<ProductMetrics, "emptiedNotes" | "platformLimits" | "hostedReadings"> = {
+      emptiedNotes: { status: "ok", data: [] },
+      platformLimits: { status: "ok", data: [] },
+      hostedReadings: { status: "ok", data: [] },
+    };
+
+    it("flags a fresh drop or low-star review, in store order", () => {
+      const result = deriveNeedsAttention({
+        ...base,
+        storeRatings: {
+          status: "ok",
+          data: [
+            rating("macos", { low_star_review: true }),
+            rating("android"),
+            rating("ios", { rating_dropped: true }),
+          ],
+        },
+      });
+      expect(result.storeRatings.map((r) => r.store)).toEqual(["ios", "macos"]);
+      expect(result.isClear).toBe(false);
+    });
+
+    it("flags a stale reading as out of date, not its old drop", () => {
+      const result = deriveNeedsAttention({
+        ...base,
+        storeRatings: {
+          status: "ok",
+          data: [
+            rating("ios", { stale: true, rating_dropped: true, low_star_review: true }),
+            rating("android"),
+            rating("macos"),
+          ],
+        },
+      });
+      expect(result.storeRatings).toEqual([]);
+      expect(result.storeRatingProblems).toEqual([
+        { store: "ios", kind: "stale", since: "2026-11-15T19:00:00+00:00" },
+      ]);
+      expect(result.isClear).toBe(false);
+    });
+
+    it("flags an uncounted store and one never read, but not a store with 0 ratings", () => {
+      const result = deriveNeedsAttention({
+        ...base,
+        storeRatings: {
+          status: "ok",
+          data: [
+            rating("ios", { average_rating: null, rating_count: 0 }),
+            rating("android", { rating_count: null }),
+          ],
+        },
+      });
+      expect(result.storeRatingProblems).toEqual([
+        { store: "android", kind: "no-count" },
+        { store: "macos", kind: "missing" },
+      ]);
+      expect(result.isClear).toBe(false);
+    });
+
+    it("is clear with unflagged readings, and with no ratings job set up", () => {
+      expect(
+        deriveNeedsAttention({
+          ...base,
+          storeRatings: { status: "ok", data: [rating("ios"), rating("android"), rating("macos")] },
+        }).isClear,
+      ).toBe(true);
+      expect(
+        deriveNeedsAttention({ ...base, storeRatings: { status: "ok", data: [] } }).isClear,
+      ).toBe(true);
+      const unavailable = deriveNeedsAttention({
+        ...base,
+        storeRatings: { status: "unavailable" },
+      });
+      expect(unavailable.unchecked).toEqual([]);
+      expect(unavailable.isClear).toBe(true);
+    });
+
+    it("lists a failing read as unchecked", () => {
+      const result = deriveNeedsAttention({
+        ...base,
+        storeRatings: { status: "error", message: "metrics_store_ratings failed: timeout" },
+      });
+      expect(result.unchecked).toEqual([
+        { check: "App store ratings", reason: "metrics_store_ratings failed: timeout" },
+      ]);
+      expect(result.storeRatings).toEqual([]);
       expect(result.isClear).toBe(false);
     });
   });

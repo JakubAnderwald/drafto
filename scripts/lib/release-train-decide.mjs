@@ -4,6 +4,7 @@
 // and the Release issue's body and comments. No I/O: scripts/lib/release-train.mjs
 // feeds these with what it read from git, GitHub, the board and Vercel.
 
+import { renderTextsSection } from "./store-texts.mjs";
 import { createHash } from "node:crypto";
 import {
   laneRebuildTriggers,
@@ -44,7 +45,7 @@ export const PLATFORMS = Object.freeze(["web", "mobile", "desktop"]);
 // ── Knobs ───────────────────────────────────────────────────────────────────
 
 export const KNOB_DEFAULTS = Object.freeze({
-  quietMin: 120,
+  quietMin: 30,
   playSteps: Object.freeze([0.2, 0.5, 1]),
   playStepH: 24,
   laneMaxAttempts: 3,
@@ -53,6 +54,7 @@ export const KNOB_DEFAULTS = Object.freeze({
   webWaitMin: 60,
   pollMin: 30,
   storeMaxAttempts: 3,
+  texts: true,
 });
 
 const POSITIVE_INT = /^[1-9]\d*$/;
@@ -108,6 +110,8 @@ export function parseKnobs(env = {}, overrides = {}) {
     webWaitMin: int("FACTORY_TRAIN_WEB_WAIT_MIN", KNOB_DEFAULTS.webWaitMin),
     pollMin: int("FACTORY_TRAIN_POLL_MIN", KNOB_DEFAULTS.pollMin),
     storeMaxAttempts: int("FACTORY_TRAIN_STORE_MAX_ATTEMPTS", KNOB_DEFAULTS.storeMaxAttempts),
+    // The store texts (ADR-0132) are on unless this is exactly 0.
+    texts: String(env.FACTORY_TRAIN_TEXTS ?? "").trim() !== "0",
     warnings,
   };
 }
@@ -153,6 +157,30 @@ export function trainPlatforms(filesByPlatform = {}) {
   const out = {};
   for (const p of PLATFORMS) out[p] = trainPlatformTriggers(filesByPlatform[p] ?? [], p).length > 0;
   return out;
+}
+
+// Where a file changes no app: the factory's own code, docs, CI and repo
+// tooling. Anything else, a root build file such as turbo.json, .nvmrc or the
+// root index.js / app.json included, counts as an app change at merge.
+const NO_APP_DIR = /^(scripts|docs|\.github|\.claude|\.husky|support-attachments)\//;
+const NO_APP_ROOT_FILE =
+  /^(\.coderabbit\.yaml|\.gitignore|\.prettierignore|\.prettierrc|commitlint\.config\.ts|sonar-project\.properties|server\.json|LICENSE)$/;
+
+function noAppFile(f) {
+  return NO_APP_DIR.test(f) || NO_APP_ROOT_FILE.test(f) || /\.md$/i.test(f);
+}
+
+// What one merged card's changed files (`gh pr diff --name-only`) put in a
+// train: {platforms, appChange} (ADR-0116). A card goes past the train only
+// when every file is in a known no-app place (noAppFile): that is stricter
+// than trainPlatforms, so such a card is one the train would close out with no
+// app changes anyway, and an unknown file sends a card to On Beta as before.
+// An empty list is unknown too, never "no app changes".
+export function cardScope(files) {
+  const list = fileList(files);
+  const platforms = trainPlatforms({ web: list, mobile: list, desktop: list });
+  const appChange = list.length === 0 || anyPlatform(platforms) || !list.every(noAppFile);
+  return { platforms, appChange };
 }
 
 const VERSION_FILES = new Set(["apps/mobile/package.json", "apps/desktop/package.json"]);
@@ -332,11 +360,13 @@ export function storeLaneSpec(op, platform, params = {}) {
     "automatic_release:true",
     "phased_release:true",
   ];
+  const texts = params.texts ? [`texts:${params.texts}`] : [];
   let args;
   if (platform === "ios" || platform === "macos") {
     const prefix = platform === "ios" ? ":ios" : "";
-    if (op === "promote")
-      args = [`release:promote${prefix}`, `build_number:${params.build}`, ...apple];
+    if (op === "promote") {
+      args = [`release:promote${prefix}`, `build_number:${params.build}`, ...apple, ...texts];
+    } else if (op === "texts") args = [`release:texts${prefix}`];
     else if (op === "status") args = [`release:status${prefix}`, `version:${params.version}`];
     else if (op === "phased") {
       args = [`release:phased${prefix}`, `action:${params.action}`, `version:${params.version}`];
@@ -348,6 +378,7 @@ export function storeLaneSpec(op, platform, params = {}) {
         `version_code:${params.versionCode}`,
         `rollout:${formatRollout(params.rollout)}`,
         "require_tag:true",
+        ...texts,
         ...(params.dryRun ? ["dry_run:true"] : []),
       ];
     } else if (op === "rollout") {
@@ -358,6 +389,7 @@ export function storeLaneSpec(op, platform, params = {}) {
       ];
     } else if (op === "halt") args = ["release:halt:android", `version_code:${params.versionCode}`];
     else if (op === "status") args = ["release:status:android"];
+    else if (op === "texts") args = ["release:texts:android"];
   }
   if (!args) throw new Error(`no ${op} lane for ${platform}`);
   const spec = { platform, op, root, cwd, command: "pnpm", args };
@@ -496,6 +528,26 @@ export function gateCoverage(train) {
   };
 }
 
+// The PRs whose own hosted-config-applied label (ADR-0065) vouches for this
+// cut's hosted config (config.toml and the email templates), so the Release
+// issue needs no second one: their numbers, or [] when the operator still has
+// to say so (ADR-0128). <prs> has one entry per commit in the train that touched
+// those files: the PR it merged, or null. Each needs the label now, added
+// (labelledAt) after the PR's last change to those files (changedAt), both in
+// ms. <cutMatches>: the cut has those files as at the newest PR's head; a PR
+// merged while behind main can land a combination nobody vouched for.
+export function configVouchers({ prs = [], cutMatches = false }) {
+  const vouches = (pr) =>
+    Boolean(pr?.labels?.includes(HOSTED_CONFIG_LABEL)) &&
+    Number.isFinite(pr.changedAt) &&
+    pr.labelledAt > pr.changedAt;
+  if (!prs.length || !cutMatches || !prs.every(vouches)) return [];
+  return [...new Set(prs.map((pr) => pr.number))].sort((a, b) => a - b);
+}
+
+const configPrsOf = (train) => (train?.hostedConfig ? (train.hostedConfigPrs ?? []) : []);
+const prList = (prs) => prs.map((n) => `#${n}`).join(", ");
+
 // What still blocks a drag to Approved: [{key, text}], empty when it can ship.
 export function unmetGates({ train, labels = [] }) {
   const have = new Set(labels.map((l) => String(l)));
@@ -509,7 +561,7 @@ export function unmetGates({ train, labels = [] }) {
       text: `this train has ${train.migrations.length} migration(s): push them to production, then add the \`${PROD_MIGRATED_LABEL}\` label`,
     });
   }
-  if (train?.hostedConfig && !have.has(HOSTED_CONFIG_LABEL)) {
+  if (train?.hostedConfig && !have.has(HOSTED_CONFIG_LABEL) && !configPrsOf(train).length) {
     unmet.push({
       key: "hosted-config",
       text: `\`supabase/config.toml\` changed: apply it to both hosted Supabase projects, then add the \`${HOSTED_CONFIG_LABEL}\` label`,
@@ -615,7 +667,9 @@ export function nowLiveComment({ train, appPlatforms, support = false }) {
   const fps = plats.map((p) => nowLiveFingerprint(keys[p].platform, keys[p].build));
   const head = support
     ? `Now live: ${joinList(tracks)}.`
-    : `🚀 **Released to production** with release train #${train.issue}: ${joinList(tracks) || "no app changes in this card"}.`;
+    : tracks.length
+      ? `🚀 **Released to production** with release train #${train.issue}: ${joinList(tracks)}.`
+      : `✅ **Closed out** with release train #${train.issue}: no app changes in this card, so nothing was built or shipped.`;
   const markers = [support ? PROGRESS_MARKER : null, releasedMarker(train.issue), ...fps].filter(
     Boolean,
   );
@@ -624,8 +678,11 @@ export function nowLiveComment({ train, appPlatforms, support = false }) {
 
 export function releasedComment(train) {
   const plats = [...storePlatformsOf(train.platforms), ...(train.platforms?.web ? ["web"] : [])];
+  if (!plats.length) {
+    return "✅ **Closed out.** No app changes, so nothing was built or shipped. The cards above are in **Released**.";
+  }
   const lines = [
-    `✅ **Released.** \`${sha12(train.cutSha)}\` is live: ${plats.map((p) => trackLabel(train, p)).join("; ") || "no app changes"}.`,
+    `✅ **Released.** \`${sha12(train.cutSha)}\` is live: ${plats.map((p) => trackLabel(train, p)).join("; ")}.`,
   ];
   if (train.platforms?.mobile && !playRolloutFull(train)) {
     lines.push(
@@ -724,7 +781,11 @@ const STATE_TEXT = Object.freeze({
   building: "building — candidate builds are being made from the cut commit.",
   ready: "ready — smoke-test the candidates, then drag this issue to **Approved** to release.",
   releasing: "releasing — approved; the stores and drafto.eu are being released.",
+  closingOut:
+    "closing out — no app changes, so nothing to build or approve; the cards move to Released.",
   blocked: "blocked — see the comment below for the reason and the recovery commands.",
+  released:
+    "released — every platform is live; the factory moves the cards to **Released** and closes this issue.",
 });
 
 const sha12 = (s) => (s ? String(s).slice(0, 12) : "—");
@@ -745,27 +806,252 @@ function lastProdText(lastProd, app) {
   return lp.sha ? `\`${sha12(lp.sha)}\`` : "—";
 }
 
-function storeLine(train, platform) {
-  const s = train?.stores?.[platform];
-  if (!s) return "not started";
-  if (platform === "android") {
-    if (s.promotedAt)
-      return `promoted at ${s.promotedAt} (rollout ${Math.round(Number(s.rollout ?? 0) * 100)}%)`;
-    return s.attempts ? `promote failed ${s.attempts}×` : "not started";
+// ── Release status table (an approved train) ────────────────────────────────
+
+// The operator's zone. The body shows times in it, formatted from the
+// recorded timestamps only, so the body stays deterministic (no clock).
+const BODY_TIME_ZONE = "Europe/Warsaw";
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+// Apple's phased release reaches every user on its 7th day.
+const APPLE_PHASED_DAYS = 7;
+
+function zonedParts(iso) {
+  const d = new Date(iso ?? "");
+  if (iso == null || iso === "" || Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: BODY_TIME_ZONE,
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZoneName: "short",
+  }).formatToParts(d);
+  return Object.fromEntries(parts.map((x) => [x.type, x.value]));
+}
+
+// "13 Dec 18:27 CET" (CEST in summer), or "?" for a missing or bad time.
+export function fmtTime(iso) {
+  const p = zonedParts(iso);
+  return p ? `${p.day} ${p.month} ${p.hour}:${p.minute} ${p.timeZoneName}` : "?";
+}
+
+// "19 Dec", or "?".
+export function fmtDate(iso) {
+  const p = zonedParts(iso);
+  return p ? `${p.day} ${p.month}` : "?";
+}
+
+const PLATFORM_NAME = Object.freeze({
+  ios: "iOS",
+  android: "Android",
+  macos: "macOS",
+  web: "Web (drafto.eu)",
+});
+
+const pct = (f) => `${Math.round(Number(f ?? 0) * 100)}%`;
+
+function blockedHere(t, platform) {
+  return t.state === "blocked" && t.blockedPlatform === platform;
+}
+
+// The live Play rollout record of this train's Android candidate, if any.
+function trainRollout(t, rollouts) {
+  const code = t.candidates?.android?.versionCode;
+  if (code == null) return null;
+  return (rollouts ?? []).find((r) => r.versionCode === code) ?? null;
+}
+
+function appleRow(t, platform, knobs) {
+  const s = t.stores?.[platform];
+  const cls = appleStateClass(s?.state);
+  const blocked = blockedHere(t, platform) ? "See the **Blocked** comment below." : null;
+  if (!s || (!s.submittedAt && cls === "unsubmitted")) {
+    return {
+      status: s?.attempts ? `Submit failed ${s.attempts}×, retrying` : "Not submitted yet",
+      next: blocked ?? "The factory submits it for App Review.",
+    };
   }
-  if (platform === "web")
-    return s.promotedAt ? `promoted at ${s.promotedAt}` : "held until the stores release";
-  const parts = [];
-  if (s.submittedAt) parts.push(`submitted at ${s.submittedAt}`);
-  if (s.state) parts.push(`App Store Connect: ${s.state}`);
-  if (s.phasedRelease?.state) {
-    parts.push(
-      `phased release ${s.phasedRelease.state} (day ${s.phasedRelease.currentDayNumber ?? "?"})`,
-    );
+  if (cls === "released" || s.releasedAt) {
+    const since = fmtTime(s.releasedAt);
+    const ph = String(s.phasedRelease?.state ?? "").toUpperCase();
+    if (ph === "PAUSED") {
+      return {
+        status: `✅ Live since ${since}; phased release **paused**`,
+        next: "Resume it in App Store Connect, or with `resume-apple`.",
+      };
+    }
+    if (ph === "ACTIVE" && s.phasedRelease?.wasPaused) {
+      return {
+        status: `✅ Live since ${since} (phased release, resumed after a pause)`,
+        next: "Apple's phased release continues from the day it paused, so it reaches every user later than 7 days after release.",
+      };
+    }
+    if (ph === "ACTIVE" && s.releasedAt) {
+      const all = new Date(Date.parse(s.releasedAt) + (APPLE_PHASED_DAYS - 1) * DAY_MS);
+      return {
+        status: `✅ Live since ${since} (phased release)`,
+        next: `Apple's ${APPLE_PHASED_DAYS}-day phased release reaches every user about ${fmtDate(all.toISOString())}.`,
+      };
+    }
+    return { status: `✅ Live for every user since ${since}`, next: "—" };
   }
-  if (s.releasedAt) parts.push(`released at ${s.releasedAt}`);
-  if (!parts.length && s.attempts) parts.push(`promote failed ${s.attempts}×`);
-  return parts.join("; ") || "not started";
+  if (cls === "rejected") {
+    return {
+      status: `❌ Rejected (\`${s.state}\`)`,
+      next: blocked ?? "See the **Blocked** comment below.",
+    };
+  }
+  if (cls === "pending-developer") {
+    return {
+      status: "⏸ Approved by Apple, waiting for a manual release",
+      next: "Press **Release this version** in App Store Connect.",
+    };
+  }
+  const at = fmtTime(s.submittedAt);
+  const submitted = at === "?" ? "" : ` (submitted ${at})`;
+  const st = String(s.state ?? "").toUpperCase();
+  const status =
+    st === "WAITING_FOR_REVIEW"
+      ? `⏳ Waiting for App Review${submitted}`
+      : st === "IN_REVIEW"
+        ? `🔎 In App Review${submitted}`
+        : `🔎 App Store Connect: \`${s.state ?? "submitted"}\`${submitted}`;
+  return {
+    status,
+    next: blocked ?? `Apple decides; the factory checks every ${knobs.pollMin} min.`,
+  };
+}
+
+function androidRow(t, knobs, rollouts) {
+  const s = t.stores?.android;
+  const blocked = blockedHere(t, "android") ? "See the **Blocked** comment below." : null;
+  if (!s?.promotedAt) {
+    return {
+      status: s?.attempts ? `Promote failed ${s.attempts}×, retrying` : "Not started",
+      next: blocked ?? "The factory promotes it to production with a staged rollout.",
+    };
+  }
+  const r = trainRollout(t, rollouts);
+  const fraction = r?.rollout ?? s.rollout;
+  const since = fmtTime(r?.lastStepAt ?? r?.startedAt ?? s.promotedAt);
+  if (r?.supersededAt) {
+    return { status: `Replaced on the production track at ${pct(fraction)}`, next: "—" };
+  }
+  // A halt that was asked for but has not run (or gave up) leaves the
+  // rollout serving users: say so, never "halted".
+  if (r?.haltFailed) {
+    return {
+      status: `⚠️ ${pct(fraction)} of users; **the halt failed**`,
+      next: "Halt it in the Play Console (`retry` tries again).",
+    };
+  }
+  if (r?.haltPending) {
+    return {
+      status: `🟡 ${pct(fraction)} of users; halt queued`,
+      next: "The factory halts it on the next tick.",
+    };
+  }
+  if (r?.halted) {
+    return {
+      status: `⛔ Halted at ${pct(fraction)}`,
+      next: "Resume it in the Play Console.",
+    };
+  }
+  if (r?.completedAt || Number(fraction) >= 1) {
+    return { status: `✅ 100% of users since ${since}`, next: "—" };
+  }
+  const status = `🟡 ${pct(fraction)} of users since ${since}`;
+  if (r?.stalled) return { status, next: "The rollout step keeps failing; see the comment below." };
+  const steps = (knobs.playSteps ?? []).filter((x) => x > Number(fraction) + 1e-9);
+  const start = Date.parse(r?.nextStepAt ?? "");
+  if (!steps.length || Number.isNaN(start)) return { status, next: "—" };
+  const at = steps.map(
+    (x, i) =>
+      `${pct(x)} at ${fmtTime(new Date(start + i * knobs.playStepH * HOUR_MS).toISOString())}`,
+  );
+  return {
+    status,
+    next: `${at.join(", then ")} (each on the first tick after that time).`,
+  };
+}
+
+function webRow(t) {
+  const s = t.stores?.web;
+  if (s?.promotedAt)
+    return { status: `✅ Live on drafto.eu since ${fmtTime(s.promotedAt)}`, next: "—" };
+  const waitingFor = storePlatformsOf(t.platforms)
+    .filter((sp) => !platformReleased(t, sp))
+    .map((sp) => PLATFORM_NAME[sp]);
+  if (blockedHere(t, "web")) {
+    return { status: "❌ The promote failed", next: "See the **Blocked** comment below." };
+  }
+  if (!waitingFor.length) {
+    return { status: "Promoting to drafto.eu", next: "On the next tick." };
+  }
+  const dpl = t.candidates?.web?.deploymentId;
+  return {
+    status: `⏸ Staged${dpl ? ` (\`${dpl}\`)` : ""}`,
+    next: `Promoted to drafto.eu once ${waitingFor.join(" and ")} ${waitingFor.length > 1 ? "are" : "is"} live.`,
+  };
+}
+
+// What the train waits on, in one line.
+function waitingOn(t, rollouts) {
+  const waits = [];
+  for (const sp of storePlatformsOf(t.platforms)) {
+    if (platformReleased(t, sp)) continue;
+    const name = PLATFORM_NAME[sp];
+    if (sp === "android") {
+      waits.push("the Google Play promote");
+      continue;
+    }
+    const cls = appleStateClass(t.stores?.[sp]?.state);
+    if (cls === "rejected") waits.push(`a fix for ${name}'s App Review rejection`);
+    else if (cls === "pending-developer")
+      waits.push(`the manual release of ${name} in App Store Connect`);
+    else if (!t.stores?.[sp]?.submittedAt) waits.push(`the App Review submission of ${name}`);
+    else waits.push(`Apple's review of ${name}`);
+  }
+  if (waits.length) return waits.join("; ");
+  if (t.platforms?.web && !platformReleased(t, "web")) return "the drafto.eu promote";
+  const r = trainRollout(t, rollouts);
+  const open = r && !r.completedAt && !r.halted && !r.supersededAt && Number(r.rollout) < 1;
+  const tail = !open
+    ? ""
+    : r.stalled
+      ? "; the Google Play rollout is stalled (`retry` steps it again)"
+      : "; Google Play keeps rolling out on its schedule";
+  return `nothing: every platform is live${tail}`;
+}
+
+function releaseStatusLines(t, knobs, rollouts) {
+  const p = t.platforms ?? {};
+  const v = t.versions ?? {};
+  const c = t.candidates ?? {};
+  const ver = (x) => (x ? ` ${x}` : "");
+  const rows = [];
+  if (p.mobile) {
+    rows.push([`iOS${ver(v.mobile)} (build ${c.ios?.build ?? "?"})`, appleRow(t, "ios", knobs)]);
+    rows.push([
+      `Android${ver(v.mobile)} (versionCode ${c.android?.versionCode ?? "?"})`,
+      androidRow(t, knobs, rollouts),
+    ]);
+  }
+  if (p.desktop) {
+    rows.push([
+      `macOS${ver(v.desktop)} (build ${c.macos?.build ?? "?"})`,
+      appleRow(t, "macos", knobs),
+    ]);
+  }
+  if (p.web) rows.push(["Web (drafto.eu)", webRow(t)]);
+  const out = ["### Release status", "", "| Platform | Status | Next |", "| --- | --- | --- |"];
+  for (const [name, row] of rows) {
+    out.push(`| ${name} | ${row.status} | ${row.next} |`);
+  }
+  out.push("", `**Waiting on:** ${waitingOn(t, rollouts)}.`);
+  return out;
 }
 
 // The Release issue's body. Deterministic in its inputs (no clock), so an
@@ -782,11 +1068,19 @@ export function renderIssueBody(
   if (t.dryRun || knobs.dryRun) {
     lines.push("", "> **DRY RUN** — nothing is shipped. The factory only shows what it would do.");
   }
-  lines.push("", `**State:** ${STATE_TEXT[t.state] ?? t.state}`);
+  const closingOut = t.approval?.auto === "no-app-changes";
+  // After approval the body reports progress instead of the steps to approve.
+  const approved = Boolean(t.approval) && !closingOut;
+  const stateKey = closingOut
+    ? "closingOut"
+    : approved && t.state !== "blocked" && allReleased(t)
+      ? "released"
+      : t.state;
+  lines.push("", `**State:** ${STATE_TEXT[stateKey] ?? t.state}`);
   if (t.state === "blocked" && t.blockedReason) {
     lines.push("", `**Blocked:** ${t.blockedReason} (from \`${t.blockedFrom}\`)`);
   }
-  if (t.cutSha) lines.push("", `**Cut:** \`${t.cutSha}\` at ${t.cutAt ?? "?"}`);
+  if (t.cutSha) lines.push("", `**Cut:** \`${t.cutSha}\` at ${fmtTime(t.cutAt)}`);
   if (pendingBump?.pr) {
     lines.push(
       "",
@@ -794,6 +1088,9 @@ export function renderIssueBody(
     );
   }
   if (t.bump?.pr) lines.push("", `**Version bump:** PR #${t.bump.pr} (${t.bump.reason}).`);
+  if (approved && anyPlatform(t.platforms)) {
+    lines.push("", ...releaseStatusLines(t, knobs, rollouts));
+  }
 
   lines.push(
     "",
@@ -827,7 +1124,7 @@ export function renderIssueBody(
   if (!anyPlatform(p)) {
     lines.push(
       "",
-      "_No app changes since the last release: there is nothing to build. Comment `/cut` to close these cards out with an empty train (it still needs the drag to **Approved**)._",
+      "_No app changes since the last release: there is nothing to build or approve. The factory closes these cards out on its next tick, without a release._",
     );
   }
 
@@ -859,45 +1156,53 @@ export function renderIssueBody(
   }
   if (!p.mobile && !p.desktop && !p.web) lines.push("| — | — | — |");
 
+  if (knobs.texts && !closingOut) {
+    lines.push(
+      ...renderTextsSection(t.texts, storePlatformsOf(p), {
+        approved: Object.fromEntries(
+          Object.entries(t.approvedTexts ?? {}).map(([k, x]) => [k, x.payload]),
+        ),
+        held: t.textsHeld ?? {},
+        compare: !(t.dryRun || knobs.dryRun),
+      }),
+    );
+  }
+
   lines.push("", "### Gates");
   const migs = t.migrations ?? [];
   if (migs.length) {
     lines.push(
       "",
-      `Migrations in this train (push them to production first, then add \`${PROD_MIGRATED_LABEL}\`):`,
+      approved
+        ? "Migrations in this train (pushed to production before approval):"
+        : `Migrations in this train (push them to production first, then add \`${PROD_MIGRATED_LABEL}\`):`,
       "",
     );
     for (const m of migs) lines.push(`- \`${m}\``);
   } else lines.push("", "- No migrations.");
   lines.push(
-    t.hostedConfig
-      ? `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`
-      : "- No `supabase/config.toml` change.",
+    !t.hostedConfig
+      ? "- No `supabase/config.toml` change."
+      : approved
+        ? "- `supabase/config.toml` changed (applied to both hosted projects before approval)."
+        : configPrsOf(t).length
+          ? `- \`supabase/config.toml\` changed, and is already applied to both hosted projects (\`${HOSTED_CONFIG_LABEL}\` on ${prList(configPrsOf(t))}).`
+          : `- \`supabase/config.toml\` changed: apply it to both hosted projects, then add \`${HOSTED_CONFIG_LABEL}\`.`,
   );
 
-  lines.push(
-    "",
-    "### How to ship",
-    "",
-    "1. Smoke-test every candidate above. They use the **production** database, the same as users.",
-    "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
-    "3. The factory submits iOS and macOS (automatic release, phased), starts the Google Play staged rollout, and promotes drafto.eu once every store has released.",
-    "",
-    "Comment `/cut` to cut the candidates now instead of waiting for `main` to go quiet.",
-  );
-
-  if (t.state === "releasing" || t.approval) {
-    lines.push("", "### Rollout", "");
-    for (const sp of storePlatformsOf(p)) lines.push(`- ${sp}: ${storeLine(t, sp)}`);
-    if (p.web) lines.push(`- web: ${storeLine(t, "web")}`);
-    const live = (rollouts ?? []).filter(
-      (r) => t.candidates?.android && r.versionCode === t.candidates.android.versionCode,
+  if (!approved) {
+    lines.push(
+      "",
+      "### How to ship",
+      "",
+      "1. Smoke-test every candidate above. They use the **production** database, the same as users.",
+      knobs.texts && storePlatformsOf(p).length
+        ? "2. Read the store texts above, then drag this issue to **Approved**. That is the production approval for every platform in the train and for its texts."
+        : "2. Drag this issue to **Approved**. That is the production approval for every platform in the train.",
+      "3. The factory submits iOS and macOS (automatic release, phased), starts the Google Play staged rollout, and promotes drafto.eu once every store has released.",
+      "",
+      "Comment `/cut` to cut the candidates now instead of waiting for `main` to go quiet.",
     );
-    for (const r of live) {
-      lines.push(
-        `- Google Play rollout ${Math.round(Number(r.rollout) * 100)}%${r.halted ? " (halted)" : r.supersededAt ? " (replaced on the production track)" : r.completedAt ? " (complete)" : `, next step at ${r.nextStepAt}`}`,
-      );
-    }
   }
 
   lines.push(
@@ -970,12 +1275,29 @@ export function recutComment(reason) {
   return `🔁 **Re-cutting.** ${reason} The candidates are rebuilt from the new \`main\`; drag this issue to **Approved** again once the new candidates are posted.`;
 }
 
+// The Apple platform (ios | macos) an App Review rejection blocked the
+// releasing train on, or null. Only that cause is watched: a build mismatch or
+// a failed lane keeps its manual recovery.
+export function reviewWatchPlatform(train) {
+  if (train?.state !== "blocked" || train.blockedFrom !== "releasing") return null;
+  if (train.blockedCause !== "app-review") return null;
+  const p = train.blockedPlatform;
+  if (p !== "ios" && p !== "macos") return null;
+  return train.stores?.[p]?.releasedAt ? null : p;
+}
+
 export function blockedComment(train) {
+  const watching = reviewWatchPlatform(train);
   return [
     `🛑 **Release train blocked** (in \`${train.blockedFrom}\`): ${train.blockedReason}`,
     "",
     "Recovery:",
     "",
+    ...(watching
+      ? [
+          `- The train keeps checking App Store Connect. Once ${watching} build ${train.candidates?.[watching]?.build ?? "?"} is back in review (fixed and resubmitted in App Store Connect), the train resumes by itself.`,
+        ]
+      : []),
     `- Fix the cause, then \`${CLI} retry\` on the Mac mini (factory checkout). It returns the train to \`${train.blockedFrom}\` with fresh attempts.`,
     train.approval
       ? "- The train is approved, so it can't be re-cut; a rejected build needs a fix card, a new train and a new approval."
@@ -983,6 +1305,13 @@ export function blockedComment(train) {
     train.approval
       ? `- To abandon it: pause the factory (\`node scripts/lib/state-cli.mjs factory:pause\`), run \`${CLI} reset-train\`, then \`${CLI} bootstrap\` with what went live (runbook: Release train, setup step 4), close this issue and run \`node scripts/lib/state-cli.mjs factory:resume\`.`
       : `- To abandon it: \`${CLI} reset-train\`, then close this issue.`,
+  ].join("\n");
+}
+
+// Posted when the review watch sees the candidate back in App Review.
+export function reviewResumedComment({ platform, state, build, was }) {
+  return [
+    `▶️ **Release train resumed.** App Store Connect shows ${platform} build ${build} as \`${state}\`, so the block (${was}) is over. The train is releasing again.`,
   ].join("\n");
 }
 
@@ -1000,7 +1329,11 @@ export function staleGateComment(label, train) {
       `Push the ones production doesn't have yet (an edited migration that production already recorded needs a new migration, since \`supabase db push\` won't re-apply it), then add \`${label}\` again.`,
     ].join("\n");
   }
-  return `🏷️ **Removed \`${label}\`.** It covers \`supabase/config.toml\` as it was at the cut when the label was added, and this cut's file is different (or the label went on before the cut). Apply it to both hosted Supabase projects, then add \`${label}\` again.`;
+  return `🏷️ **Removed \`${label}\`.** It covers \`supabase/config.toml\` as it was at the cut when the label was added, and this cut's file is different (or the label went on before the cut). ${
+    configPrsOf(train).length
+      ? `Nothing to do: \`${label}\` on ${prList(configPrsOf(train))} covers this cut's file.`
+      : `Apply it to both hosted Supabase projects, then add \`${label}\` again.`
+  }`;
 }
 
 // The Release issue sat in Approved before its candidates were posted.

@@ -24,6 +24,7 @@ One brief per functional area. Each brief lists the current state, code paths on
 - [`features/evernote-import.md`](./features/evernote-import.md) — `.enex` parsing and import pipeline
 - [`features/mcp-server.md`](./features/mcp-server.md) — remote MCP at `/api/mcp`, API keys, tool reference, registry
 - [`features/design-system.md`](./features/design-system.md) — tokens, primitives, cross-platform parity
+- [`features/localization.md`](./features/localization.md) — English and Polish texts: the shared catalogue, how the web picks a language, adding a text
 - [`features/email-and-approval.md`](./features/email-and-approval.md) — transactional email via Resend + approval pipeline
 - [`features/privacy-policy.md`](./features/privacy-policy.md) — the public `/privacy` page, processor inventory, maintenance checklist, guard test
 - [`features/seo-and-indexing.md`](./features/seo-and-indexing.md) — canonical host, the signed-out landing page at `/`, robots.txt + sitemap, www/http redirects, `.well-known` app-link files, expected Search Console state

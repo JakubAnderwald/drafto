@@ -1,17 +1,13 @@
 import { useState, useMemo } from "react";
 import { Text, View, Pressable, StyleSheet, ActivityIndicator } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  ACCOUNT_INACTIVE_MESSAGE,
-  ACCOUNT_INACTIVE_TITLE,
-  ACCOUNT_STATUS_CHECK_FAILED,
-  ACCOUNT_STATUS_CHECK_LABEL,
-  ACCOUNT_STILL_INACTIVE,
-} from "@drafto/shared";
+import { SUPPORT_EMAIL } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useAuth } from "@/providers/auth-provider";
 import { useTheme } from "@/providers/theme-provider";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
 // The screen for an account whose `profiles.is_approved` is false: a signup never activated from
@@ -19,7 +15,10 @@ import type { SemanticColors } from "@/theme/tokens";
 export default function WaitingForApprovalScreen() {
   const { signOut, refreshApprovalStatus } = useAuth();
   const { semantic } = useTheme();
+  const { t } = useTranslation();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The content sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // No header above this screen, so it keeps its own content clear of the status bar.
   const { top: topInset } = useSafeAreaInsets();
   const [checking, setChecking] = useState(false);
@@ -34,11 +33,11 @@ export default function WaitingForApprovalScreen() {
       const approved = await refreshApprovalStatus();
       // If approved, the route guard will redirect automatically.
       if (!approved) {
-        setError(ACCOUNT_STILL_INACTIVE);
+        setError(t("auth.stillInactive"));
       }
     } catch (err) {
       console.error("Approval check failed:", err);
-      setError(ACCOUNT_STATUS_CHECK_FAILED);
+      setError(t("auth.statusCheckFailed"));
     } finally {
       setChecking(false);
     }
@@ -56,10 +55,10 @@ export default function WaitingForApprovalScreen() {
   };
 
   return (
-    <View style={[styles.container, { paddingTop: topInset + spacing["2xl"] }]}>
+    <View style={[styles.container, { paddingTop: topInset + spacing["2xl"] }, columnStyle]}>
       <Text style={styles.icon}>&#128274;</Text>
-      <Text style={styles.title}>{ACCOUNT_INACTIVE_TITLE}</Text>
-      <Text style={styles.subtitle}>{ACCOUNT_INACTIVE_MESSAGE}</Text>
+      <Text style={styles.title}>{t("auth.inactiveTitle")}</Text>
+      <Text style={styles.subtitle}>{t("auth.inactiveMessage", { email: SUPPORT_EMAIL })}</Text>
 
       {error && (
         <View style={styles.errorContainer} accessibilityRole="alert">
@@ -79,7 +78,7 @@ export default function WaitingForApprovalScreen() {
         {checking ? (
           <ActivityIndicator color={semantic.onPrimary} />
         ) : (
-          <Text style={styles.buttonText}>{ACCOUNT_STATUS_CHECK_LABEL}</Text>
+          <Text style={styles.buttonText}>{t("auth.statusCheck")}</Text>
         )}
       </Pressable>
 
@@ -95,7 +94,7 @@ export default function WaitingForApprovalScreen() {
         {signingOut ? (
           <ActivityIndicator color={colors.primary[600]} />
         ) : (
-          <Text style={styles.signOutButtonText}>Sign out</Text>
+          <Text style={styles.signOutButtonText}>{t("common.signOut")}</Text>
         )}
       </Pressable>
     </View>

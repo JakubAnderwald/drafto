@@ -3,20 +3,22 @@ import { Text, View, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } fr
 import { Link } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  ACCOUNT_DELETED_MESSAGE,
   describeAuthError,
   hasFieldErrors,
   validateCredentials,
   type AuthFieldErrors,
 } from "@drafto/shared";
 
+import { userMessageText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { clearAccountDeletedNotice, useAccountDeletedNotice } from "@/lib/account-deleted-notice";
 import { clearAuthCallbackError, useAuthCallbackError } from "@/lib/auth-callback-errors";
 import { useErrorAnnouncement } from "@/hooks/use-error-announcement";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/providers/theme-provider";
 import { useOfflineBannerHeight } from "@/hooks/use-offline-banner-height";
-import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import { Button } from "@/components/ui/button";
@@ -25,9 +27,13 @@ import { PasswordInput } from "@/components/ui/password-input";
 
 export default function LoginScreen() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // The form sits in a narrow centred column on a wide window (ADR-0119).
+  const { columnStyle } = useReadableLayout(layout.formMaxWidth);
   // No header above this screen, so it keeps its own content clear of the status bar.
-  const { top: topInset } = useSafeAreaInsets();
+  const { top: topInset, bottom: bottomInset } = useSafeAreaInsets();
   // Offline, the banner sits above this screen; the keyboard is in window coordinates.
   const offlineBannerHeight = useOfflineBannerHeight();
   const [email, setEmail] = useState("");
@@ -54,8 +60,8 @@ export default function LoginScreen() {
   // start after Android killed the app); its error still belongs here.
   const callbackError = useAuthCallbackError();
   useEffect(() => {
-    if (callbackError) setError(callbackError);
-  }, [callbackError]);
+    if (callbackError) setError(userMessageText(callbackError, i18n));
+  }, [callbackError, i18n]);
 
   const accountDeleted = useAccountDeletedNotice();
 
@@ -69,7 +75,7 @@ export default function LoginScreen() {
     clearAuthCallbackError();
     clearAccountDeletedNotice();
     // A malformed address is refused here, before any request (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "login");
+    const validation = validateCredentials({ email, password }, "login", i18n);
     setFieldErrors(validation);
     if (hasFieldErrors(validation)) {
       setError(null);
@@ -86,7 +92,7 @@ export default function LoginScreen() {
       });
 
       if (signInError) {
-        const copy = describeAuthError(signInError);
+        const copy = describeAuthError(signInError, i18n);
         if (copy.field) setFieldErrors({ [copy.field]: copy.message });
         else setError(copy.message);
       }
@@ -103,9 +109,17 @@ export default function LoginScreen() {
       behavior={Platform.OS === "ios" ? "padding" : "height"}
       keyboardVerticalOffset={offlineBannerHeight}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>Log In</Text>
-        <Text style={styles.subtitle}>Sign in to your Drafto account</Text>
+      <ScrollView
+        // Android's navigation buttons lie over the screen: the last link scrolls clear of them.
+        contentContainerStyle={[
+          styles.container,
+          { paddingBottom: spacing["2xl"] + bottomInset },
+          columnStyle,
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={styles.title}>{t("auth.loginTitle")}</Text>
+        <Text style={styles.subtitle}>{t("native.auth.loginSubtitle")}</Text>
 
         {accountDeleted && (
           <View
@@ -113,7 +127,7 @@ export default function LoginScreen() {
             accessibilityRole="alert"
             testID="account-deleted-notice"
           >
-            <Text style={styles.successText}>{ACCOUNT_DELETED_MESSAGE}</Text>
+            <Text style={styles.successText}>{t("auth.accountDeleted")}</Text>
           </View>
         )}
 
@@ -130,8 +144,8 @@ export default function LoginScreen() {
 
         <View style={styles.form}>
           <Input
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={fieldErrors.email}
@@ -146,8 +160,8 @@ export default function LoginScreen() {
           />
 
           <PasswordInput
-            label="Password"
-            placeholder="Your password"
+            label={t("auth.password")}
+            placeholder={t("native.auth.passwordPlaceholder")}
             value={password}
             onChangeText={handlePasswordChange}
             errorText={fieldErrors.password}
@@ -163,14 +177,14 @@ export default function LoginScreen() {
           />
 
           <Button
-            title="Log in"
+            title={t("auth.login")}
             onPress={handleLogin}
             loading={loading}
             disabled={loading}
             fullWidth
             size="lg"
             testID="login-button"
-            accessibilityLabel="Log in"
+            accessibilityLabel={t("auth.login")}
             style={styles.submitButton}
           />
         </View>
@@ -179,9 +193,9 @@ export default function LoginScreen() {
 
         <View style={styles.footer}>
           <Text style={styles.footerText}>
-            Don&apos;t have an account?{" "}
+            {t("auth.noAccount")}{" "}
             <Link href="/(auth)/signup" style={styles.link} testID="signup-link">
-              Sign up
+              {t("auth.signup")}
             </Link>
           </Text>
           <Link
@@ -189,7 +203,7 @@ export default function LoginScreen() {
             style={[styles.link, styles.forgotPasswordLink]}
             testID="forgot-password-link"
           >
-            Forgot your password?
+            {t("auth.forgotLink")}
           </Link>
         </View>
       </ScrollView>

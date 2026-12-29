@@ -39,6 +39,13 @@ set -euo pipefail
 LOCK_DIR="/tmp/drafto-factory-agent.lock"
 LOCK_PID_FILE="$LOCK_DIR/pid"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# claude from its stable path (ADR-0115), for the toolchain probe below.
+# Fail-open: a checkout without the helper runs as before.
+if [[ -f "$SCRIPT_DIR/lib/claude-stable.sh" ]]; then
+  # shellcheck source=lib/claude-stable.sh
+  source "$SCRIPT_DIR/lib/claude-stable.sh"
+  prefer_stable_claude
+fi
 AGENT="$SCRIPT_DIR/factory-agent.sh"
 PHASE="${FACTORY_PHASE:-A}"
 

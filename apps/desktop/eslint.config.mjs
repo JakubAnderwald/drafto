@@ -30,6 +30,35 @@ const designSystemRestrictedSyntax = [
   },
 ];
 
+// Localization guardrail — see docs/features/localization.md. User-facing text belongs in the
+// shared catalogue, in English and Polish. Brand names, language names and message keys
+// ("native.sync.done") are not text.
+const TEXT =
+  "^(?!\\s*(?:Drafto|Google|Apple|English|Polski|[a-z]\\w*(?:\\.\\w+)+)\\s*$)[\\s\\S]*[A-Za-z]{2}";
+const TEXT_PROPS =
+  "/^(?:accessibilityLabel|accessibilityHint|title|subtitle|placeholder|label|errorText)$/";
+// The same words as object keys: option lists and alert buttons.
+const TEXT_KEYS = "/^(?:title|label|accessibilityLabel|text)$/";
+const HARDCODED_TEXT_MESSAGE =
+  'Put user-facing text in the shared catalogue and show it with `t("…")` from `useTranslation()`. See docs/features/localization.md.';
+const TEXT_LITERAL = `:matches(Literal[value=/${TEXT}/], TemplateLiteral:has(> TemplateElement[value.raw=/${TEXT}/]))`;
+// A text on its own, or as a branch of `a ? "x" : "y"` / `a ?? "x"`.
+const TEXT_VALUES = [
+  `> ${TEXT_LITERAL}`,
+  `> :matches(ConditionalExpression, LogicalExpression) > ${TEXT_LITERAL}`,
+];
+
+const localizationRestrictedSyntax = [
+  `JSXText[value=/${TEXT}/]`,
+  `JSXAttribute[name.name=${TEXT_PROPS}] > Literal[value=/${TEXT}/]`,
+  ...TEXT_VALUES.flatMap((value) => [
+    `:matches(JSXElement, JSXFragment) > JSXExpressionContainer ${value}`,
+    `JSXAttribute[name.name=${TEXT_PROPS}] > JSXExpressionContainer ${value}`,
+    `Property[key.name=${TEXT_KEYS}] ${value}`,
+    `CallExpression[callee.object.name='Alert'][callee.property.name='alert'] ${value}`,
+  ]),
+].map((selector) => ({ selector, message: HARDCODED_TEXT_MESSAGE }));
+
 /** @type {import("eslint").Linter.Config[]} */
 const eslintConfig = [
   ...tseslint.configs.recommended,
@@ -41,6 +70,17 @@ const eslintConfig = [
     // Scope guardrails to UI source trees; keep tests, configs, jest setup
     // out to avoid false positives on mock values.
     files: ["src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...designSystemRestrictedSyntax,
+        ...localizationRestrictedSyntax,
+      ],
+    },
+  },
+  {
+    // Its labels name timing marks in the log; nobody sees them in the app.
+    files: ["src/lib/performance.ts"],
     rules: {
       "no-restricted-syntax": ["error", ...designSystemRestrictedSyntax],
     },

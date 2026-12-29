@@ -13,7 +13,6 @@ import {
   runNext,
   createContext,
   recordDispatch,
-  recordStoreLane,
   bootstrap,
   retryTrain,
   resetTrain,
@@ -30,484 +29,40 @@ import {
   unreleasedCommits,
   _setExecFileForTests,
 } from "../lib/release-train.mjs";
-import { emptyTrainState, loadTrainState, saveTrainState } from "../lib/release-train-state.mjs";
+import {
+  emptyTrain,
+  emptyTrainState,
+  loadTrainState,
+  saveTrainState,
+} from "../lib/release-train-state.mjs";
 import {
   parseKnobs,
   markerFor,
-  releasedMarker,
   BODY_MARKER,
   trainFilesFromCommits,
 } from "../lib/release-train-decide.mjs";
 import { hermeticEnv } from "./helpers/hermetic-env.mjs";
+import {
+  MIN,
+  HOUR,
+  hex,
+  T0,
+  tempDir,
+  makeWorld,
+  depsFor,
+  ctxFor,
+  step,
+  settle,
+  bootState,
+  result,
+  record,
+  dispatched,
+  shippingWorld,
+  toReady,
+} from "./helpers/release-train-world.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = resolve(HERE, "..", "lib", "release-train.mjs");
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const hex = (i) => i.toString(16).padStart(40, "0");
-const T0 = Date.parse("2026-11-28T12:00:00.000Z");
-
-// A temp dir removed when test <t> ends, passed or failed.
-function tempDir(t, prefix) {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(d, { recursive: true, force: true }));
-  return d;
-}
-
-function globRe(pattern) {
-  return new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
-}
-
-// ── The fake world ──────────────────────────────────────────────────────────
-
-function makeWorld() {
-  const w = {
-    now: T0,
-    history: [],
-    tags: new Map(),
-    tagOrder: [],
-    pushedTags: [],
-    issues: new Map(),
-    nextIssue: 900,
-    comments: new Map(),
-    nextComment: 1,
-    posted: [],
-    edits: [],
-    closed: [],
-    created: [],
-    board: new Map(),
-    columns: new Set([
-      "Backlog",
-      "Ready",
-      "Approved",
-      "On Beta",
-      "Releasing",
-      "Released",
-      "Blocked",
-      "Done",
-    ]),
-    moves: [],
-    moveFails: new Set(),
-    labelsRemoved: [],
-    support: new Map(),
-    deployments: new Map(),
-    autoAssign: false,
-    prodSha: null,
-    promotes: [],
-    promoteResult: null,
-    ensureCalls: [],
-    vercelThrows: null,
-    bumpOpens: [],
-    bumpMerges: [],
-    bumpChecks: new Map(),
-    bumpOpenThrows: null,
-    bumpMergeThrows: null,
-    ci: "green",
-    alive: new Set(),
-    files: new Map(),
-    mtimes: new Map(),
-    killed: [],
-    fetches: 0,
-    saves: 0,
-    // Paths git reports absent at any ref (fileExists), and paths whose read
-    // fails like a git error (showFile).
-    deletedFiles: new Set(),
-    showFileThrows: new Set(),
-  };
-  w.commit = (c = {}) => {
-    const sha = c.sha ?? hex(w.history.length + 1);
-    w.history.push({
-      files: [],
-      body: "",
-      subject: "chore: something",
-      time: Math.floor((w.now - 3 * HOUR) / 1000),
-      versions: null,
-      ...c,
-      sha,
-    });
-    return sha;
-  };
-  w.base = w.commit({ versions: { mobile: "1.7.1", desktop: "0.5.1" }, subject: "base" });
-  w.head = () => w.history[w.history.length - 1].sha;
-  w.idx = (sha) => w.history.findIndex((c) => c.sha === sha);
-  w.range = (base, head) => {
-    const a = w.idx(base);
-    const b = w.idx(head);
-    if (a < 0 || b < 0) throw new Error(`unknown commit ${base} / ${head}`);
-    return w.history.slice(Math.min(a, b) + 1, Math.max(a, b) + 1);
-  };
-  w.tag = (name, sha) => {
-    w.tags.set(name, sha);
-    w.tagOrder.unshift(name);
-  };
-  w.addIssue = (n, { title = `issue ${n}`, labels = [], state = "OPEN", status = null } = {}) => {
-    w.issues.set(n, { number: n, title, body: "", state, labels: [...labels] });
-    if (status) w.board.set(n, { itemId: `I${n}`, status });
-  };
-  w.addCard = (n, title = `card ${n}`) => w.addIssue(n, { title, status: "On Beta" });
-  w.status = (n) => w.board.get(n)?.status ?? null;
-  w.drag = (n, status) => {
-    w.board.get(n).status = status;
-  };
-  w.commentsOn = (n) => w.comments.get(n) ?? [];
-  w.ownerComment = (n, body, assoc = "OWNER") => {
-    const list = w.comments.get(n) ?? [];
-    list.push({ id: w.nextComment++, body, authorAssociation: assoc });
-    w.comments.set(n, list);
-  };
-  return w;
-}
-
-function depsFor(w) {
-  const versionAt = (ref, app) => {
-    let v = null;
-    for (const c of w.history.slice(0, w.idx(ref) + 1)) if (c.versions?.[app]) v = c.versions[app];
-    return v;
-  };
-  return {
-    now: () => w.now,
-    repoRoot: "/repo",
-    repo: {
-      fetchMain: async () => {
-        w.fetches++;
-      },
-      fetchTags: async () => {},
-      revParse: async (ref) => (ref === "origin/main" ? w.head() : w.idx(ref) >= 0 ? ref : null),
-      commitTime: async (ref) => w.history[w.idx(ref === "origin/main" ? w.head() : ref)].time,
-      diffNames: async (base, head) =>
-        base === head ? [] : [...new Set(w.range(base, head).flatMap((c) => c.files))],
-      diffAddedNames: async (base, head, pathspec) =>
-        base === head
-          ? []
-          : [
-              ...new Set(
-                w.range(base, head).flatMap((c) => c.files.filter((f) => f.startsWith(pathspec))),
-              ),
-            ],
-      commits: async (base, head) =>
-        w
-          .range(base, head)
-          .reverse()
-          .map((c) => ({ sha: c.sha, body: `${c.subject}\n\n${c.body}`, files: c.files })),
-      revListSet: async (base, head) =>
-        new Set(base === head ? [] : w.range(base, head).map((c) => c.sha)),
-      subjects: async (base, head, paths) =>
-        base === head
-          ? []
-          : w
-              .range(base, head)
-              .filter((c) => c.files.some((f) => paths.some((p) => f.startsWith(p))))
-              .map((c) => c.subject),
-      revList: async (head, n) =>
-        w.history
-          .slice(0, w.idx(head) + 1)
-          .reverse()
-          .slice(0, n)
-          .map((c) => c.sha),
-      showFile: async (ref, file) => {
-        const at = ref === "origin/main" ? w.head() : ref;
-        if (w.showFileThrows.has(file)) throw new Error(`fatal: unable to read ${file} at ${at}`);
-        if (!file.endsWith("package.json")) {
-          // Any other file: its content as of the last commit touching it.
-          const c = w.history
-            .slice(0, w.idx(at) + 1)
-            .reverse()
-            .find((x) => x.files.includes(file));
-          if (!c) throw new Error(`fatal: path '${file}' does not exist in '${at}'`);
-          return c.contents?.[file] ?? `${file} as of ${c.sha}`;
-        }
-        const app = file.includes("mobile") ? "mobile" : "desktop";
-        return `{\n  "name": "@drafto/${app}",\n  "version": "${versionAt(at, app)}"\n}\n`;
-      },
-      fileExists: async (ref, file) => {
-        const at = ref === "origin/main" ? w.head() : ref;
-        if (w.deletedFiles.has(file)) return false;
-        return w.history.slice(0, w.idx(at) + 1).some((c) => c.files.includes(file));
-      },
-      tagsPointingAt: async (sha, pattern) =>
-        [...w.tags].filter(([t, s]) => s === sha && globRe(pattern).test(t)).map(([t]) => t),
-      tagsNewestFirst: async (pattern) => w.tagOrder.filter((t) => globRe(pattern).test(t)),
-      tagCommit: async (tag) => w.tags.get(tag) ?? null,
-      isAncestor: async (a, b) => w.idx(a) >= 0 && w.idx(a) <= w.idx(b),
-      // A linear history: the older of the two.
-      mergeBase: async (a, b) =>
-        w.idx(a) < 0 || w.idx(b) < 0 ? null : w.history[Math.min(w.idx(a), w.idx(b))].sha,
-      createTag: async (name, sha) => {
-        if (w.tags.has(name) && w.tags.get(name) !== sha) throw new Error(`tag ${name} elsewhere`);
-        w.tag(name, sha);
-        return true;
-      },
-      pushTags: async (names) => {
-        w.pushedTags.push(...names);
-      },
-    },
-    github: {
-      openIssuesWithLabel: async (label) =>
-        [...w.issues.values()]
-          .filter((i) => i.state === "OPEN" && i.labels.includes(label))
-          .map((i) => ({ number: i.number, title: i.title })),
-      createIssue: async ({ title, body, labels, project }) => {
-        const n = w.nextIssue++;
-        w.issues.set(n, { number: n, title, body, state: "OPEN", labels: [...labels] });
-        if (project) w.board.set(n, { itemId: `I${n}`, status: "Backlog" });
-        w.created.push({ n, title, labels, project });
-        return n;
-      },
-      editBody: async (n, body) => {
-        w.issues.get(n).body = body;
-        w.edits.push(n);
-      },
-      comment: async (n, body) => {
-        if (w.commentThrows?.has(n)) throw new Error(`HTTP 500 on #${n}`);
-        const list = w.comments.get(n) ?? [];
-        list.push({ id: w.nextComment++, body, authorAssociation: "OWNER" });
-        w.comments.set(n, list);
-        w.posted.push({ issue: n, body });
-      },
-      comments: async (n) => [...(w.comments.get(n) ?? [])],
-      issue: async (n) => {
-        const i = w.issues.get(n);
-        return i ? { number: n, title: i.title, state: i.state, labels: [...i.labels] } : null;
-      },
-      close: async (n) => {
-        w.issues.get(n).state = "CLOSED";
-        w.closed.push(n);
-      },
-      removeLabel: async (n, label) => {
-        const i = w.issues.get(n);
-        i.labels = i.labels.filter((l) => l !== label);
-        w.labelsRemoved.push([n, label]);
-      },
-      supportIssues: async () => w.support,
-    },
-    board: {
-      itemsInStatus: async (status) =>
-        [...w.board]
-          .filter(([, it]) => it.status === status)
-          .map(([n, it]) => ({
-            itemId: it.itemId,
-            issueNumber: n,
-            title: w.issues.get(n)?.title ?? "",
-            labels: w.issues.get(n)?.labels ?? [],
-          })),
-      itemFor: async (n) => {
-        const it = w.board.get(n);
-        if (it) return { itemId: it.itemId, contentId: `C${n}`, status: it.status };
-        return w.issues.has(n) ? { itemId: null, contentId: `C${n}`, status: null } : null;
-      },
-      setStatus: async (itemId, status) => {
-        const n = Number(String(itemId).slice(1));
-        // One failed move per status listed (a board API error).
-        if (w.moveFails.has(status)) {
-          w.moveFails.delete(status);
-          throw new Error(`GraphQL: board unavailable (moving #${n} to ${status})`);
-        }
-        w.board.get(n).status = status;
-        w.moves.push([n, status]);
-      },
-      add: async (contentId) => {
-        const n = Number(String(contentId).slice(1));
-        w.board.set(n, { itemId: `I${n}`, status: null });
-        return `I${n}`;
-      },
-      hasStatus: async (name) => w.columns.has(name),
-    },
-    vercel: {
-      findProductionDeploymentForSha: async (sha) => {
-        if (w.vercelThrows) throw new Error(w.vercelThrows);
-        return w.deployments.get(sha) ?? null;
-      },
-      promote: async (id, { dryRun = false } = {}) => {
-        w.promotes.push({ id, dryRun });
-        const r = w.promoteResult ?? { ok: true, status: 201 };
-        if (r.ok && !dryRun) {
-          const dep = [...w.deployments.values()].find((d) => d.id === id);
-          w.prodSha = dep?.sha ?? w.prodSha;
-        }
-        return r;
-      },
-      ensureStaged: async ({ dryRun = false } = {}) => {
-        w.ensureCalls.push(dryRun);
-        if (!w.autoAssign) return { wasOn: false, isOn: false };
-        if (!dryRun) w.autoAssign = false;
-        return { wasOn: true, isOn: Boolean(dryRun) };
-      },
-      currentProductionSha: async () => w.prodSha,
-      currentProduction: async () => ({
-        sha: w.prodSha,
-        deploymentId: w.prodDeploymentId ?? "dpl_live",
-      }),
-      setAutoAssign: async (value) => {
-        (w.autoAssignSets ??= []).push(value);
-        w.autoAssign = value;
-        return { autoAssignCustomDomains: value };
-      },
-      getProject: async () => ({
-        autoAssignCustomDomains: w.autoAssign,
-        productionDeploymentId: "dpl_live",
-        productionSha: w.prodSha,
-      }),
-    },
-    version: {
-      openBumpPr: async (args) => {
-        w.bumpOpens.push(args);
-        if (w.bumpOpenThrows) throw new Error(w.bumpOpenThrows);
-        const title = `chore(release): ${Object.entries(args.bumps)
-          .map(([a, v]) => `${a} ${v}`)
-          .join(", ")}`;
-        if (args.dryRun) return { number: null, url: null, headSha: null, title, dryRun: true };
-        return {
-          number: 500 + w.bumpOpens.length,
-          headSha: hex(0xb000 + w.bumpOpens.length),
-          title,
-        };
-      },
-      checkBumpPr: async (pr) =>
-        w.bumpChecks.get(pr) ?? {
-          number: pr,
-          state: "OPEN",
-          ready: false,
-          requiredChecks: "pending",
-          checksDetail: "ci: pending",
-          openThreads: 0,
-          diffOk: true,
-          refsOk: true,
-          mergeable: null,
-          headSha: hex(0xb001),
-        },
-      mergeBumpPr: async (pr, headSha, { expect }) => {
-        w.bumpMerges.push({ pr, headSha, expect });
-        if (w.bumpMergeThrows) throw new Error(w.bumpMergeThrows);
-        const sha = w.commit({
-          subject: "chore(release): bump",
-          files: Object.keys(expect).map((a) => `apps/${a}/package.json`),
-          versions: expect,
-        });
-        return { number: pr, merged: true, mergeSha: sha, headSha, branchDeleted: true };
-      },
-    },
-    mainCi: async () => w.ci,
-    runner: {
-      livePid: () => w.runnerPid ?? null,
-      factoryPaused: async () => w.factoryPaused ?? true,
-    },
-    proc: {
-      isPidAlive: (pid) => w.alive.has(pid),
-      killGroup: async (pid) => {
-        w.killed.push(pid);
-        w.alive.delete(pid);
-      },
-      exists: (p) => w.files.has(p),
-      mtimeMs: (p) => w.mtimes.get(p) ?? null,
-      readText: (p) => w.files.get(p),
-      readTail: (p) => w.files.get(p),
-    },
-  };
-}
-
-function ctxFor(w, env = {}, { noRoot = false, opsOnly = false, skipRoots = [] } = {}) {
-  return createContext({
-    deps: depsFor(w),
-    knobs: parseKnobs({ FACTORY_TRAIN: "1", ...env }),
-    noRoot,
-    opsOnly,
-    skipRoots,
-    save: async () => {
-      w.saves++;
-    },
-    logDir: "/logs/release-train",
-  });
-}
-
-async function step(w, state, env = {}, opts = {}) {
-  const ctx = ctxFor(w, env, opts);
-  const action = await runNext(state, ctx);
-  return { action, logs: ctx.logs };
-}
-
-// Steps until something other than `continue` comes back.
-async function settle(w, state, env = {}, opts = {}) {
-  const dids = [];
-  for (let i = 0; i < 20; i++) {
-    const r = await step(w, state, env, opts);
-    if (r.action?.type !== "continue") return { ...r, dids };
-    dids.push(r.action.did);
-  }
-  throw new Error(`no settle: ${dids.join(" → ")}`);
-}
-
-function bootState(w) {
-  const s = emptyTrainState();
-  s.bootstrapped = true;
-  s.enabled = true;
-  s.lastProd = {
-    web: { sha: w.base, deploymentId: "dpl_old", at: null },
-    mobile: { version: "1.7.0", sha: w.base, iosBuild: 80, androidVersionCode: 88, at: null },
-    desktop: { version: "0.5.0", sha: w.base, macosBuild: 100, at: null },
-  };
-  return s;
-}
-
-const result = (obj) => `noise\nDRAFTO_RESULT ${JSON.stringify(obj)}\n`;
-
-// `log`: the lane's raw output instead of a DRAFTO_RESULT line (a refusal).
-async function record(w, state, { op, platform, rc = 0, res = null, log = null, id, env = {} }) {
-  const ctx = ctxFor(w, env);
-  const out = await recordStoreLane(state, ctx, {
-    op,
-    platform,
-    rc,
-    logText: log ?? (res ? result(res) : ""),
-    logPath: "/logs/x.log",
-    id,
-  });
-  return { ...out, logs: ctx.logs };
-}
-
-async function dispatched(w, state, lane, { pid, rc = null } = {}) {
-  const logPath = `/logs/release-train/beta-lane-${lane}-k.log`;
-  const out = {
-    dispatched: [{ id: lane, pid, logPath, exitPath: `${logPath}.exit` }],
-    failed: [],
-    skipped: [],
-  };
-  w.alive.add(pid);
-  w.mtimes.set(logPath, w.now);
-  await recordDispatch(state, ctxFor(w), { lane, output: out, sha: state.train.cutSha });
-  if (rc != null) w.files.set(`${logPath}.exit`, `${rc}\n`);
-  return logPath;
-}
-
-// A world with mobile + desktop + web changes, one card and one support fix.
-function shippingWorld() {
-  const w = makeWorld();
-  w.addCard(40, "feat card");
-  w.support.set(50, { title: "crash on open", state: "closed", stateReason: "completed" });
-  w.commit({
-    subject: "fix: crash on open",
-    body: "Fixes #50",
-    files: ["apps/mobile/src/a.ts"],
-  });
-  w.commit({ subject: "fix: card", files: ["apps/desktop/src/b.ts", "apps/web/src/c.ts"] });
-  return w;
-}
-
-// Drives a world to the ready state; returns the cut sha.
-async function toReady(w, state, env = {}) {
-  await settle(w, state, env);
-  assert.equal(state.train.state, "building");
-  const sha = state.train.cutSha;
-  w.deployments.set(sha, { id: "dpl_new", url: "drafto-new.vercel.app", state: "READY", sha });
-  await dispatched(w, state, "mobile", { pid: 111, rc: 0 });
-  await dispatched(w, state, "desktop", { pid: 222, rc: 0 });
-  w.tag("mobile@1.7.1+ios.92", sha);
-  w.tag("mobile@1.7.1+android.95", sha);
-  w.tag("desktop@0.5.1+112", sha);
-  await settle(w, state, env);
-  assert.equal(state.train.state, "ready");
-  return sha;
-}
-
 // ── Preconditions ───────────────────────────────────────────────────────────
 
 describe("next: preconditions", () => {
@@ -582,14 +137,140 @@ describe("next: opening a train", () => {
     assert.deepEqual(state.train.cards, [40], "#41 waits until the session hands it over");
   });
 
-  it("opens one for cards alone, and never counts the Release issue as a card", async () => {
+  // ADR-0116: cards with nothing to ship close without a Release issue.
+  it("closes out cards alone without opening a Release issue, and never counts one as a card", async () => {
     const w = makeWorld();
     w.addCard(41);
+    w.commit({ files: ["scripts/factory-agent.sh", "docs/x.md"] });
     w.addIssue(899, { labels: ["release-train"], state: "CLOSED", status: "On Beta" });
     const state = bootState(w);
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.equal(state.train, null);
+    assert.equal(w.created.length, 0, "no Release issue just to close it");
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.issues.get(41).state, "CLOSED");
+    assert.equal(w.commentsOn(41).length, 1);
+    assert.match(w.commentsOn(41)[0].body, /No app changes are waiting for a release/);
+    assert.equal(w.status(899), "On Beta", "the closed Release issue is no card");
+    assert.equal(w.issues.get(899).state, "CLOSED");
+    assert.match(r.logs.join("\n"), /#41 has no app changes to ship; closed out to Released/);
+    const again = await step(w, state);
+    assert.equal(again.action, null);
+    assert.equal(w.commentsOn(41).length, 1, "nothing more once the card is out of On Beta");
+    assert.deepEqual(w.pushedTags, []);
+    assert.equal(state.lastProd.mobile.version, "1.7.0");
+  });
+
+  it("closes nothing when an app change reaches main while it decides", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    const state = bootState(w);
+    // The card's web change lands between the first main read and the board read.
+    w.onFetch = (n) => {
+      if (n === 2) w.commit({ files: ["apps/web/src/x.ts"] });
+    };
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.match(r.logs.join("\n"), /an app change reached main .* while closing out/);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.commentsOn(41).length, 0);
+    assert.equal(w.issues.get(41).state, "OPEN");
+    w.onFetch = null;
     await step(w, state);
+    assert.equal(state.train.issue, 900, "the next tick opens a train for it");
+    assert.deepEqual(state.train.platforms, { web: true, mobile: false, desktop: false });
     assert.deepEqual(state.train.cards, [41]);
-    assert.deepEqual(state.train.platforms, { web: false, mobile: false, desktop: false });
+  });
+
+  it("leaves an open no-app train collecting when an app change reaches main while it decides", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    await step(w, state);
+    const at = w.fetches;
+    w.onFetch = (n) => {
+      if (n === at + 2) w.commit({ files: ["apps/mobile/src/x.ts"] });
+    };
+    const r = await step(w, state);
+    assert.equal(r.action, null);
+    assert.equal(state.train.state, "collecting");
+    assert.equal(state.train.approval, null);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(777).state, "OPEN");
+  });
+
+  it("posts the close-out comment once when the board move fails and is retried", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.moveFails.add("Released");
+    const state = bootState(w);
+    const r = await step(w, state);
+    assert.match(r.logs.join("\n"), /closing out #41 failed \(next tick retries\)/);
+    assert.equal(w.status(41), "On Beta");
+    await step(w, state);
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.commentsOn(41).length, 1);
+  });
+
+  it("closes out cards alone in a dry run only in the log", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    const state = bootState(w);
+    const r = await step(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.match(r.logs.join("\n"), /DRY RUN: no app changes; a real run would close out #41/);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.commentsOn(41).length, 0);
+    assert.equal(w.issues.get(41).state, "OPEN");
+  });
+
+  it("adopts an open Release issue with no app changes and closes it out, even from Approved", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.commit({ files: [".github/workflows/ci.yml"] });
+    w.addIssue(777, { labels: ["release-train"], status: "Approved" });
+    w.ownerComment(777, "/cut");
+    const state = bootState(w);
+    const r = await settle(w, state);
+    assert.equal(r.action, null);
+    assert.ok(r.dids.includes("opened release train #777"));
+    assert.ok(r.dids.includes("train released"));
+    assert.equal(state.train, null);
+    assert.equal(w.created.length, 0);
+    assert.equal(w.status(777), "Released");
+    assert.equal(w.issues.get(777).state, "CLOSED");
+    const all = w
+      .commentsOn(777)
+      .map((c) => c.body)
+      .join("\n");
+    assert.match(all, /🧹 \*\*No app changes\.\*\*/);
+    assert.match(all, /✅ \*\*Closed out\.\*\* No app changes/);
+    assert.doesNotMatch(all, /Cutting now/, "the old /cut is an earlier train's");
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.issues.get(41).state, "CLOSED");
+    assert.match(
+      w.commentsOn(41)[0].body,
+      /Closed out\*\* with release train #777: no app changes/,
+    );
+    assert.deepEqual(w.pushedTags, []);
+    assert.deepEqual(w.promotes, []);
+    assert.equal(state.pendingBump, null);
+    assert.equal(state.lastProd.web.sha, w.base, "nothing shipped, nothing moved");
+    assert.equal(state.history.at(-1).issue, 777);
+  });
+
+  it("never closes out a train whose only change is a migration (web, gated)", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.commit({ files: ["supabase/migrations/20261206000000_x.sql"] });
+    const state = bootState(w);
+    await step(w, state);
+    await step(w, state);
+    assert.equal(state.train.issue, 900);
+    assert.deepEqual(state.train.platforms, { web: true, mobile: false, desktop: false });
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(900).state, "OPEN");
   });
 
   it("adopts an open Release issue instead of opening a second one", async () => {
@@ -644,7 +325,7 @@ describe("next: collecting", () => {
     w.commit({ files: ["apps/web/x.ts"], time: Math.floor((w.now - 10 * MIN) / 1000) });
     let r = await step(w, state);
     assert.equal(r.action, null);
-    assert.match(r.logs.join("\n"), /is 10 min old; cutting once it has been quiet for 120 min/);
+    assert.match(r.logs.join("\n"), /is 10 min old; cutting once it has been quiet for 30 min/);
     w.now += 2 * HOUR;
     w.ci = "timeout";
     r = await step(w, state);
@@ -664,14 +345,14 @@ describe("next: collecting", () => {
     assert.equal((await step(w, state, { FACTORY_TRAIN_QUIET_MIN: "5" })).action.did, "cut");
   });
 
-  it("never cuts a train without app changes unless the operator says /cut", async () => {
-    const w = makeWorld();
-    w.addCard(41);
+  it("takes /cut from the repo owner only", async () => {
+    const w = shippingWorld();
+    w.commit({ files: ["apps/web/x.ts"], time: Math.floor((w.now - MIN) / 1000) });
     const state = bootState(w);
     await step(w, state);
     let r = await step(w, state);
     assert.equal(r.action, null);
-    assert.match(r.logs.join("\n"), /no app changes since the last release/);
+    assert.match(r.logs.join("\n"), /cutting once it has been quiet/);
     w.ownerComment(900, "/cut", "CONTRIBUTOR");
     assert.equal((await step(w, state)).action, null, "only the repo owner can cut");
     w.ownerComment(900, "/cut");
@@ -683,6 +364,42 @@ describe("next: collecting", () => {
       acks[0].body.includes(markerFor(`${state.train.id}:cut:${w.commentsOn(900)[1].id}`)),
       "the ack's marker is the train's own",
     );
+  });
+
+  it("closes out an open train with no app changes despite a pending bump PR", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    state.pendingBump = {
+      kind: "patch",
+      reason: "post-release",
+      apps: ["mobile"],
+      pr: 77,
+      targets: { mobile: "1.7.2" },
+    };
+    await settle(w, state);
+    assert.equal(state.train, null);
+    assert.equal(w.status(41), "Released");
+    assert.equal(w.status(777), "Released");
+    assert.equal(state.pendingBump.pr, 77, "the bump is left for its own path");
+  });
+
+  it("only logs the close-out of an open train in a dry run", async () => {
+    const w = makeWorld();
+    w.addCard(41);
+    w.addIssue(777, { labels: ["release-train"], status: "On Beta" });
+    const state = bootState(w);
+    const r = await settle(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.match(
+      r.logs.join("\n"),
+      /DRY RUN: no app changes; a real run would close out release train #777 and #41/,
+    );
+    assert.equal(state.train.state, "collecting");
+    assert.equal(state.train.approval, null);
+    assert.equal(w.status(41), "On Beta");
+    assert.equal(w.issues.get(777).state, "OPEN");
+    assert.equal(w.issues.get(41).state, "OPEN");
   });
 
   it("a /cut skips the quiet period and the CI check, once", async () => {
@@ -1226,6 +943,120 @@ describe("next: ready and the approval gates", () => {
     assert.equal(state.train.state, "releasing");
   });
 
+  // A merged PR that changed <files>, then got the label.
+  function configPr(
+    w,
+    number,
+    {
+      files = ["supabase/config.toml"],
+      labels = ["hosted-config-applied"],
+      cutMatches = true,
+      changedAt = 1000,
+      labelledAt = 2000,
+    } = {},
+  ) {
+    const sha = w.commit({ files });
+    w.prs.set(sha, { number, headSha: `head${number}`, labels });
+    w.prHeads.set(number, { changedAt, cutMatches });
+    w.labelledAt.set(number, labelledAt);
+  }
+  const askedForConfig = (w) =>
+    w.posted.filter((p) => /config\.toml` changed: apply it/.test(p.body)).length;
+
+  it("releases without a second label when every config.toml PR already has hosted-config-applied", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, { cutMatches: false }); // #42 changed the file again
+    configPr(w, 42);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41, 42]);
+    assert.equal(w.prReads, 2, "checked once per cut");
+    assert.match(w.issues.get(900).body, /already applied to both hosted projects .*#41, #42/);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action.did, "approved");
+    assert.equal(askedForConfig(w), 0);
+  });
+
+  for (const [name, setup] of [
+    [
+      "one of the PRs lacks the label",
+      (w) => {
+        configPr(w, 41, { labels: [] });
+        configPr(w, 42);
+      },
+    ],
+    ["the cut's file isn't the PR head's", (w) => configPr(w, 41, { cutMatches: false })],
+    ["the PR changed the file after it got the label", (w) => configPr(w, 41, { changedAt: 3000 })],
+    [
+      "a later PR changed only an email template",
+      (w) => {
+        configPr(w, 41);
+        configPr(w, 42, { files: ["supabase/templates/recovery.html"], labels: [] });
+      },
+    ],
+    [
+      "a commit has no PR",
+      (w) => {
+        configPr(w, 41);
+        w.commit({ files: ["supabase/config.toml"] });
+      },
+    ],
+  ]) {
+    it(`still asks for hosted-config-applied when ${name}`, async () => {
+      const w = shippingWorld();
+      setup(w);
+      const state = bootState(w);
+      await toReady(w, state);
+      assert.deepEqual(state.train.hostedConfigPrs, []);
+      w.drag(900, "Approved");
+      assert.equal((await step(w, state)).action, null);
+      assert.equal(state.train.state, "ready");
+      assert.ok(askedForConfig(w) > 0);
+    });
+  }
+
+  it("holds while the config.toml PRs can't be read, and releases once they can", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    w.prThrows = Infinity;
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.equal(state.train.hostedConfigPrs, null);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    w.prThrows = 0;
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("holds when the label came off the PR between the cut and the drag", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    [...w.prs.values()][0].labels = [];
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    assert.equal(state.train.state, "ready");
+    assert.equal(askedForConfig(w), 1);
+    // The Release issue's own label still opens the gate.
+    w.issues.get(900).labels.push("hosted-config-applied");
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("checks the PRs again after a re-cut", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    configPr(w, 42, { labels: [] });
+    assert.equal((await step(w, state)).action.did, "re-cut");
+    assert.equal(state.train.hostedConfigPrs, null);
+    await settle(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, []);
+  });
+
   it("re-cuts a ready train when main moves on, and the stale approval doesn't carry over", async () => {
     const w = shippingWorld();
     const state = bootState(w);
@@ -1351,6 +1182,26 @@ describe("next: releasing", () => {
     assert.equal(state.train.state, "releasing");
     return { w, state, sha };
   }
+
+  it("retries the final body edit before closing the Release issue", async () => {
+    const { w, state } = await releasing();
+    state.train.stores = {
+      ios: { state: "READY_FOR_SALE", releasedAt: "2026-12-13T17:27:54Z" },
+      macos: { state: "READY_FOR_SALE", releasedAt: "2026-12-14T09:00:00Z" },
+      android: { promotedAt: "2026-12-12T23:17:16Z", rollout: 0.2 },
+      web: { promotedAt: "2026-12-14T09:05:00Z" },
+    };
+    state.train.bodyHash = null;
+    w.bodyThrows = 1;
+    let r = await step(w, state);
+    assert.match(r.logs.join("\n"), /updating Release issue #900's body failed \(1\/3\): HTTP 502/);
+    assert.equal(w.issues.get(900).state, "OPEN", "not closed on a failed final edit");
+    assert.ok(state.train, "the train stays until its body shows the end state");
+    r = await step(w, state);
+    assert.equal(r.action.did, "train released");
+    assert.equal(w.issues.get(900).state, "CLOSED");
+    assert.match(w.issues.get(900).body, /\*\*State:\*\* released — every platform is live/);
+  });
 
   it("submits iOS, macOS and the Play rollout, polls, promotes web last, then finishes", async () => {
     const { w, state, sha } = await releasing();
@@ -1486,9 +1337,15 @@ describe("next: releasing", () => {
     assert.ok(sup[0].includes("<!-- now-live:ios-store:92 -->"));
     assert.ok(sup[0].includes("<!-- now-live:android-store:95 -->"));
     assert.ok(!sup[0].includes("macos-store"), "a mobile fix isn't announced on the Mac App Store");
+    // The body's last rewrite shows every platform live.
+    const finalBody = w.issues.get(900).body;
+    assert.match(finalBody, /\*\*State:\*\* released — every platform is live/);
+    assert.match(finalBody, /\| Web \(drafto\.eu\) \| ✅ Live on drafto\.eu since /);
+    assert.match(finalBody, /\*\*Waiting on:\*\* nothing: every platform is live/);
     // Cards closed and moved; the Release issue closed and moved.
     assert.deepEqual(w.closed, [40, 900]);
     assert.equal(w.status(40), "Released");
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"], "no stale status:releasing");
     assert.equal(w.status(900), "Released");
     assert.equal(state.history.length, 1);
     assert.equal(state.history[0].issue, 900);
@@ -1554,22 +1411,24 @@ describe("next: releasing", () => {
     assert.deepEqual(w.pushedTags, [`prod/web@${sha.slice(0, 12)}`]);
   });
 
-  it("closes out a train with no app changes after /cut and the approval drag", async () => {
+  it("closes out a ready train with no app changes without the approval drag", async () => {
+    // A train cut empty by a /cut before ADR-0116: it sits in ready.
     const w = makeWorld();
     w.addCard(41, "infra card");
-    w.commit({ files: ["scripts/factory-agent.sh"] });
+    w.commit({ files: ["apps/web/x.ts"] });
     const state = bootState(w);
-    await step(w, state);
-    w.ownerComment(900, "/cut");
+    await settle(w, state);
+    const sha = state.train.cutSha;
+    w.deployments.set(sha, { id: "dpl_w", url: "w.vercel.app", state: "READY", sha });
     await settle(w, state);
     assert.equal(state.train.state, "ready");
-    assert.match(
-      w.posted.find((p) => p.body.includes("candidates are ready")).body,
-      /No app changes/,
-    );
-    w.drag(900, "Approved");
+    state.lastProd.web.sha = w.head();
+    state.train.platforms = { web: false, mobile: false, desktop: false };
+    state.train.candidates.web = null;
     const r = await settle(w, state);
     assert.equal(r.action, null);
+    assert.notEqual(w.status(900), "Approved");
+    assert.equal(w.status(900), "Released");
     assert.equal(state.train, null);
     assert.deepEqual(w.pushedTags, []);
     assert.deepEqual(w.promotes, []);
@@ -1602,6 +1461,185 @@ describe("next: releasing", () => {
     assert.match(state.train.blockedReason, /App Review: ios is REJECTED/);
     assert.equal(w.status(900), "Blocked");
     assert.match(w.posted.at(-1).body, /can't be re-cut/);
+  });
+
+  // Blocks ios on <appStoreState> (build 92 submitted), as a status poll would.
+  async function blockedOnReview(appStoreState) {
+    const { w, state } = await releasing();
+    const r = await step(w, state);
+    await record(w, state, {
+      op: "promote",
+      platform: "ios",
+      id: r.action.id,
+      res: { build: "92", submitted: true },
+    });
+    w.now += 31 * MIN;
+    await step(w, state);
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState, build: "92" },
+    });
+    assert.equal(state.train.state, "blocked");
+    return { w, state };
+  }
+
+  it("keeps reading App Store Connect while blocked by App Review", async () => {
+    const { w, state } = await blockedOnReview("DEVELOPER_REJECTED");
+    assert.match(w.posted.at(-1).body, /resumes by itself/);
+    const early = await step(w, state);
+    assert.equal(early.action, null, "not before the next poll is due");
+    w.now += 31 * MIN;
+    const s = await step(w, state);
+    assert.equal(s.action.id, "train:900:ios:status");
+    assert.equal(s.action.commandLine, "pnpm release:status:ios version:1.7.1");
+  });
+
+  it("resumes once the same build is back in App Review", async () => {
+    const { w, state } = await blockedOnReview("DEVELOPER_REJECTED");
+    const seq = state.train.blockSeq;
+    const r = await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "WAITING_FOR_REVIEW", build: "92" },
+    });
+    assert.equal(state.train.state, "releasing");
+    assert.equal(state.train.blockedReason, null);
+    assert.equal(state.train.blockSeq, seq);
+    assert.equal(state.train.stores.ios.state, "WAITING_FOR_REVIEW");
+    assert.equal(w.status(900), "Releasing");
+    assert.match(w.posted.at(-1).body, /Release train resumed.*ios build 92.*WAITING_FOR_REVIEW/s);
+    assert.match(r.logs.join("\n"), /release train #900 → releasing/);
+  });
+
+  it("resumes and records the release when the build is already on sale", async () => {
+    const { w, state } = await blockedOnReview("REJECTED");
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "READY_FOR_SALE", build: "92" },
+    });
+    assert.equal(state.train.state, "releasing");
+    assert.ok(state.train.stores.ios.releasedAt);
+  });
+
+  it("stays blocked while App Store Connect shows a rejection, another build or nothing", async () => {
+    const { w, state } = await blockedOnReview("REJECTED");
+    const seq = state.train.blockSeq;
+    const posts = w.posted.length;
+    for (const res of [
+      { appStoreState: "REJECTED", build: "92" },
+      { appStoreState: "WAITING_FOR_REVIEW", build: "93" },
+      { appStoreState: "PREPARE_FOR_SUBMISSION", build: "92" },
+    ]) {
+      const r = await record(w, state, {
+        op: "status",
+        platform: "ios",
+        id: "train:900:ios:status",
+        res,
+      });
+      assert.match(r.logs.join("\n"), /still blocked/);
+    }
+    const failed = await record(w, state, {
+      op: "status",
+      platform: "ios",
+      rc: 1,
+      id: "train:900:ios:status",
+    });
+    assert.match(failed.logs.join("\n"), /could not read App Store Connect while blocked/);
+    assert.equal(state.train.state, "blocked");
+    assert.equal(state.train.blockSeq, seq, "no second block");
+    assert.equal(state.train.stores.ios.state, "REJECTED", "the rejection keeps the watch going");
+    assert.equal(w.posted.length, posts, "no new comment");
+    assert.equal(w.status(900), "Blocked");
+  });
+
+  it("watches a rejection it finds while verifying an unrecorded submission", async () => {
+    const { w, state } = await releasing();
+    await record(w, state, {
+      op: "promote",
+      platform: "ios",
+      id: "train:900:ios:promote",
+      res: { platform: "ios", version: "1.7.1", build: "92", submitted: "unverified" },
+    });
+    await step(w, state);
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "DEVELOPER_REJECTED", build: "92" },
+    });
+    assert.equal(state.train.state, "blocked");
+    assert.ok(state.train.stores.ios.submittedAt, "the rejection records the submission");
+    w.now += 31 * MIN;
+    const s = await step(w, state);
+    assert.equal(s.action.id, "train:900:ios:status");
+  });
+
+  it("doesn't watch a build mismatch after a retried App Review block", async () => {
+    const { w, state } = await blockedOnReview("REJECTED");
+    await retryTrain(state, ctxFor(w));
+    assert.equal(state.train.state, "releasing");
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "WAITING_FOR_REVIEW", build: "93" },
+    });
+    assert.equal(state.train.state, "blocked");
+    assert.match(state.train.blockedReason, /carries build 93/);
+    assert.equal(state.train.blockedCause, null);
+    w.now += 31 * MIN;
+    assert.equal((await step(w, state)).action, null);
+  });
+
+  it("finishes a resume whose board move failed on the next pass", async () => {
+    const { w, state } = await blockedOnReview("DEVELOPER_REJECTED");
+    w.moveFails.add("Releasing");
+    await assert.rejects(
+      record(w, state, {
+        op: "status",
+        platform: "ios",
+        id: "train:900:ios:status",
+        res: { appStoreState: "WAITING_FOR_REVIEW", build: "92" },
+      }),
+      /board unavailable/,
+    );
+    assert.equal(state.train.state, "releasing");
+    assert.equal(state.train.stores.ios.state, "WAITING_FOR_REVIEW", "the result is applied");
+    assert.ok(state.train.reviewResume, "the resume is still pending");
+    assert.equal(w.status(900), "Blocked");
+    await step(w, state);
+    assert.equal(w.status(900), "Releasing");
+    assert.equal(state.train.reviewResume, null);
+    assert.equal(w.posted.filter((p) => p.body.includes("Release train resumed")).length, 1);
+  });
+
+  it("doesn't watch App Store Connect for a block App Review didn't cause", async () => {
+    const { w, state } = await releasing();
+    const r = await step(w, state);
+    await record(w, state, {
+      op: "promote",
+      platform: "ios",
+      id: r.action.id,
+      res: { build: "92", submitted: true },
+    });
+    w.now += 31 * MIN;
+    await step(w, state);
+    await record(w, state, {
+      op: "status",
+      platform: "ios",
+      id: "train:900:ios:status",
+      res: { appStoreState: "WAITING_FOR_REVIEW", build: "93" },
+    });
+    assert.equal(state.train.state, "blocked");
+    assert.doesNotMatch(w.posted.at(-1).body, /resumes by itself/);
+    w.now += 31 * MIN;
+    const s = await step(w, state);
+    assert.equal(s.action, null);
   });
 
   it("asks for a manual release once a version waits for the developer", async () => {
@@ -1753,7 +1791,10 @@ describe("next: releasing", () => {
       out.logs.join("\n"),
       /versionCode 95 is halted on Google Play \(outside the train\); the train no longer raises it/,
     );
-    assert.match(w.issues.get(900).body, /Google Play rollout 20% \(halted\)/);
+    assert.match(
+      w.issues.get(900).body,
+      /\| ⛔ Halted at 20% \| Resume it in the Play Console\. \|/,
+    );
     w.now += 48 * HOUR;
     const r = await step(w, state);
     assert.ok(!String(r.action?.id ?? "").startsWith("rollout:95"), "never a step of it");
@@ -1812,6 +1853,105 @@ describe("next: releasing", () => {
     assert.ok(!state.train.cards.includes(44), "a later card waits for the next train");
   });
 
+  it("moves the train's cards to Releasing at approval, once; a later card stays in On Beta", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    assert.equal(state.train.cardColumns[40], "Releasing");
+    assert.ok(w.issues.get(40).labels.includes("status:releasing"));
+    w.addCard(41);
+    await step(w, state);
+    await step(w, state);
+    assert.equal(w.status(41), "On Beta", "not in this train");
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "a settled card isn't moved again");
+  });
+
+  it("moves the cards of a train approved before cardColumns existed on its next tick", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(r.action.type, "store-lane");
+    assert.equal(w.status(40), "Releasing");
+    assert.match(r.logs.join("\n"), /moved #40 to Releasing with release train #900/);
+  });
+
+  it("swaps the card's status label, and retries only the label when that fails", async () => {
+    const w = shippingWorld();
+    w.issues.get(40).labels.push("status:on-beta");
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    w.labelThrows = new Set([40]);
+    let r = await step(w, state);
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "Releasing", "the board move stands");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: HTTP 502/);
+    assert.equal(state.train.cardColumns[40], undefined, "not settled without its label");
+    r = await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:releasing"]);
+    assert.equal(w.moves.filter(([n]) => n === 40).length, 1, "the board isn't written again");
+    assert.equal(state.train.cardColumns[40], "Releasing");
+  });
+
+  it("retries a failed card move next tick without holding the train", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "On Beta");
+    state.train.cardColumns = {};
+    w.moveFails.add("Releasing");
+    let r = await step(w, state);
+    assert.equal(r.action.type, "store-lane", "the train goes on");
+    assert.match(r.logs.join("\n"), /moving #40 to Releasing failed: .*trying again next tick/);
+    assert.equal(w.status(40), "On Beta");
+    r = await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("leaves a card a person moved elsewhere where it is", async () => {
+    const { w, state } = await releasing();
+    w.drag(40, "Blocked");
+    state.train.cardColumns = {};
+    const r = await step(w, state);
+    assert.equal(w.status(40), "Blocked");
+    assert.match(r.logs.join("\n"), /#40 is in Blocked; left there, not moved to Releasing/);
+    assert.equal(state.train.cardColumns[40], "Releasing", "not looked up again");
+  });
+
+  it("leaves a paused or claimed card alone until the label comes off", async () => {
+    for (const label of ["factory-pause", "driver:interactive"]) {
+      const { w, state } = await releasing();
+      w.drag(40, "On Beta");
+      state.train.cardColumns = {};
+      w.issues.get(40).labels.push(label);
+      let r = await step(w, state);
+      assert.equal(w.status(40), "On Beta", label);
+      assert.match(r.logs.join("\n"), new RegExp(`#40 has ${label}; not moved to Releasing`));
+      r = await step(w, state);
+      assert.doesNotMatch(r.logs.join("\n"), /#40 has/, "logged once");
+      w.issues.get(40).labels = [];
+      await step(w, state);
+      assert.equal(w.status(40), "Releasing", label);
+    }
+  });
+
+  it("keeps the cards in Releasing when an approved train blocks", async () => {
+    const { w, state } = await releasing();
+    state.train.state = "blocked";
+    state.train.blockedFrom = "releasing";
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+  });
+
+  it("moves no card in a dry run", async () => {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    const r = await step(w, state, { FACTORY_TRAIN_DRY_RUN: "1" });
+    assert.equal(state.train.state, "releasing");
+    assert.equal(w.status(40), "On Beta");
+    assert.match(r.logs.join("\n"), /DRY RUN: a real run would move #40 to Releasing/);
+  });
+
   it("only logs the store lanes in a dry run", async () => {
     const { w, state } = await releasing();
     const dry = { FACTORY_TRAIN_DRY_RUN: "1" };
@@ -1837,6 +1977,7 @@ describe("next: releasing", () => {
     assert.equal(state.train.state, "collecting");
     assert.equal(state.train.approval, null);
     assert.equal(w.status(900), "On Beta");
+    assert.equal(w.status(40), "On Beta", "its cards go back to On Beta with it");
     assert.match(w.posted.at(-1).body, /The dry run is over/);
   });
 
@@ -1859,6 +2000,39 @@ describe("next: releasing", () => {
     assert.match(r.logs.join("\n"), /gave up announcing \/ closing #50 after 3 failures/);
     assert.equal(state.train, null);
     assert.equal(w.commentsOn(40).length, 1, "the card was announced once");
+  });
+
+  it("repairs a released card's label on the retry after a failed swap", async () => {
+    const { w, state } = await releasing();
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.labelThrows = new Set([40]);
+    await step(w, state);
+    assert.equal(w.status(40), "Released", "the move stands");
+    assert.ok(state.train, "the finish retries the card");
+    await step(w, state);
+    assert.deepEqual(w.issues.get(40).labels, ["status:released"]);
+    assert.equal(w.moves.filter(([n, s]) => n === 40 && s === "Released").length, 1);
+    assert.equal(w.commentsOn(40).length, 1, "announced once");
+  });
+
+  it("still moves a card it gave up announcing out of Releasing", async () => {
+    const { w, state } = await releasing();
+    assert.equal(w.status(40), "Releasing");
+    state.train.stores = {
+      ios: { releasedAt: "x" },
+      macos: { releasedAt: "x" },
+      android: { promotedAt: "x" },
+      web: { promotedAt: "x" },
+    };
+    w.commentThrows = new Set([40]);
+    for (let i = 0; i < 3; i++) await step(w, state);
+    assert.equal(state.train, null);
+    assert.equal(w.status(40), "Released", "no later train looks in Releasing");
   });
 });
 
@@ -2005,6 +2179,58 @@ describe("next: the Play rollout, halts and phased-release ops", () => {
     assert.throws(() =>
       queueApplePhased(state, ctxFor(w), { platform: "ios", action: "complete" }),
     );
+  });
+
+  it("records a phased-release pause and resume on the train's released store", async () => {
+    const { w, state } = withRollout();
+    state.rollouts = [];
+    state.train = {
+      ...emptyTrain({ issue: 900, openedAt: new Date(w.now).toISOString() }),
+      state: "releasing",
+      cutSha: w.base,
+      approval: { at: "a", sha: w.base },
+      platforms: { web: true, mobile: true, desktop: true },
+      versions: { mobile: "1.7.1", desktop: "0.5.1" },
+      stores: {
+        ios: {
+          state: "READY_FOR_SALE",
+          releasedAt: "2026-12-13T17:27:54Z",
+          phasedRelease: { state: "ACTIVE", currentDayNumber: 1 },
+        },
+      },
+    };
+    w.issues.set(900, { number: 900, title: "Release", body: "", state: "OPEN", labels: [] });
+    const ctx = ctxFor(w);
+    const pause = queueApplePhased(state, ctx, { platform: "ios", action: "pause" });
+    assert.equal(pause.queued.version, "1.7.1");
+    const id = pause.queued.id;
+    await record(w, state, { op: "phased", platform: "ios", id: `op:${id}`, res: { ok: true } });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "PAUSED");
+    assert.equal(state.train.stores.ios.phasedRelease.currentDayNumber, 1);
+    assert.match(w.issues.get(900).body, /phased release \*\*paused\*\*/, "the body shows it now");
+    const resume = queueApplePhased(state, ctx, { platform: "ios", action: "resume" });
+    await record(w, state, {
+      op: "phased",
+      platform: "ios",
+      id: `op:${resume.queued.id}`,
+      res: { ok: true },
+    });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "ACTIVE");
+    assert.equal(state.train.stores.ios.phasedRelease.wasPaused, true);
+    assert.match(w.issues.get(900).body, /resumed after a pause/);
+    // An op on another version (the previous release) leaves the train alone.
+    const old = queueApplePhased(state, ctx, {
+      platform: "ios",
+      action: "pause",
+      version: "1.7.0",
+    });
+    await record(w, state, {
+      op: "phased",
+      platform: "ios",
+      id: `op:${old.queued.id}`,
+      res: { ok: true },
+    });
+    assert.equal(state.train.stores.ios.phasedRelease.state, "ACTIVE");
   });
 
   it("logs ops and steps in a dry run without running them", async () => {
@@ -2474,15 +2700,74 @@ describe("blocked trains", () => {
       "nothing to retry: no blocked train, no stalled rollout and no failed halt",
     ]);
     await step(w, state);
-    const out = resetTrain(state);
+    const out = await resetTrain(state, ctxFor(w));
     assert.equal(out.reset, true);
     assert.equal(out.issue, 900);
     assert.match(out.next[0], /the next tick adopts it/);
     assert.equal(state.train, null);
-    assert.equal(resetTrain(state).reset, false);
+    assert.equal((await resetTrain(state, ctxFor(w))).reset, false);
     await step(w, state);
     assert.equal(state.train.issue, 900, "the open issue is adopted, not duplicated");
     assert.equal(w.created.length, 1);
+  });
+});
+
+describe("reset-train and the cards of an approved train", () => {
+  async function approved() {
+    const w = shippingWorld();
+    const state = bootState(w);
+    await toReady(w, state);
+    w.drag(900, "Approved");
+    await step(w, state);
+    assert.equal(w.status(40), "Releasing");
+    return { w, state };
+  }
+
+  it("moves them back to On Beta, where the next train collects them", async () => {
+    const { w, state } = await approved();
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.equal(out.next.length, 3, "nothing to drag by hand");
+    await step(w, state);
+    assert.ok(state.train.cards.includes(40));
+  });
+
+  it("checks every card on the board, including a move whose record wasn't saved", async () => {
+    const { w, state } = await approved();
+    state.train.cardColumns = {};
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.deepEqual(w.issues.get(40).labels, ["status:on-beta"]);
+  });
+
+  it("leaves a card a person moved elsewhere, and doesn't report it as returned", async () => {
+    const { w, state } = await approved();
+    w.drag(40, "Blocked");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, []);
+    assert.equal(w.status(40), "Blocked");
+    assert.equal(out.next.length, 3);
+  });
+
+  it("names a card whose label swap failed after the move", async () => {
+    const { w, state } = await approved();
+    w.labelThrows = new Set([40]);
+    const out = await resetTrain(state, ctxFor(w));
+    assert.deepEqual(out.cardsBack, [40]);
+    assert.equal(w.status(40), "On Beta");
+    assert.match(out.next.at(-1), /Give #40 the status:on-beta label/);
+  });
+
+  it("names the cards to drag by hand when a move fails", async () => {
+    const { w, state } = await approved();
+    w.moveFails.add("On Beta");
+    const out = await resetTrain(state, ctxFor(w));
+    assert.equal(state.train, null, "the train is forgotten anyway");
+    assert.deepEqual(out.cardsBack, []);
+    assert.match(out.next.at(-1), /Drag #40 from Releasing back to On Beta/);
+    assert.equal(w.status(40), "Releasing");
   });
 });
 
@@ -4088,12 +4373,17 @@ describe("createGitRepo (real git, local repo only)", () => {
     };
     // SHA-1 like the real repository: createGitRepo accepts 40-hex IDs only, and GIT_DEFAULT_HASH / init.defaultObjectFormat could make this sha256.
     g("init", "-q", "-b", "main", "--object-format=sha1");
-    const commit = (file, msg) => {
+    const commit = (file, msg, date) => {
       const f = join(dir, file);
       spawnSync("mkdir", ["-p", dirname(f)]);
       writeFileSync(f, `${msg}\n`);
       g("add", "-A");
-      g("commit", "-q", "-m", msg);
+      if (date) process.env.GIT_COMMITTER_DATE = date;
+      try {
+        g("commit", "-q", "-m", msg);
+      } finally {
+        if (date) delete process.env.GIT_COMMITTER_DATE;
+      }
       return g("rev-parse", "HEAD");
     };
     return { dir, g, commit };
@@ -4151,6 +4441,54 @@ describe("createGitRepo (real git, local repo only)", () => {
     assert.equal(await r.mergeBase(hex(0xdead), c), null);
     await r.fetchTags(); // no origin: best-effort, never throws
     await assert.rejects(() => r.fetchMain());
+  });
+
+  it("reads a squash-merged PR's head: its last change to the files, and whether the cut has them", async (t) => {
+    const cfg = "supabase/config.toml";
+    const paths = [cfg, "supabase/templates"];
+    const { dir, g } = repo(t);
+    const o = repo(t);
+    g("remote", "add", "origin", o.dir);
+    const read = createGitRepo({ repoRoot: dir });
+    o.commit(cfg, "v1");
+    o.g("checkout", "-q", "-b", "pr");
+    o.commit("supabase/templates/recovery.html", "polish", "2026-12-23T10:00:00Z");
+    const head = o.commit("apps/web/x.ts", "later, elsewhere", "2026-12-23T11:00:00Z");
+    o.g("update-ref", "refs/pull/41/head", head);
+    o.g("checkout", "-q", "main");
+    o.g("merge", "-q", "--squash", "pr");
+    o.g("commit", "-q", "-m", "feat: polish (#41)");
+    const merge = o.g("rev-parse", "HEAD");
+    const same = o.commit("apps/web/y.ts", "unrelated");
+    const edited = o.commit("supabase/templates/recovery.html", "edited");
+    g("fetch", "-q", "origin", "main");
+    const at = (cut) => read.prHeadFiles({ number: 41, head, merge, cut, paths });
+    const changedAt = Date.parse("2026-12-23T10:00:00Z");
+    assert.deepEqual(await at(same), { changedAt, cutMatches: true });
+    assert.deepEqual(await at(edited), { changedAt, cutMatches: false });
+    await assert.rejects(() => read.prHeadFiles({ number: 99, head, merge, cut: same, paths }));
+  });
+
+  it("lists every landing on main that changed the paths: merges, renames away and quoted names too", async (t) => {
+    const { dir, g, commit } = repo(t);
+    const base = commit("supabase/templates/old.html", "base");
+    const named = commit("supabase/templates/réinit.html", "a name git quotes");
+    g("mv", "supabase/templates/old.html", "retired.html");
+    g("commit", "-q", "-m", "renamed away");
+    const renamed = g("rev-parse", "HEAD");
+    commit("apps/web/x.ts", "elsewhere");
+    g("checkout", "-q", "-b", "side");
+    const inner = commit("supabase/config.toml", "config");
+    g("checkout", "-q", "main");
+    commit("apps/web/y.ts", "main moves on");
+    g("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+    const merge = g("rev-parse", "HEAD");
+    const got = await createGitRepo({ repoRoot: dir }).landings(base, merge, [
+      "supabase/config.toml",
+      "supabase/templates",
+    ]);
+    assert.deepEqual(got, [merge, renamed, named]);
+    assert.ok(!got.includes(inner), "the merge stands for its branch's commits");
   });
 });
 
@@ -4254,6 +4592,84 @@ describe("createGithub (gh calls, exec injected)", () => {
         "--body",
         "hi",
       ]);
+      await gh.swapLabels(7, "status:releasing", ["status:on-beta", "status:approved"]);
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "issue",
+        "edit",
+        "7",
+        "--repo",
+        "JakubAnderwald/drafto",
+        "--add-label",
+        "status:releasing",
+        "--remove-label",
+        "status:on-beta",
+        "--remove-label",
+        "status:approved",
+      ]);
+    } finally {
+      _setExecFileForTests(null);
+    }
+  });
+
+  it("finds the PR a commit on main was merged by, and when it got its label", async () => {
+    const calls = [];
+    const pr = (o) => ({
+      number: 41,
+      merged_at: "x",
+      merge_commit_sha: "abc",
+      base: { ref: "main" },
+      head: { sha: "def" },
+      labels: [{ name: "hosted-config-applied" }],
+      ...o,
+    });
+    let list = [];
+    const label = (at, name = "hosted-config-applied", event = "labeled") => ({
+      event,
+      label: { name },
+      created_at: at,
+    });
+    const events = [
+      label("2026-12-23T10:00:00Z"),
+      label("2026-12-23T11:00:00Z", "hosted-config-applied", "unlabeled"),
+      label("2026-12-23T12:00:00Z"),
+      label("2026-12-23T13:00:00Z", "other"),
+    ];
+    _setExecFileForTests(async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: JSON.stringify(args[1].endsWith("/pulls") ? list : events) };
+    });
+    try {
+      const gh = createGithub();
+      for (const other of [
+        { merged_at: null },
+        { merge_commit_sha: "zzz" },
+        { base: { ref: "feat/x" } },
+      ]) {
+        list = [pr(other)];
+        assert.equal(await gh.mergedPr("abc"), null, JSON.stringify(other));
+      }
+      list = [pr({ number: 40, merge_commit_sha: "zzz" }), pr()];
+      assert.deepEqual(await gh.mergedPr("abc"), {
+        number: 41,
+        headSha: "def",
+        headRef: "",
+        body: "",
+        labels: ["hosted-config-applied"],
+      });
+      list = [pr({ head: { sha: "def", ref: "factory/issue-7" }, body: "Closes #7" })];
+      const named = await gh.mergedPr("abc");
+      assert.deepEqual([named.headRef, named.body], ["factory/issue-7", "Closes #7"]);
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "api",
+        "repos/JakubAnderwald/drafto/commits/abc/pulls",
+      ]);
+      assert.equal(
+        await gh.labelledAt(41, "hosted-config-applied"),
+        Date.parse("2026-12-23T12:00:00Z"),
+      );
+      assert.equal(await gh.labelledAt(41, "never"), null);
     } finally {
       _setExecFileForTests(null);
     }
@@ -4270,6 +4686,30 @@ describe("createGithub (gh calls, exec injected)", () => {
       await assert.rejects(() => gh.issue(1), /gh issue view failed: HTTP 502/);
     } finally {
       _setExecFileForTests(null);
+    }
+  });
+});
+
+describe("card-scope (CLI)", () => {
+  it("classifies a file list from a path, with no state file or lock", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "card-scope-"));
+    try {
+      const f = join(dir, "files");
+      writeFileSync(f, "scripts/a.sh\ndocs/b.md\n");
+      const out = await main(["card-scope", "--files-file", f], {
+        env: { DRAFTO_RELEASE_TRAIN_STATE_FILE: join(dir, "missing.json") },
+        deps: {},
+      });
+      assert.deepEqual(out, {
+        platforms: { web: false, mobile: false, desktop: false },
+        appChange: false,
+      });
+      assert.ok(!existsSync(join(dir, "missing.json")), "no state written");
+      writeFileSync(f, "apps/mobile/x.ts\n");
+      assert.equal((await main(["card-scope", "--files-file", f], { deps: {} })).appChange, true);
+      await assert.rejects(main(["card-scope"], { deps: {} }), /requires --files-file/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

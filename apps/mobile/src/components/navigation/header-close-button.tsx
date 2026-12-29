@@ -3,6 +3,7 @@ import { Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useTheme } from "@/providers/theme-provider";
 
 const ICON_SIZE = 22;
@@ -17,6 +18,7 @@ const HIT_SLOP = (44 - ICON_SIZE) / 2;
 export function HeaderCloseButton({ testID }: { testID?: string }) {
   const router = useRouter();
   const { semantic } = useTheme();
+  const { t } = useTranslation();
   // A second tap before the sheet has gone would close the sheet beneath it too.
   const closing = useRef(false);
 
@@ -35,7 +37,7 @@ export function HeaderCloseButton({ testID }: { testID?: string }) {
   return (
     <Pressable
       testID={testID}
-      accessibilityLabel="Close"
+      accessibilityLabel={t("common.close")}
       accessibilityRole="button"
       hitSlop={HIT_SLOP}
       onPress={close}

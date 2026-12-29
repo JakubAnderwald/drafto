@@ -1,12 +1,12 @@
 import React from "react";
 import { FlatList, StyleSheet } from "react-native";
 import { useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { render, fireEvent } from "../helpers/test-utils";
 import SearchScreen from "../../app/search";
 import { useSearch } from "@/hooks/use-search";
-import { spacing } from "@/theme/tokens";
+import { layout, spacing } from "@/theme/tokens";
 
 jest.mock("@/hooks/use-search", () => ({ useSearch: jest.fn() }));
 
@@ -47,5 +47,38 @@ describe("SearchScreen", () => {
 
     const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
     expect(content.paddingBottom).toBe(spacing.sm + 34);
+  });
+
+  describe("wide window (iPad, iPhone Duo unfolded; ADR-0119)", () => {
+    const mockedFrame = jest.mocked(useSafeAreaFrame);
+    const setWidth = (width: number) =>
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width, height: 900 });
+
+    afterEach(() => {
+      mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: 844 }));
+    });
+
+    it("centres the results in a readable column, still clear of the home indicator", () => {
+      setWidth(951);
+      mockedInsets.mockReturnValue({ top: 0, bottom: 21, left: 0, right: 0 });
+      const { UNSAFE_getByType } = render(<SearchScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content).toEqual(
+        expect.objectContaining({
+          maxWidth: layout.readableMaxWidth,
+          alignSelf: "center",
+          paddingBottom: spacing.sm + 21,
+        }),
+      );
+    });
+
+    it("keeps the results full width on a phone", () => {
+      setWidth(440);
+      const { UNSAFE_getByType } = render(<SearchScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content.maxWidth).toBeUndefined();
+    });
   });
 });

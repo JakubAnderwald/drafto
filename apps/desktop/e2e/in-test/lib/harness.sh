@@ -133,6 +133,7 @@ preflight() {
   else
     pf ok "screen unlocked"
     preflight_testflight_pages
+    preflight_english
     # The run drives the running process, so it must be the installed bundle,
     # started after that bundle was last written (a TestFlight update replaces
     # the bundle under a still-running old process).
@@ -225,6 +226,15 @@ cleanup() {
       local rows
       rows=$(sb_sql "delete from auth.users where email = '$QA_EMAIL' returning id")
       log "Cleanup: deleted $(jq 'length' <<< "${rows:-[]}" 2> /dev/null) auth user(s) for $QA_EMAIL"
+      # Record the deletion only once the account is verifiably gone: state.env is then
+      # removed (below), which `evidence-post.mjs --yes` requires. A failed check keeps it,
+      # so --cleanup-only can retry.
+      local remaining
+      if remaining=$(sql_user_row) && [ -z "$remaining" ]; then
+        ACCOUNT_DELETED=1
+      else
+        log "Cleanup: could not confirm $QA_EMAIL is gone; keeping state.env for --cleanup-only"
+      fi
     else
       log "Cleanup: no admin token — delete $QA_EMAIL by hand"
     fi

@@ -75,8 +75,8 @@ test.describe("mobile navigation", () => {
     // Note list should be hidden on mobile in editor view
     await expect(page.getByLabel("Back to notebooks")).not.toBeVisible();
 
-    // --- Step 4: Go back to notes ---
-    await page.getByLabel("Back to notes").click();
+    // --- Step 4: Go back to notes, tapping the word "Back" (part of the button) ---
+    await page.getByLabel("Back to notes").getByText("Back", { exact: true }).click();
 
     // Note list should be visible again
     await expect(page.getByLabel("Back to notebooks")).toBeVisible({ timeout: 5000 });
@@ -216,6 +216,35 @@ test.describe("tablet sidebar", () => {
 
     // "Select a note" should be visible in the editor panel
     await expect(page.getByText("Select a note")).toBeVisible();
+  });
+
+  test("narrowing to phone width with a note open leaves the editor alone, and Back returns to the list", async ({
+    page,
+  }) => {
+    // beforeEach already navigated and waited for auto-selection.
+    // A note of this test's own (the fixture deletes it), open beside the note list.
+    const notesHeading = page.getByRole("heading", { name: "Notes" });
+    await page.getByRole("button", { name: "New note", exact: true }).click();
+    const titleInput = page.getByRole("textbox", { name: "Note title" });
+    await expect(titleInput).toBeVisible({ timeout: 10000 });
+    await expect(notesHeading).toBeVisible();
+
+    await page.setViewportSize({ width: 500, height: 900 });
+
+    // Only the editor is left, at the full width, with Back at the top.
+    await expect(notesHeading).not.toBeVisible({ timeout: 5000 });
+    await expect(titleInput).toBeVisible();
+    const backToNotes = page.getByLabel("Back to notes");
+    await expect(backToNotes).toBeVisible();
+    await expect
+      .poll(async () => Math.round((await page.locator("main").boundingBox())?.width ?? 0))
+      .toBe(500);
+
+    // The word "Back" is part of the button, so tapping it shows only the note list.
+    await backToNotes.getByText("Back", { exact: true }).click();
+    await expect(notesHeading).toBeVisible({ timeout: 5000 });
+    await expect(titleInput).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "Notebooks" })).not.toBeVisible();
   });
 });
 

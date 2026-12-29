@@ -1,3 +1,4 @@
+import { englishNativeTranslator } from "@drafto/shared/i18n/native";
 import { buildEditorTheme, EDITOR_TOOLBAR_HEIGHT, toolbarIconStates } from "@/lib/editor-theme";
 import { semanticDark, semanticLight } from "@/theme/tokens";
 
@@ -18,7 +19,7 @@ describe("buildEditorTheme", () => {
     ["light", semanticLight, false],
     ["dark", semanticDark, true],
   ] as const)("pins the toolbar to one fixed-height row in %s mode", (_mode, semantic, isDark) => {
-    const { toolbar } = buildEditorTheme(semantic, isDark);
+    const { toolbar } = buildEditorTheme(semantic, isDark, englishNativeTranslator);
 
     // TenTap's default `flex: 1` (plus the FlatList's `flexGrow: 1`) made the
     // toolbar take half of the editor column.
@@ -38,7 +39,7 @@ describe("buildEditorTheme", () => {
     ["light", semanticLight, false],
     ["dark", semanticDark, true],
   ] as const)("uses the screen's surface colour in %s mode", (_mode, semantic, isDark) => {
-    const theme = buildEditorTheme(semantic, isDark);
+    const theme = buildEditorTheme(semantic, isDark, englishNativeTranslator);
 
     expect(theme.toolbar?.toolbarBody).toEqual(
       expect.objectContaining({
@@ -60,7 +61,7 @@ describe("buildEditorTheme", () => {
   });
 
   it("keeps TenTap's dark link-bar styling in dark mode", () => {
-    const { toolbar } = buildEditorTheme(semanticDark, true);
+    const { toolbar } = buildEditorTheme(semanticDark, true, englishNativeTranslator);
 
     expect(toolbar?.linkBarTheme?.doneButton).toEqual({ backgroundColor: "#0085FF" });
   });
@@ -71,7 +72,7 @@ describe("buildEditorTheme", () => {
   ] as const)(
     "PrimeTestLab 11035 E2E draws the toolbar icons in the theme's text colours in %s mode",
     (_mode, semantic, isDark) => {
-      const { toolbar } = buildEditorTheme(semantic, isDark);
+      const { toolbar } = buildEditorTheme(semantic, isDark, englishNativeTranslator);
 
       // Available, active and disabled each have their own colour; TenTap's
       // grey (white in dark mode) icons are replaced.
@@ -86,7 +87,9 @@ describe("buildEditorTheme", () => {
     // Stacked on a pale tint, it made every button look switched off while
     // the editor's state said none applied (a new note's empty document).
     expect(toolbarIconStates(semanticLight).iconWrapperDisabled).toEqual({ opacity: 1 });
-    expect(buildEditorTheme(semanticDark, true).toolbar?.iconWrapperDisabled).toEqual({
+    expect(
+      buildEditorTheme(semanticDark, true, englishNativeTranslator).toolbar?.iconWrapperDisabled,
+    ).toEqual({
       opacity: 1,
     });
   });

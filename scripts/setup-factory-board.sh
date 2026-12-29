@@ -73,8 +73,9 @@ fi
 # Testing is reserved for the pre-In-Test verification stage (ADR-0053).
 # On Beta and Releasing belong to the production release train (FACTORY_TRAIN):
 # a merged card waits in On Beta, and the Release issue sits in Releasing
-# while the stores and drafto.eu roll out. With the train on, Released means
-# live in production.
+# while the stores and drafto.eu roll out. Released is the last column: the
+# card's PR is merged and, with the train on, its change is live in
+# production (ADR-0120). There is no Done column.
 STATUS_OPTIONS=(
   "Backlog"
   "Ready"
@@ -88,7 +89,6 @@ STATUS_OPTIONS=(
   "On Beta"
   "Releasing"
   "Released"
-  "Done"
   "Blocked"
 )
 
@@ -107,7 +107,6 @@ OPTION_COLORS_JSON='{
   "On Beta":     "PINK",
   "Releasing":   "ORANGE",
   "Released":    "GREEN",
-  "Done":        "GRAY",
   "Blocked":     "RED"
 }'
 OPTION_DESCRIPTIONS_JSON='{

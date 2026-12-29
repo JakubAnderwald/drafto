@@ -16,6 +16,8 @@
 // scripts/release-train.sh to run in a beta build root:
 //   {type:"dispatch-candidates", issue, sha, lanes:[...], logKeys:{lane: key}}
 //   {type:"store-lane", id, op, platform, root, sha, cwd, command, args, commandLine}
+// or, needing no root, {type:"draft-texts", issue, key, input}: have "What's
+// New" drafted from <input> (ADR-0132) and report with record-draft.
 // The runner reports back through record-dispatch / record-store-lane. Every
 // store lane is validated by dispatch-release.mjs assertTrainStoreLane here,
 // and again by the runner before it runs. Nothing here runs a store lane,
@@ -41,6 +43,7 @@
 //                                                    when only one store got a release
 //   record-dispatch --lane mobile|desktop --json '<dispatch output>' [--sha <cut sha>]
 //   record-store-lane --op <op> --platform ios|android|macos --rc <rc> --log <file> [--id <id>]
+//   record-draft --key <key> --rc <rc> --file <out>  the "What's New" drafting call's output
 //   retry                                           a blocked train → where it was; stalled rollouts
 //                                                    resume; a halt that gave up is tried again
 //   reset-train                                     forget the open train (the issue is left)
@@ -50,6 +53,8 @@
 //   promote-web [--dry-run]                         operator override: promote the web candidate now
 //   unstage-web [--dry-run]                         turning the train off: Vercel auto-assignment on,
 //                                                    main's head promoted, then webStaged cleared
+//   card-scope --files-file <path|->                one merged card's changed files, one per line
+//                                                    → {platforms, appChange} (ADR-0116); no state read
 
 import { execFile, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -62,6 +67,8 @@ import {
   readSync,
   closeSync,
   fstatSync,
+  writeFileSync,
+  renameSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,6 +99,7 @@ import {
   BUMP_FILES,
 } from "./release-version.mjs";
 import { waitForMainCi } from "./support-release.mjs";
+import { ALL_STATUS_LABELS, statusLabelFor } from "./issue-gates.mjs";
 import { extractIssueRefs } from "./github-sync.mjs";
 import {
   DEFAULT_TRAIN_STATE_PATH,
@@ -114,6 +122,7 @@ import {
   parseKnobs,
   trainPlatforms,
   trainPlatformTriggers,
+  cardScope,
   trainFilesFromCommits,
   anyPlatform,
   storePlatformsOf,
@@ -138,6 +147,7 @@ import {
   GATE_LABELS,
   PROD_MIGRATED_LABEL,
   gateCoverage,
+  configVouchers,
   isCutCommand,
   hashText,
   nowLiveComment,
@@ -151,6 +161,8 @@ import {
   releasingComment,
   recutComment,
   blockedComment,
+  reviewResumedComment,
+  reviewWatchPlatform,
   pendingDeveloperReleaseComment,
   driftComment,
   staleGateComment,
@@ -158,6 +170,26 @@ import {
   haltFailedComment,
   rolloutStalledComment,
 } from "./release-train-decide.mjs";
+import {
+  approveTexts,
+  currentTextsHash,
+  heldPlatforms,
+  holdRefused,
+  noteSavedTexts,
+  prepareTexts,
+  recordDraftOutput,
+  recordTextsRead,
+  textsForRecut,
+  textsOn,
+  writeApproved,
+} from "./release-train-texts.mjs";
+import {
+  heldTextsComment,
+  redraftedComment,
+  textsMismatchComment,
+  textsNotShownComment,
+} from "./store-texts.mjs";
+import { APPLIED_LABEL, CONFIG_PATH, TEMPLATES_PATH } from "./hosted-config.mjs";
 
 const execFileP = promisify(execFile);
 
@@ -318,6 +350,28 @@ export function createGitRepo({ repoRoot = SCRIPT_REPO_ROOT } = {}) {
       const sha = r.stdout.trim();
       return r.code === 0 && SHA40.test(sha) ? sha : null;
     },
+    // The commits on main's own line in base..head that changed <paths>, newest
+    // first: squash and merge commits alike. git matches the paths, so a rename
+    // out of them or a name git would quote counts too.
+    async landings(base, head, paths) {
+      return lines(
+        await out(["log", "--first-parent", "--format=%H", `${base}..${head}`, "--", ...paths]),
+      );
+    },
+    // PR <number>'s head <head>, merged as <merge>: when it last changed <paths>
+    // (ms, null for never), and whether <cut> has them as the head does. The
+    // head isn't on main, so it is fetched first.
+    async prHeadFiles({ number, head, merge, cut, paths }) {
+      await git(["fetch", "--quiet", "origin", `refs/pull/${number}/head`]);
+      const times = lines(
+        await out(["log", "--format=%ct", `${merge}^..${head}`, "--", ...paths]),
+      ).map(Number);
+      const diff = await out(["diff", "--name-only", "--no-renames", head, cut, "--", ...paths]);
+      return {
+        changedAt: times.length ? Math.max(...times) * 1000 : null,
+        cutMatches: lines(diff).length === 0,
+      };
+    },
     // A lightweight tag at <sha>; an existing one must already point there.
     async createTag(name, sha) {
       const at = await this.tagCommit(name);
@@ -408,11 +462,54 @@ export function createGithub({ repo = REPO } = {}) {
         labels: (v.labels ?? []).map((l) => l?.name).filter(Boolean),
       };
     },
+    // A card's title and body, for the "What's New" draft. The body is data.
+    async issueText(number) {
+      const v = JSON.parse(
+        await gh(["issue", "view", String(number), "--repo", repo, "--json", "title,body,labels"]),
+      );
+      return {
+        title: v.title ?? "",
+        body: v.body ?? "",
+        labels: (v.labels ?? []).map((l) => l.name),
+      };
+    },
+    // The PR whose merge into main made commit <sha>, or null.
+    async mergedPr(sha) {
+      const list = JSON.parse((await gh(["api", `repos/${repo}/commits/${sha}/pulls`])) || "[]");
+      const pr = (Array.isArray(list) ? list : []).find(
+        (p) => p?.merged_at && p.merge_commit_sha === sha && p.base?.ref === "main",
+      );
+      if (!pr) return null;
+      return {
+        number: pr.number,
+        headSha: pr.head?.sha ?? null,
+        headRef: pr.head?.ref ?? "",
+        body: pr.body ?? "",
+        labels: (pr.labels ?? []).map((l) => l?.name).filter(Boolean),
+      };
+    },
+    // When <label> was last added to issue or PR <number> (ms), or null.
+    async labelledAt(number, label) {
+      const list = JSON.parse(
+        (await gh(["api", "--paginate", `repos/${repo}/issues/${number}/events?per_page=100`])) ||
+          "[]",
+      );
+      const at = (Array.isArray(list) ? list : [])
+        .filter((e) => e?.event === "labeled" && e.label?.name === label)
+        .map((e) => Date.parse(e.created_at));
+      return at.length ? Math.max(...at) : null;
+    },
     async close(number) {
       await gh(["issue", "close", String(number), "--repo", repo, "--reason", "completed"]);
     },
     async removeLabel(number, label) {
       await gh(["issue", "edit", String(number), "--repo", repo, "--remove-label", label]);
+    },
+    // Adds <add> and removes the <remove> labels in one edit.
+    async swapLabels(number, add, remove = []) {
+      const args = ["issue", "edit", String(number), "--repo", repo, "--add-label", add];
+      for (const l of remove) args.push("--remove-label", l);
+      await gh(args);
     },
     // support-labelled issues (PRs excluded): number → {title, state, stateReason}
     async supportIssues() {
@@ -535,6 +632,27 @@ export function createDefaultDeps({ repoRoot = SCRIPT_REPO_ROOT, env = process.e
       factoryPaused: async () =>
         isFactoryPaused(await loadFactoryState(path.join(repoRoot, "logs", "factory-state.json"))),
     },
+    // A store link's own HTTP status, 0 when it doesn't answer. A redirect isn't
+    // followed. English is asked for because the site sends a Polish browser
+    // from an English address to the Polish one.
+    linkStatus: async (url) => {
+      try {
+        const res = await fetch(url, {
+          redirect: "manual",
+          headers: { "accept-language": "en" },
+          signal: AbortSignal.timeout(15_000),
+        });
+        await res.body?.cancel();
+        return res.status;
+      } catch {
+        return 0;
+      }
+    },
+    writeFile: (file, text) => {
+      const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+      writeFileSync(tmp, text, { mode: 0o600 });
+      renameSync(tmp, file);
+    },
     // "green" | "failed" | "timeout" (= pending) from one look at main's checks.
     mainCi: async (sha) => (await waitForMainCi({ sha, waitMs: 0, intervalMs: 1 })).result,
     proc: {
@@ -632,6 +750,29 @@ function commentOnce(train, ctx, key, body) {
   });
 }
 
+// Queues a comment about the store texts. It is saved together with the state
+// change it tells about, because a hold nobody hears of would leave the release
+// waiting: when the post fails, a later tick posts it (postTextNotices).
+function queueTextNotice(train, key, body) {
+  train.textNotices.push({ key, body });
+}
+
+// Never throws. Posts the queued comments in order, stopping at a failure.
+async function postTextNotices(train, ctx) {
+  while (train.textNotices.length) {
+    const { key, body } = train.textNotices[0];
+    try {
+      await commentOnce(train, ctx, key, body);
+    } catch (err) {
+      ctx.log(
+        `WARNING: could not comment on #${train.issue} about the store texts (${err.message}); a later tick posts it`,
+      );
+      return;
+    }
+    train.textNotices.shift();
+  }
+}
+
 function newTrainId() {
   return randomBytes(4).toString("hex");
 }
@@ -679,9 +820,42 @@ async function syncBody(state, ctx) {
     train.bodyHash = h;
     edited = true;
   }
+  await noteShownTexts(train, ctx);
   // The published body now shows this train's gate coverage.
   await noteShownCoverage(train, ctx);
   return edited;
+}
+
+// Record which store texts the published body shows. When they changed while
+// the issue already sat in Approved, that drag was about the texts before, so
+// it is disarmed and the next step sends the issue back for a fresh one.
+async function noteShownTexts(train, ctx) {
+  if (!train.texts) return;
+  const hash = currentTextsHash(train);
+  if (hash === train.texts.shownHash) return;
+  const armed = train.approval ? "heldArmedAt" : "armedAt";
+  if (train[armed]) {
+    const item = await ctx.deps.board.itemFor(train.issue);
+    if (item?.status === COLUMN.approved) {
+      train[armed] = null;
+      train.texts.unseenDrag = true;
+    }
+  }
+  train.texts.shownHash = hash;
+}
+
+// Send an issue whose drag came before the texts it shows now back to <column>.
+async function returnUnseenDrag(state, train, ctx, column) {
+  ctx.log(
+    `#${train.issue} is in Approved, but its store texts changed since the issue showed them`,
+  );
+  await moveIssue(train, ctx, column);
+  train.texts.unseenDrag = false;
+  queueTextNotice(train, `texts-not-shown:${ctx.iso()}`, textsNotShownComment(column));
+  await ctx.save();
+  await syncBody(state, ctx);
+  await postTextNotices(train, ctx);
+  return null;
 }
 
 // Record the gate coverage the published body shows (train.shownCoverage),
@@ -1176,20 +1350,28 @@ function resetToCollecting(train) {
   train.migrationsHash = null;
   train.hostedConfig = false;
   train.hostedConfigHash = null;
+  train.hostedConfigPrs = null;
   train.shownCoverage = {};
+  train.texts = textsForRecut(train.texts);
+  train.approvedTexts = {};
+  train.textsHeld = {};
+  train.heldArmedAt = null;
   train.armedAt = null;
   train.blockedFrom = null;
   train.blockedReason = null;
   train.blockedPlatform = null;
+  train.blockedCause = null;
+  train.reviewResume = null;
 }
 
 const blockMovedKey = (train) => `blocked-moved:${train.blockSeq}`;
 
-async function block(state, train, ctx, { reason, platform = null }) {
+async function block(state, train, ctx, { reason, platform = null, cause = null }) {
   if (train.state !== "blocked") train.blockedFrom = train.state;
   train.state = "blocked";
   train.blockedReason = reason;
   train.blockedPlatform = platform;
+  train.blockedCause = cause;
   train.blockedAt = ctx.iso();
   train.blockSeq = (train.blockSeq ?? 0) + 1;
   ctx.log(`BLOCKED (#${train.issue}): ${reason}`);
@@ -1288,11 +1470,16 @@ async function openTrainStep(state, ctx) {
       return null;
     }
   }
-  const train = emptyTrain({ id: newTrainId(), openedAt: ctx.iso(), dryRun: ctx.dryRun });
-  applyWork(train, work);
   const open = (await github.openIssuesWithLabel(RELEASE_TRAIN_LABEL)).sort(
     (a, b) => a.number - b.number,
   );
+  // Nothing to build (ADR-0116): close the cards without opening a Release
+  // issue just to close it. An open one is adopted below and closes out in
+  // handleCollecting. (A support fix always has a platform, so with none there
+  // are only cards.)
+  if (!open.length && !anyPlatform(work.platforms)) return closeOutCards(state, ctx, work);
+  const train = emptyTrain({ id: newTrainId(), openedAt: ctx.iso(), dryRun: ctx.dryRun });
+  applyWork(train, work);
   if (open.length) {
     train.issue = open[0].number;
     ctx.log(`adopting the open Release issue #${train.issue}`);
@@ -1327,6 +1514,91 @@ async function openTrainStep(state, ctx) {
   return cont(`opened release train #${train.issue}`);
 }
 
+// On Beta cards when nothing since the last release changed an app: each gets
+// a comment and goes to Released, closed. No Release issue, no approval: there
+// is nothing to build or ship, and the factory already runs scripts/, docs and
+// CI changes from main (ADR-0116). A card that fails is left in On Beta and
+// tried again on the next tick.
+async function closeOutCards(state, ctx, work) {
+  const nums = work.cards.map((c) => c.number);
+  if (!(await stillNoAppChange(state, ctx))) return null;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      null,
+      ctx,
+      "close-out-cards",
+      `no app changes; a real run would close out #${nums.join(", #")} without a release`,
+    );
+    return null;
+  }
+  for (const n of nums) {
+    try {
+      await postOnce(ctx, {
+        issue: n,
+        markers: {},
+        // Per main head: a card reopened and closed out again later gets its own.
+        key: `noapp-closeout:${sha12(work.head)}`,
+        body: "✅ **Closed out.** No app changes are waiting for a release, so this card moves to **Released** without one. Its change is on `main`.",
+      });
+      await closeCard(null, ctx, n);
+      ctx.log(`#${n} has no app changes to ship; closed out to Released without a release train`);
+    } catch (err) {
+      ctx.log(`closing out #${n} failed (next tick retries): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+// A train with no app changes (ADR-0116): its cards close out and the Release
+// issue closes, with no cut builds and no approval drag. finishTrain does the
+// work; with no platforms it pushes no tags, leaves lastProd alone and opens no
+// version bump. <sha> stands in for the cut.
+async function closeOutWithoutRelease(state, train, ctx, sha) {
+  const cards = train.cards.length ? ` and #${train.cards.join(", #")}` : "";
+  if (!(await stillNoAppChange(state, ctx))) return null;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      train,
+      ctx,
+      "close-out",
+      `no app changes; a real run would close out release train #${train.issue}${cards} without a release`,
+    );
+    return null;
+  }
+  train.cutSha ??= sha;
+  train.cutAt ??= ctx.iso();
+  train.approval = { at: ctx.iso(), sha: train.cutSha, auto: "no-app-changes" };
+  train.state = "releasing";
+  ctx.log(
+    `release train #${train.issue} has no app changes; closing it${cards} out without a release`,
+  );
+  await ctx.save();
+  await commentOnce(
+    train,
+    ctx,
+    "auto-close",
+    "🧹 **No app changes.** There is nothing to build or approve, so the factory closes these cards out now, without a release.",
+  );
+  return finishTrain(state, train, ctx);
+}
+
+// The close-outs decide from a main read before the board's On Beta cards
+// were. A card merged and moved to On Beta in between would be closed with its
+// app change unshipped, so main is read again first: a card's merge comes
+// before its move, so every card already read is in this range. If an app
+// change turns up, nothing closes; the next tick collects it normally.
+async function stillNoAppChange(state, ctx) {
+  await ctx.deps.repo.fetchMain();
+  const head = await requireHead(ctx);
+  const range = await unreleasedCommits(state, ctx, head);
+  if (!anyPlatform(trainPlatforms(trainFilesFromCommits(range.commits, range.inRange))))
+    return true;
+  ctx.log(
+    `an app change reached main (${sha12(head)}) while closing out; collecting it on the next tick`,
+  );
+  return false;
+}
+
 async function findCutCommand(train, ctx) {
   const comments = await ctx.deps.github.comments(train.issue);
   return comments.find((c) => isCutCommand(c) && !train.markers[`cut:${c.id}`]) ?? null;
@@ -1338,6 +1610,9 @@ async function handleCollecting(state, train, ctx) {
   const head = await requireHead(ctx);
   applyWork(train, await collectWork(state, ctx, head, train));
   await syncBody(state, ctx);
+  // Ahead of the post-release bump wait: a bump PR for the last release has
+  // nothing to do with cards that ship nothing.
+  if (!anyPlatform(train.platforms)) return closeOutWithoutRelease(state, train, ctx, head);
   if (!train.cutRequested) {
     const cmd = await findCutCommand(train, ctx);
     if (cmd) {
@@ -1353,12 +1628,6 @@ async function handleCollecting(state, train, ctx) {
     return null;
   }
   if (!train.cutRequested) {
-    if (!anyPlatform(train.platforms)) {
-      ctx.log(
-        "no app changes since the last release; nothing to cut (an operator /cut closes the cards out)",
-      );
-      return null;
-    }
     const ageMin = (ctx.nowMs() - (await repo.commitTime(head)) * 1000) / MIN;
     if (ageMin < ctx.knobs.quietMin) {
       ctx.log(
@@ -1480,8 +1749,9 @@ async function startBuilding(state, train, ctx, sha) {
   train.migrationsHash = train.migrations.length
     ? await migrationsHash(ctx, sha, train.migrations)
     : null;
-  train.hostedConfig = (await repo.diffNames(base, sha)).includes("supabase/config.toml");
+  train.hostedConfig = (await repo.diffNames(base, sha)).includes(CONFIG_PATH);
   train.hostedConfigHash = train.hostedConfig ? await configHash(ctx, sha) : null;
+  await checkConfigPrs(state, train, ctx);
   ctx.log(
     `cut release train #${train.issue} at ${sha12(sha)}: ${[...lanesOf(train.platforms), ...(train.platforms.web ? ["web"] : [])].join(", ") || "no app changes"}`,
   );
@@ -1505,8 +1775,51 @@ async function migrationsHash(ctx, sha, files) {
 // "deleted" only once git says the file is absent; a failed read throws, so the
 // cut fails and the next tick retries.
 async function configHash(ctx, sha) {
-  if (!(await ctx.deps.repo.fileExists(sha, "supabase/config.toml"))) return "deleted";
-  return hashText(await ctx.deps.repo.showFile(sha, "supabase/config.toml"));
+  if (!(await ctx.deps.repo.fileExists(sha, CONFIG_PATH))) return "deleted";
+  return hashText(await ctx.deps.repo.showFile(sha, CONFIG_PATH));
+}
+
+// Whether the PRs in this train already say their hosted config changes are
+// applied (configVouchers): at the cut, and again at the drag to Approved. A
+// failed read leaves it unchecked for the next tick, and the gate stays closed
+// unless the Release issue has the label.
+async function checkConfigPrs(state, train, ctx) {
+  if (!train.hostedConfig || !train.cutSha || train.approval) return;
+  const { repo, github } = ctx.deps;
+  const paths = [CONFIG_PATH, TEMPLATES_PATH];
+  const before = (train.hostedConfigPrs ?? []).join();
+  train.hostedConfigPrs = null;
+  try {
+    const prs = [];
+    let cutMatches = false;
+    for (const sha of await repo.landings(state.lastProd.web.sha, train.cutSha, paths)) {
+      const pr = await github.mergedPr(sha);
+      if (!pr?.labels.includes(APPLIED_LABEL)) {
+        prs.push(null);
+        break; // one gap is enough: the operator has to say so
+      }
+      const head = await repo.prHeadFiles({
+        number: pr.number,
+        head: pr.headSha,
+        merge: sha,
+        cut: train.cutSha,
+        paths,
+      });
+      if (!prs.length) cutMatches = head.cutMatches; // the newest
+      const labelledAt = await github.labelledAt(pr.number, APPLIED_LABEL);
+      prs.push({ ...pr, labelledAt, changedAt: head.changedAt });
+    }
+    train.hostedConfigPrs = configVouchers({ prs, cutMatches });
+  } catch (err) {
+    ctx.log(
+      `WARNING: could not check the PRs behind ${CONFIG_PATH} (${err.message}); the next tick retries it`,
+    );
+    return;
+  }
+  const now = train.hostedConfigPrs.join();
+  if (now && now !== before) {
+    ctx.log(`the hosted config is already applied, per ${APPLIED_LABEL} on PR ${now}`);
+  }
 }
 
 // The bump PR's squash commit is the cut, and it carries whatever else merged
@@ -1755,6 +2068,19 @@ async function simulateCandidates(state, train, ctx, lanes) {
   return cont("simulated candidates");
 }
 
+// The store-text step (release-train-texts.mjs) with this file's I/O.
+function textsStep(state, train, ctx) {
+  return prepareTexts(train, ctx, {
+    readStore: (platform) =>
+      emitStoreLane(ctx, storeLaneSpec("texts", platform), {
+        id: `train:${train.issue}:${platform}:texts`,
+        sha: train.cutSha,
+        train,
+      }),
+    range: () => unreleasedCommits(state, ctx, train.cutSha),
+  });
+}
+
 async function becomeReady(state, train, ctx) {
   train.state = "ready";
   train.readyAt = ctx.iso();
@@ -1853,7 +2179,13 @@ async function handleBuilding(state, train, ctx) {
     if (w === "blocked") return null;
     if (w === "found") progressed = true;
   }
-  if (candidatesComplete(train)) return becomeReady(state, train, ctx);
+  if (candidatesComplete(train)) {
+    if (textsOn(train, ctx)) {
+      const t = await textsStep(state, train, ctx);
+      if (t.waiting) return t.action;
+    }
+    return becomeReady(state, train, ctx);
+  }
   if (progressed) return cont("recorded lane outcomes");
   const missing = lanesOf(train.platforms).filter((l) => {
     if (laneHasCandidates(train, l)) return false;
@@ -1884,13 +2216,29 @@ async function handleBuilding(state, train, ctx) {
 async function handleReady(state, train, ctx, issue) {
   const r = await recutCheck(state, train, ctx);
   if (r) return r;
+  // A train cut with no app changes (an operator /cut) needs no drag either.
+  if (!anyPlatform(train.platforms)) return closeOutWithoutRelease(state, train, ctx, train.cutSha);
+  const texts = textsOn(train, ctx);
+  const shownHash = train.texts?.shownHash ?? null;
+  if (texts) {
+    const t = await textsStep(state, train, ctx);
+    if (t.waiting) return t.action;
+  }
   const item = await ctx.deps.board.itemFor(train.issue);
   if (item?.itemId) train.itemId = item.itemId;
   if (item?.status !== COLUMN.approved) {
     // Outside Approved since these candidates were posted: the next drag there
     // is about them.
     train.armedAt ??= ctx.iso();
+    if (train.texts) train.texts.unseenDrag = false;
     return null;
+  }
+  if (
+    texts &&
+    (train.texts.unseenDrag || (train.armedAt && currentTextsHash(train) !== shownHash))
+  ) {
+    train.armedAt = ctx.iso();
+    return returnUnseenDrag(state, train, ctx, COLUMN.onBeta);
   }
   if (!train.armedAt) {
     // Already in Approved when the candidates were posted: a drag made before
@@ -1912,6 +2260,8 @@ async function handleReady(state, train, ctx, issue) {
     const fresh = (await ctx.deps.github.issue(train.issue))?.labels ?? [];
     labels = labels.filter((l) => fresh.includes(l));
   }
+  // The PRs' labels count as they are now, not as they were at the cut.
+  if (!labels.includes(APPLIED_LABEL)) await checkConfigPrs(state, train, ctx);
   const unmet = unmetGates({ train, labels });
   if (unmet.length) {
     ctx.log(
@@ -1925,14 +2275,51 @@ async function handleReady(state, train, ctx, issue) {
     );
     return null;
   }
+  const held = texts ? approveTexts(train, ctx).held : [];
   train.approval = { at: ctx.iso(), sha: train.cutSha };
   if (ctx.dryRun) train.simulated = true;
   train.state = "releasing";
   ctx.log(`release train #${train.issue} is approved at ${sha12(train.cutSha)}; releasing`);
+  if (held.length) queueHeldNotice(train, ctx, held);
   await ctx.save();
   await moveIssue(train, ctx, COLUMN.releasing);
   await commentOnce(train, ctx, "releasing", releasingComment(train));
+  await postTextNotices(train, ctx);
   return cont("approved");
+}
+
+function queueHeldNotice(train, ctx, platforms) {
+  queueTextNotice(train, `texts-held:${ctx.iso()}`, heldTextsComment(train, platforms));
+}
+
+// An approved train with platforms held back over their texts: keep the texts
+// on the issue current, and take a fresh drag to Approved as the approval of
+// those platforms.
+async function heldTextsStep(state, train, ctx) {
+  if (!textsOn(train, ctx) || !heldPlatforms(train).length) return null;
+  const { shownHash } = train.texts;
+  const t = await textsStep(state, train, ctx);
+  if (t.waiting) return t.action;
+  const item = await ctx.deps.board.itemFor(train.issue);
+  if (item?.status !== COLUMN.approved) {
+    train.heldArmedAt ??= ctx.iso();
+    train.texts.unseenDrag = false;
+    return null;
+  }
+  if (!train.heldArmedAt || currentTextsHash(train) !== shownHash) {
+    train.heldArmedAt = ctx.iso();
+    return returnUnseenDrag(state, train, ctx, COLUMN.releasing);
+  }
+  const { approved, held } = approveTexts(train, ctx);
+  train.heldArmedAt = null;
+  ctx.log(
+    `#${train.issue}: texts approved for ${approved.join(", ") || "no platform"}${held.length ? `; still held: ${held.join(", ")}` : ""}`,
+  );
+  if (held.length) queueHeldNotice(train, ctx, held);
+  await ctx.save();
+  await moveIssue(train, ctx, COLUMN.releasing);
+  await postTextNotices(train, ctx);
+  return cont("approved held texts");
 }
 
 // The one store-lane action <platform> needs now, or null.
@@ -1959,19 +2346,33 @@ function storeAction(state, train, ctx, platform) {
       train,
     });
   };
+  // The approved texts go with the promote; a held platform isn't promoted. A
+  // train approved while the feature was off has neither.
+  const texts = ctx.knobs.texts;
+  const held = texts && train.textsHeld?.[platform];
+  const withTexts = () => {
+    if (!texts || !train.approvedTexts?.[platform]) return {};
+    // Neither pass runs the lane, so neither writes or records anything.
+    if (ctx.dryRun || ctx.noRoot) return { texts: train.approvedTexts[platform].sha256 };
+    noteSavedTexts(state, train, platform);
+    return { texts: writeApproved(train, ctx, platform) };
+  };
   if (platform === "android") {
     if (s.promotedAt) return null;
     if (s.verify) return emit("status", {});
+    if (held) return null;
     return emit("promote", {
       versionCode: train.candidates.android?.versionCode,
       rollout: ctx.knobs.playSteps[0],
+      ...withTexts(),
     });
   }
   if (s.releasedAt) return null;
   const version = train.versions[platform === "ios" ? "mobile" : "desktop"];
   if (!s.submittedAt) {
     if (s.verify) return emit("status", { version });
-    return emit("promote", { build: train.candidates[platform]?.build });
+    if (held) return null;
+    return emit("promote", { build: train.candidates[platform]?.build, ...withTexts() });
   }
   const last = Date.parse(s.lastPollAt ?? s.submittedAt) || 0;
   if (ctx.nowMs() - last < ctx.knobs.pollMin * MIN) return null;
@@ -2065,8 +2466,86 @@ async function closeCard(train, ctx, n) {
   const st = await github.issue(n);
   if (st?.state === "OPEN") await github.close(n);
   const item = await board.itemFor(n);
-  if (item?.itemId && item.status !== COLUMN.released && item.status !== "Done") {
-    await board.setStatus(item.itemId, COLUMN.released);
+  if (!item?.itemId) return;
+  if (item.status !== COLUMN.released) await board.setStatus(item.itemId, COLUMN.released);
+  // Also when the board already shows Released: a retry after a failed swap
+  // repairs the label without moving the card again.
+  await syncStatusLabel(ctx, n, COLUMN.released, st?.labels ?? []);
+}
+
+// The column a train's cards belong in (ADR-0121): Releasing once the train
+// is approved, next to its Release issue (a block after approval keeps them
+// there), otherwise On Beta.
+function cardColumnFor(train) {
+  const approved = Boolean(train.approval) && ["releasing", "blocked"].includes(train.state);
+  return approved ? COLUMN.releasing : COLUMN.onBeta;
+}
+
+// Gives card #<n> the status:* label of board column <column> and takes its
+// other status:* labels off, as factory-agent.sh's transition_status does. The
+// train's board writes don't go through that, and nothing else mirrors the
+// board into labels. No call when the labels already match.
+async function syncStatusLabel(ctx, n, column, labels) {
+  const want = statusLabelFor(column);
+  if (!want) return;
+  const stale = labels.filter((l) => ALL_STATUS_LABELS.includes(l) && l !== want);
+  if (labels.includes(want) && !stale.length) return;
+  await ctx.deps.github.swapLabels(n, want, stale);
+}
+
+// Moves the train's cards to cardColumnFor(train), with their status:* label.
+// Board calls only for a card
+// whose recorded column (train.cardColumns, On Beta when unrecorded) differs,
+// so a settled train costs nothing per tick. A card a person moved anywhere
+// but On Beta or Releasing is left where it is. A card held with
+// factory-pause or claimed by an interactive session (driver:interactive) is
+// left alone until the label comes off. A failed move or label swap is logged
+// and tried again next tick (a card the board already shows in place gets just
+// its label); it never holds the train. A dry run moves no card.
+async function syncCardColumns(train, ctx) {
+  const want = cardColumnFor(train);
+  train.cardColumns ??= {};
+  const todo = train.cards.filter((n) => (train.cardColumns[n] ?? COLUMN.onBeta) !== want);
+  if (!todo.length) return;
+  if (ctx.dryRun) {
+    dryLogOnce(
+      train,
+      ctx,
+      `cards:${want}`,
+      `a real run would move #${todo.join(", #")} to ${want}`,
+    );
+    return;
+  }
+  const { board, github } = ctx.deps;
+  for (const n of todo) {
+    try {
+      const labels = (await github.issue(n))?.labels ?? [];
+      const held = labels.find((l) => l === PAUSE_LABEL || l === INTERACTIVE_LABEL);
+      if (held) {
+        const key = `card-held:${n}:${held}:${want}`;
+        if (!train.markers[key]) {
+          train.markers[key] = ctx.iso();
+          ctx.log(`#${n} has ${held}; not moved to ${want} until it comes off`);
+        }
+        continue;
+      }
+      const item = await board.itemFor(n);
+      const from = item?.status ?? null;
+      const movable = Boolean(item?.itemId) && [COLUMN.onBeta, COLUMN.releasing].includes(from);
+      if (!movable) {
+        ctx.log(`#${n} is in ${from ?? "no column"}; left there, not moved to ${want}`);
+      } else {
+        if (from !== want) {
+          await board.setStatus(item.itemId, want);
+          ctx.log(`moved #${n} to ${want} with release train #${train.issue}`);
+        }
+        await syncStatusLabel(ctx, n, want, labels);
+      }
+      train.cardColumns[n] = want;
+      await ctx.save();
+    } catch (err) {
+      ctx.log(`moving #${n} to ${want} failed: ${err.message}; trying again next tick`);
+    }
   }
 }
 
@@ -2109,6 +2588,16 @@ async function finishTrain(state, train, ctx) {
       const f = (train.finishFailures[n] = (train.finishFailures[n] ?? 0) + 1);
       if (f >= FINISH_MAX_FAILURES) {
         ctx.log(`ERROR: gave up announcing / closing #${n} after ${f} failures: ${err.message}`);
+        // No later train looks in Releasing: a card left there would stay.
+        if (train.cards.includes(n) && train.cardColumns?.[n] === COLUMN.releasing) {
+          try {
+            await closeCard(train, ctx, n);
+          } catch (e) {
+            ctx.log(
+              `ERROR: #${n} is left in Releasing; move it to Released by hand (${e.message})`,
+            );
+          }
+        }
         train.markers[key] = "gave-up";
       } else {
         pending++;
@@ -2118,6 +2607,28 @@ async function finishTrain(state, train, ctx) {
     await ctx.save();
   }
   if (pending) return null;
+  // The body's end state, before the issue closes: nothing renders it once
+  // the train ends, so a failed edit is retried here, not on a later tick.
+  if (!train.markers["finish:body"]) {
+    try {
+      await syncBody(state, ctx);
+      train.markers["finish:body"] = ctx.iso();
+    } catch (err) {
+      const f = (train.finishFailures.body = (train.finishFailures.body ?? 0) + 1);
+      if (f < FINISH_MAX_FAILURES) {
+        ctx.log(
+          `updating Release issue #${train.issue}'s body failed (${f}/${FINISH_MAX_FAILURES}): ${err.message}`,
+        );
+        await ctx.save();
+        return null;
+      }
+      ctx.log(
+        `ERROR: gave up updating Release issue #${train.issue}'s body after ${f} failures: ${err.message}`,
+      );
+      train.markers["finish:body"] = "gave-up";
+    }
+    await ctx.save();
+  }
   if (!train.markers["finish:issue"]) {
     await commentOnce(train, ctx, "released", releasedComment(train));
     const st = await github.issue(train.issue);
@@ -2157,7 +2668,13 @@ async function finishTrain(state, train, ctx) {
 }
 
 async function handleReleasing(state, train, ctx) {
-  if (allReleased(train)) return finishTrain(state, train, ctx);
+  await finishReviewResume(train, ctx);
+  if (allReleased(train)) {
+    // Finishing clears the train, and an unposted comment with it.
+    if (!train.textNotices.length) return finishTrain(state, train, ctx);
+    ctx.log(`#${train.issue}: finishing once its comments about the store texts are posted`);
+    return null;
+  }
   if (train.platforms.web && !platformReleased(train, "web") && storesReleased(train)) {
     const r = await promoteWeb(state, train, ctx);
     if (r) return r;
@@ -2169,7 +2686,7 @@ async function handleReleasing(state, train, ctx) {
     const a = storeAction(state, train, ctx, platform);
     if (a) return a;
   }
-  return null;
+  return heldTextsStep(state, train, ctx);
 }
 
 const RELEASE_ORDER = Object.freeze(["ios", "macos", "android"]);
@@ -2191,7 +2708,71 @@ async function handleBlocked(state, train, ctx) {
     }
   }
   ctx.log(`release train #${train.issue} is blocked: ${train.blockedReason} (\`${CLI} retry\`)`);
-  return null;
+  return reviewWatchAction(train, ctx);
+}
+
+// A train blocked by an App Review rejection keeps reading App Store Connect
+// (the read-only status lane) every pollMin. A submission pulled from review
+// (DEVELOPER_REJECTED), or a rejection fixed in App Store Connect, comes back
+// once someone resubmits the same build; recordTrainStoreLane then resumes the
+// train as `retry` would.
+function reviewWatchAction(train, ctx) {
+  const platform = reviewWatchPlatform(train);
+  if (!platform) return null;
+  const s = train.stores[platform];
+  const last = Date.parse(s.lastPollAt ?? s.submittedAt ?? "") || 0;
+  if (ctx.nowMs() - last < ctx.knobs.pollMin * MIN) return null;
+  const version = train.versions[platform === "ios" ? "mobile" : "desktop"];
+  return emitStoreLane(ctx, storeLaneSpec("status", platform, { version }), {
+    id: `train:${train.issue}:${platform}:status`,
+    sha: train.cutSha,
+    train,
+  });
+}
+
+// The review-watch status result: the same build back in review, approved or
+// on sale resumes the train (true); anything else leaves it blocked (false).
+async function resumeFromReviewBlock(train, ctx, platform, s, result, candidate) {
+  const cls = appleStateClass(result.appStoreState);
+  const back = ["in-flight", "pending-developer", "released"].includes(cls);
+  if (!back || String(result.build ?? "") !== candidate) {
+    // s.state keeps the rejection the block was about.
+    ctx.log(
+      `${platform}: App Store Connect shows ${result.appStoreState ?? "no version"} (build ${result.build ?? "?"}); still blocked`,
+    );
+    return false;
+  }
+  train.reviewResume = {
+    platform,
+    state: result.appStoreState,
+    build: candidate,
+    was: train.blockedReason,
+    seq: train.blockSeq,
+  };
+  train.state =
+    train.blockedFrom && train.blockedFrom !== "blocked" ? train.blockedFrom : "releasing";
+  train.blockedFrom = null;
+  train.blockedReason = null;
+  train.blockedPlatform = null;
+  train.blockedCause = null;
+  s.attempts = 0;
+  ctx.log(
+    `${platform}: build ${candidate} is ${result.appStoreState} again; release train #${train.issue} → ${train.state}`,
+  );
+  // recordStoreLane saves the whole status result first, then finishes the
+  // resume; handleReleasing finishes one whose board move or comment failed.
+  return true;
+}
+
+// The Release issue back in its column and the resume comment, then the
+// pending resume is done.
+async function finishReviewResume(train, ctx) {
+  const r = train.reviewResume;
+  if (!r) return;
+  await moveIssue(train, ctx, COLUMN_FOR_STATE[train.state] ?? COLUMN.releasing);
+  await commentOnce(train, ctx, `review-resumed:${r.seq}`, reviewResumedComment(r));
+  train.reviewResume = null;
+  await ctx.save();
 }
 
 // prod-migrated and hosted-config-applied vouch for what the train showed when
@@ -2261,7 +2842,11 @@ async function trainStep(state, ctx) {
   if (!state.train) return openTrainStep(state, ctx);
   const train = state.train;
   train.dryRun = ctx.dryRun;
-  if (!ctx.dryRun && train.simulated) return endSimulation(state, train, ctx);
+  if (!ctx.dryRun && train.simulated) {
+    const action = await endSimulation(state, train, ctx);
+    await syncCardColumns(train, ctx);
+    return action;
+  }
   const issue = await ctx.deps.github.issue(train.issue);
   if (issue.state === "CLOSED" && !train.approval) {
     ctx.log(`Release issue #${train.issue} was closed by hand; abandoning that train`);
@@ -2272,6 +2857,8 @@ async function trainStep(state, ctx) {
     ctx.log(`release train #${train.issue} is held (${PAUSE_LABEL} label)`);
     return null;
   }
+  await postTextNotices(train, ctx);
+  if (!train.hostedConfigPrs) await checkConfigPrs(state, train, ctx);
   await syncGateLabels(train, ctx, issue);
   let action;
   switch (train.state) {
@@ -2296,6 +2883,8 @@ async function trainStep(state, ctx) {
     default:
       throw new Error(`unknown train state ${train.state}`);
   }
+  // A train that finished this tick has already moved its cards to Released.
+  if (state.train === train) await syncCardColumns(train, ctx);
   await syncBody(state, ctx);
   return action;
 }
@@ -2449,7 +3038,22 @@ async function storeFailure(state, train, ctx, platform, s, why) {
 
 async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logPath }) {
   const train = state.train;
-  if (!train || train.state !== "releasing" || !train.approval) {
+  if (op === "texts") {
+    // The store may be read before the approval, and again for a held platform.
+    if (!train?.texts) return { recorded: false };
+    recordTextsRead(train, ctx, {
+      platform,
+      rc,
+      result,
+      where: logPath ? `; log ${logPath}` : "",
+      saved: state.savedTexts[platform],
+    });
+    return { recorded: true };
+  }
+  // A blocked train takes only the status reads of its App Review watch.
+  const watched =
+    train?.state === "blocked" && op === "status" && reviewWatchPlatform(train) === platform;
+  if (!train || (train.state !== "releasing" && !watched) || !train.approval) {
     ctx.log(`no releasing train; ignoring the ${platform} ${op} result`);
     return { recorded: false };
   }
@@ -2458,6 +3062,16 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
   const ok = rc === 0 && result != null;
   const why = rc === 0 ? "no DRAFTO_RESULT line" : `exit ${rc}`;
   const where = logPath ? `; log ${logPath}` : "";
+  if (op === "promote" && Array.isArray(result?.textsRefused) && train.approvedTexts[platform]) {
+    // The lane checked the texts before it submitted anything.
+    holdRefused(train, platform, result.textsRefused);
+    s.verify = false;
+    ctx.log(`${platform}: not submitted, its texts were refused${where}`);
+    queueHeldNotice(train, ctx, [platform]);
+    await ctx.save();
+    await postTextNotices(train, ctx);
+    return { recorded: true };
+  }
   if (platform === "android") {
     const code = train.candidates.android?.versionCode;
     if (op === "promote") {
@@ -2483,6 +3097,15 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
       });
       pushRollout(state, train, ctx, rollout, { status: result.status ?? null });
       ctx.log(`Google Play production: versionCode ${code} at ${Math.round(rollout * 100)}%`);
+      if (Array.isArray(result.textsMismatch) && result.textsMismatch.length) {
+        queueTextNotice(
+          train,
+          `texts-mismatch:${platform}`,
+          textsMismatchComment(platform, result.textsMismatch.map(String)),
+        );
+        await ctx.save();
+        await postTextNotices(train, ctx);
+      }
       return { recorded: true };
     }
     if (op === "status") {
@@ -2552,10 +3175,21 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
   }
   if (op === "status") {
     s.lastPollAt = now;
+    const watching = train.state === "blocked" && reviewWatchPlatform(train) === platform;
     if (!ok) {
+      // A failed read while blocked is tried again at the next poll; it must
+      // not count as a store failure, which would block the train again.
+      if (watching) {
+        ctx.log(`${platform}: could not read App Store Connect while blocked: ${why}${where}`);
+        return { recorded: true };
+      }
       await storeFailure(state, train, ctx, platform, s, `status: ${why}${where}`);
       return { recorded: true };
     }
+    if (watching && !(await resumeFromReviewBlock(train, ctx, platform, s, result, candidate))) {
+      return { recorded: true };
+    }
+    if (train.state === "blocked") return { recorded: true };
     const cls = appleStateClass(result.appStoreState);
     if (result.build != null && String(result.build) !== candidate && cls !== "unsubmitted") {
       await block(state, train, ctx, {
@@ -2576,9 +3210,14 @@ async function recordTrainStoreLane(state, ctx, { op, platform, rc, result, logP
       s.verify = false;
       ctx.log(`${platform}: on sale (${result.appStoreState})`);
     } else if (cls === "rejected") {
+      // A rejection of the candidate is proof it was submitted, even when the
+      // promote's receipt never said so.
+      s.submittedAt ??= now;
+      s.verify = false;
       await block(state, train, ctx, {
         reason: `App Review: ${platform} is ${result.appStoreState}`,
         platform,
+        cause: "app-review",
       });
     } else if (cls === "pending-developer") {
       s.submittedAt ??= now;
@@ -2688,6 +3327,24 @@ export async function recordStoreLane(
       ctx.log(
         `${queued.platform} phased release: ${queued.action} done (version ${queued.version})`,
       );
+      // The train stops polling a store once it is on sale, so the body's
+      // phased-release state would otherwise stay what it was at release.
+      const t = state.train;
+      const s = t?.stores?.[queued.platform];
+      const app = queued.platform === "ios" ? "mobile" : "desktop";
+      if (s?.releasedAt && t.versions?.[app] === queued.version) {
+        const paused = queued.action === "pause";
+        // Apple resumes from the day it paused, so a paused release no longer
+        // finishes on the 7-day schedule (wasPaused drops the date).
+        s.phasedRelease = {
+          ...(s.phasedRelease ?? {}),
+          state: paused ? "PAUSED" : "ACTIVE",
+          ...(paused ? { wasPaused: true } : {}),
+        };
+        // run-ops never reaches trainStep's body sync, and a hold stops it.
+        await ctx.save();
+        await syncBodyBestEffort(state, ctx);
+      }
     } else {
       queued.attempts = (queued.attempts ?? 0) + 1;
       if (queued.attempts >= ctx.knobs.storeMaxAttempts) {
@@ -2771,10 +3428,25 @@ export async function recordStoreLane(
     // The store result is on disk before any GitHub I/O: a failed or hung body
     // edit must not lose a submission, or the next tick submits it again.
     await ctx.save();
+    if (state.train?.reviewResume) await finishReviewResume(state.train, ctx);
     if (state.train) await syncBodyBestEffort(state, ctx);
     return r;
   }
   throw new Error(`unknown store-lane id: ${key}`);
+}
+
+// The "What's New" drafting call's output (a draft-texts action).
+export async function recordDraft(state, ctx, { key, rc, output = "" }) {
+  const train = state.train;
+  const { recorded, changed = [] } = recordDraftOutput(train, ctx, { key, rc, output });
+  if (!recorded) {
+    ctx.log(`no train waits for the draft ${key}; ignoring it`);
+    return { recorded: false };
+  }
+  if (changed.length) queueTextNotice(train, `redrafted:${key}`, redraftedComment(changed));
+  await ctx.save();
+  await postTextNotices(train, ctx);
+  return { recorded: true };
 }
 
 // ── Operator commands ───────────────────────────────────────────────────────
@@ -2921,6 +3593,7 @@ export async function retryTrain(state, ctx) {
     train.blockedFrom = null;
     train.blockedReason = null;
     train.blockedPlatform = null;
+    train.blockedCause = null;
     did.push(`release train #${train.issue} → ${to}`);
     await moveIssue(train, ctx, COLUMN_FOR_STATE[to] ?? COLUMN.onBeta);
     await syncBody(state, ctx);
@@ -2943,20 +3616,59 @@ export async function retryTrain(state, ctx) {
   return { retried: did };
 }
 
-export function resetTrain(state) {
+// Forgets the open train. Its cards in Releasing go back to On Beta first,
+// where the next train collects them. Every card of the train is checked on
+// the board, not just the ones train.cardColumns records: a move whose record
+// wasn't saved counts too. A card a person moved elsewhere stays there. With
+// no ctx (no board), or when a move fails, `next` says which to drag by hand.
+export async function resetTrain(state, ctx = null) {
   const t = state.train;
-  state.train = null;
   if (!t) return { reset: false, next: ["no release train is open"] };
+  const recorded = Object.entries(t.cardColumns ?? {})
+    .filter(([, col]) => col === COLUMN.releasing)
+    .map(([n]) => Number(n));
+  const stuck = [];
+  const back = [];
+  const staleLabel = [];
+  if (!ctx) stuck.push(...recorded);
+  else {
+    const cards = [...new Set([...(t.cards ?? []), ...recorded])].sort((a, b) => a - b);
+    for (const n of cards) {
+      try {
+        const item = await ctx.deps.board.itemFor(n);
+        if (!item?.itemId || item.status !== COLUMN.releasing) continue;
+        await ctx.deps.board.setStatus(item.itemId, COLUMN.onBeta);
+        back.push(n);
+        const labels = (await ctx.deps.github.issue(n))?.labels ?? [];
+        await syncStatusLabel(ctx, n, COLUMN.onBeta, labels);
+      } catch {
+        if (back.includes(n)) staleLabel.push(n);
+        else stuck.push(n);
+      }
+    }
+  }
+  state.train = null;
   return {
     reset: true,
     issue: t.issue,
     was: t.state,
+    cardsBack: back,
     next: [
       `Release issue #${t.issue} is left open: the next tick adopts it as a new train (collecting). Close it to start over with a fresh issue.`,
       "Candidate lanes still running keep running; store steps already taken are not undone.",
       t.approval
         ? "The train was approved: check App Store Connect, the Play Console and drafto.eu for what already went out."
         : "Nothing was released.",
+      ...(stuck.length
+        ? [
+            `Drag #${stuck.join(", #")} from Releasing back to On Beta: the next train collects cards from On Beta only.`,
+          ]
+        : []),
+      ...(staleLabel.length
+        ? [
+            `Give #${staleLabel.join(", #")} the status:on-beta label in place of status:releasing: the label swap failed.`,
+          ]
+        : []),
     ],
   };
 }
@@ -3204,6 +3916,12 @@ export async function main(argv, { env = process.env, deps } = {}) {
   const bare = new Set(raw.filter((a) => BARE_FLAGS.includes(a)));
   const { flags, positional } = parseFlags(raw.filter((a) => !BARE_FLAGS.includes(a)));
   if (positional.length) throw new Error(`unexpected argument: ${positional[0]}`);
+  // Pure: no state file, no lock, no I/O but the file list.
+  if (sub === "card-scope") {
+    const src = flags["files-file"];
+    if (!src) throw new Error("card-scope requires --files-file <path|->");
+    return cardScope(readFileSync(src === "-" ? 0 : src, "utf8"));
+  }
   const file = statePathFrom(flags, env);
   const io = deps ?? createDefaultDeps({ env });
   const knobs = parseKnobs(env, {
@@ -3299,10 +4017,22 @@ export async function main(argv, { env = process.env, deps } = {}) {
         log: ctx.logs,
       }));
     }
+    case "record-draft": {
+      for (const f of ["key", "rc", "file"]) {
+        if (flags[f] === undefined) throw new Error(`record-draft requires --${f}`);
+      }
+      if (!/^\d+$/.test(String(flags.rc)))
+        throw new Error(`--rc must be an exit code, got ${flags.rc}`);
+      const output = io.proc.readTail(flags.file);
+      return locked(async (state, ctx) => ({
+        ...(await recordDraft(state, ctx, { key: flags.key, rc: Number(flags.rc), output })),
+        log: ctx.logs,
+      }));
+    }
     case "retry":
       return locked((state, ctx) => retryTrain(state, ctx));
     case "reset-train":
-      return locked(async (state) => resetTrain(state));
+      return locked((state, ctx) => resetTrain(state, ctx));
     case "halt-android":
       return locked(async (state, ctx) => haltAndroid(state, ctx, flags["version-code"]));
     case "pause-apple":
@@ -3323,7 +4053,7 @@ export async function main(argv, { env = process.env, deps } = {}) {
     case "-h":
       return {
         usage:
-          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web> [flags]; see the header of scripts/lib/release-train.mjs",
+          "release-train.mjs <next|status|set-enabled|bootstrap|record-dispatch|record-store-lane|record-draft|retry|reset-train|halt-android|pause-apple|resume-apple|promote-web|unstage-web|card-scope> [flags]; see the header of scripts/lib/release-train.mjs",
       };
     default:
       throw new Error(`Unknown subcommand: ${sub}`);

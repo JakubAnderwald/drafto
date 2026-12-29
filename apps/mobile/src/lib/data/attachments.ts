@@ -4,6 +4,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { BUCKET_NAME, SIGNED_URL_EXPIRY_SECONDS } from "@drafto/shared";
 
 import { supabase } from "@/lib/supabase";
+import { PhotoPermissionError } from "@/lib/photo-permission-error";
 
 interface PickedFile {
   uri: string;
@@ -15,7 +16,7 @@ interface PickedFile {
 export async function pickImage(): Promise<PickedFile | null> {
   const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (status !== "granted") {
-    throw new Error("Permission to access photos was denied");
+    throw new PhotoPermissionError();
   }
 
   const result = await ImagePicker.launchImageLibraryAsync({

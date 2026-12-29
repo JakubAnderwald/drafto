@@ -267,6 +267,7 @@ INTEST_TIMEOUT_SEC=600
 FACTORY_PLAN_EFFORT=xhigh
 DRY_RUN=0
 log() { echo "[log] $*"; }
+followup_file_from_output() { :; }
 fetch_issue_record() { echo '{"number":12}'; }
 fetch_issue_comments() { echo '[]'; }
 extract_plan_comment() { echo null; }
@@ -1068,6 +1069,7 @@ eval "$(awk '/^lane_exit_epoch\(\)/{f=1} f{print} f&&/^}/{exit}' "${agentPath}")
 eval "$(awk '/^kill_lane_holding_log\(\)/{f=1} f{print} f&&/^}/{exit}' "${agentPath}")"
 eval "$(awk '/^intest_check_lane_outcomes\(\)/{f=1} f{print} f&&/^}/{exit}' "${agentPath}")"
 log() { echo "[log] $*"; }
+followup_file_from_output() { :; }
 # A stand-in for a hung lane, in its OWN process group as dispatch-release.mjs's
 # detached spawn gives it (set -m). The leader holds this attempt's log; its
 # child does not, like xcodebuild whose output fastlane pipes back to ruby.
@@ -1803,6 +1805,7 @@ describe("beta reuse across heads (ADR-0081, real bash)", () => {
   const STUBS = `
 logerr() { echo "$*" >> "$LOG_FILE"; }
 log() { echo "$*" >> "$LOG_FILE"; }
+followup_file_from_output() { :; }
 gh() {
   echo "gh $*" >> "$CALLS"
   [[ "$1" == "api" ]] || return 0
@@ -2441,6 +2444,7 @@ SUPPORT_ALLOWLIST="a@example.com"
 OAUTH_USER_EMAIL="support@example.com"
 PHASE="C"
 log() { :; }
+followup_file_from_output() { :; }
 fetch_issue_record() { echo '{"number":794,"title":"t","body":"","labels":[]}'; }
 fetch_issue_comments() { printf '%s' "$COMMENTS"; }
 extract_plan_comment() { echo null; }
@@ -2811,6 +2815,7 @@ COMMENTS_FAIL_AFTER_RUN=${commentsFailAfterRun ? 1 : 0}
 CLAUDE_MODE=${claude}
 touch "$CALLS"
 log() { echo "LOG: $*" >>"$LOG_FILE"; }
+followup_file_from_output() { :; }
 logerr() { echo "ERR: $*" >>"$LOG_FILE"; }
 fetch_issue_record() { echo '{"number":${ISSUE},"title":"quota","body":"","labels":[]}'; }
 fetch_issue_comments() {

@@ -21,7 +21,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { ProgressBar } from "@/components/ui/progress-bar";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 
 /* ── Prop interfaces ──────────────────────────────────────── */
@@ -46,6 +48,28 @@ interface ColorScaleProps {
   label: string;
   prefix: string;
   shades: readonly ColorScaleShade[];
+}
+
+/* ── Demos ────────────────────────────────────────────────── */
+
+const SEGMENTED_OPTIONS = [
+  { value: "first", label: "First" },
+  { value: "second", label: "Second" },
+  { value: "third", label: "Third" },
+] as const;
+
+function SegmentedControlDemo() {
+  const [value, setValue] = useState<(typeof SEGMENTED_OPTIONS)[number]["value"]>("first");
+  return (
+    <SegmentedControl
+      className="max-w-sm"
+      label="Example choice"
+      name="segmented-demo"
+      options={SEGMENTED_OPTIONS}
+      value={value}
+      onChange={setValue}
+    />
+  );
 }
 
 /* ── Token data ───────────────────────────────────────────── */
@@ -389,12 +413,16 @@ export default function DesignSystemPage() {
       {/* ── Signed-out pages ──────────────────────────────── */}
       <Section title="Signed-out Pages">
         <p className="text-fg-muted mb-4 font-mono text-xs">
-          .brand-backdrop · .brand-wordmark · LegalLinks (landing page and auth pages)
+          .brand-backdrop · .brand-wordmark · LegalLinks (landing page and auth pages) ·
+          LanguageSwitcher (every signed-out page, top right)
         </p>
         <div className="brand-backdrop rounded-lg px-6 py-10 text-center">
           <p className="brand-wordmark text-3xl font-bold tracking-tight">Drafto</p>
           <p className="text-fg-muted mt-1 text-sm">Your notes, beautifully organized</p>
           <LegalLinks className="text-fg-muted mt-4 text-xs" />
+          <div className="mt-4">
+            <LanguageSwitcher />
+          </div>
         </div>
       </Section>
 
@@ -610,6 +638,10 @@ export default function DesignSystemPage() {
             </CardBody>
           </Card>
         </div>
+      </Section>
+
+      <Section title="SegmentedControl">
+        <SegmentedControlDemo />
       </Section>
 
       <Section title="Skeleton">

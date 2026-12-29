@@ -109,6 +109,15 @@ describe("ToastProvider", () => {
     expect(style.top).toBeGreaterThan(59 + 44 - 6);
   });
 
+  it("keeps clear of side safe-area insets (the iPhone Duo's status-pill strip)", () => {
+    jest.mocked(useSafeAreaInsets).mockReturnValue({ top: 0, bottom: 34, left: 0, right: 84 });
+    const { getByTestId } = renderToasts();
+
+    const style = StyleSheet.flatten(getByTestId("toast-container").props.style);
+    expect(style.left).toBe(spacing.lg);
+    expect(style.right).toBe(spacing.lg + 84);
+  });
+
   it("starts below the header on Android too", () => {
     const platformOs = jest.replaceProperty(Platform, "OS", "android");
     try {

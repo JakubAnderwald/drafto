@@ -18,6 +18,13 @@
 //     (into a note, say, that a screenshot would then show);
 //   - no YAML anchors, aliases or explicit tags, and no duplicate keys, so
 //     Maestro's parser can't read the file differently from this one;
+//   - on Android, no text selector that needs iOS's tab label ("Title, tab,
+//     N of M"; Android's is the bare title): "Title(, tab.*)?" matches both
+//     (iosOnlyTabLabel). A runFlow whose `when` is `platform: iOS` is exempt;
+//   - on iOS, no `pressKey: back` (any case): iOS has no back key, so the
+//     press does nothing there (IOS_BACK_KEY_REASON names the form that works
+//     on both platforms). A runFlow whose `when` is `platform: Android` is
+//     exempt;
 //   - at most MAX_FLOW_BYTES and MAX_COMMANDS commands, nested ones included;
 //   - with <keepApp> (a flow step of a sequence, and what it runFlows),
 //     nothing that restarts, stops or clears the app: a sequence exists so
@@ -67,6 +74,12 @@ export const DENIED_COMMANDS = Object.freeze({
 
 const DIRECTIONS = ["UP", "DOWN", "LEFT", "RIGHT"];
 const KEYS = ["Enter", "Backspace", "Back", "Home", "Tab", "Escape", "Volume Up", "Volume Down"];
+// Maestro matches a key name case-insensitively (`pressKey: back` is Back).
+const KEY_BY_NAME = new Map(KEYS.map((k) => [k.toLowerCase(), k]));
+// Why iOS refuses a back press outside an Android-only runFlow, with the form
+// that works on both platforms.
+export const IOS_BACK_KEY_REASON =
+  'iOS has no back key, so this press does nothing there: put it inside a `runFlow` whose `when` is `platform: Android` (`runFlow: {when: {platform: Android}, commands: [pressKey: back]}`), and close the screen on iOS with its own button inside a `runFlow` whose `when` is `platform: iOS`, such as `tapOn: {id: "search-close"}` for Search';
 
 // Keys a selector mapping may carry; a relative one takes a selector itself.
 const SELECTOR_SCALARS = {
@@ -114,10 +127,38 @@ export function variableProblem(s) {
   return null;
 }
 
+// iOS labels a tab "Title, tab, N of M"; Android labels it with the bare
+// title. An optional group such as "(, tab.*)?", or its non-capturing form
+// "(?:, tab.*)?", matches both.
+const OPTIONAL_TAB_GROUP_RE = /\((?:\?:)?\s*,\s*tab\b[^()]*\)\?/g;
+const REQUIRED_TAB_RE = /,\s*tab\b/;
+// A group left open before the required suffix ("Settings(?:, tab.*)"),
+// dropped from the title the suggestion is built on.
+const OPEN_GROUP_TAIL_RE = /\((?:\?:)?\s*$/;
+
+/**
+ * The cross-platform form of a text selector that only iOS's tab label can
+ * match ("Settings, tab.*" → "Settings(, tab.*)?"), or null when <text>
+ * doesn't require the ", tab" suffix.
+ */
+export function iosOnlyTabLabel(text) {
+  if (typeof text !== "string") return null;
+  const rest = text.replace(OPTIONAL_TAB_GROUP_RE, "");
+  const m = REQUIRED_TAB_RE.exec(rest);
+  if (!m) return null;
+  const title = rest.slice(0, m.index).replace(OPEN_GROUP_TAIL_RE, "").trim() || "Title";
+  return `${title}(, tab.*)?`;
+}
+
 class Checker {
   constructor({ platform, runFlowAllow, keepApp = false }) {
     this.platform = platform;
     this.keepApp = keepApp === true;
+    // Inside a runFlow whose `when` is `platform: iOS` (tabLabel skips it).
+    this.iosOnly = false;
+    // Inside a runFlow whose `when` is `platform: Android` (pressKey's iOS
+    // back-key check skips it).
+    this.androidOnly = false;
     this.allow = new Set((runFlowAllow ?? []).map((f) => normaliseRef(f)).filter(Boolean));
     this.errors = [];
     this.commands = 0;
@@ -186,9 +227,27 @@ class Checker {
     return undefined;
   }
 
+  /** On Android, outside an iOS-only runFlow, a text selector may not need the iOS tab suffix. */
+  tabLabel(where, text) {
+    if (this.platform !== "android" || this.iosOnly) return undefined;
+    const suggestion = iosOnlyTabLabel(text);
+    if (suggestion) {
+      this.error(
+        where,
+        `${JSON.stringify(text)} needs iOS's tab label ("Title, tab, N of M"), and Android labels a tab with its bare title: write ${JSON.stringify(suggestion)}, which matches both`,
+      );
+    }
+    return undefined;
+  }
+
+  selectorText(where, v) {
+    this.scalar(where, v, "string");
+    if (typeof v === "string") this.tabLabel(where, v);
+  }
+
   selector(where, v) {
-    if (typeof v === "string") return undefined;
-    const spec = { ...SELECTOR_SCALARS };
+    if (typeof v === "string") return this.tabLabel(where, v);
+    const spec = { ...SELECTOR_SCALARS, text: this.selectorText };
     for (const rel of RELATIVE_SELECTORS) spec[rel] = this.selector;
     spec.containsDescendants = (w, list) => {
       if (!Array.isArray(list) || list.length === 0 || list.length > 10)
@@ -200,8 +259,8 @@ class Checker {
   }
 
   tapTarget(where, v) {
-    if (typeof v === "string") return undefined;
-    const spec = { ...SELECTOR_SCALARS, ...TAP_EXTRA };
+    if (typeof v === "string") return this.tabLabel(where, v);
+    const spec = { ...SELECTOR_SCALARS, ...TAP_EXTRA, text: this.selectorText };
     for (const rel of RELATIVE_SELECTORS) spec[rel] = this.selector;
     return this.mapping(where, v, spec);
   }
@@ -406,7 +465,12 @@ const COMMANDS = {
     if (a !== null) this.error(w, "takes no argument");
   },
   pressKey(w, a) {
-    if (!KEYS.includes(a)) this.error(w, `must be one of ${KEYS.join(", ")}`);
+    const key = typeof a === "string" ? KEY_BY_NAME.get(a.toLowerCase()) : undefined;
+    if (!key) return this.error(w, `must be one of ${KEYS.join(", ")}`);
+    if (key === "Back" && this.platform === "ios" && !this.androidOnly) {
+      this.error(w, `${JSON.stringify(a)}: ${IOS_BACK_KEY_REASON}`);
+    }
+    return undefined;
   },
   copyTextFrom(w, a) {
     return this.selector(w, a);
@@ -475,12 +539,21 @@ const COMMANDS = {
     const hasFile = Object.hasOwn(a, "file");
     const hasCommands = Object.hasOwn(a, "commands");
     if (hasFile === hasCommands) this.error(w, "needs exactly one of `file` and `commands`");
-    return this.mapping(w, a, {
-      ...COMMON,
-      file: this.runFlowRef,
-      when: this.condition,
-      commands: (x, list) => this.commandList(x, list, depth + 1),
-    });
+    const outer = this.iosOnly;
+    const outerAndroid = this.androidOnly;
+    if (isPlainObject(a.when) && a.when.platform === "iOS") this.iosOnly = true;
+    if (isPlainObject(a.when) && a.when.platform === "Android") this.androidOnly = true;
+    try {
+      return this.mapping(w, a, {
+        ...COMMON,
+        file: this.runFlowRef,
+        when: this.condition,
+        commands: (x, list) => this.commandList(x, list, depth + 1),
+      });
+    } finally {
+      this.iosOnly = outer;
+      this.androidOnly = outerAndroid;
+    }
   },
 };
 

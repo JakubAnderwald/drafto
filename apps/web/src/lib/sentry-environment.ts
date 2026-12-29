@@ -1,3 +1,4 @@
+/* eslint-disable no-restricted-properties -- Sentry init must not depend on `@/env` validation; see the comment below. */
 // Shared by the client, server and edge Sentry configs. These load before the
 // app (and before `@/env` validation), so they read `process.env` directly — by
 // literal name, so Next inlines the NEXT_PUBLIC_ value into the client bundle.

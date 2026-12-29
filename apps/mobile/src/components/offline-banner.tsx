@@ -2,6 +2,7 @@ import { View, Text, StyleSheet, type LayoutChangeEvent } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { OfflineBannerVariant } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
 
 interface OfflineBannerProps {
@@ -26,6 +27,7 @@ interface OfflineBannerProps {
  * while a banner covers it (see `useOfflineBannerCoversStatusBar`).
  */
 export function OfflineBanner({ variant, topInset = 0, onLayout }: OfflineBannerProps) {
+  const { t } = useTranslation();
   const reconnected = variant === "reconnected";
 
   return (
@@ -47,7 +49,7 @@ export function OfflineBanner({ variant, topInset = 0, onLayout }: OfflineBanner
           color={colors.white}
         />
         <Text style={styles.text}>
-          {reconnected ? "Back online — syncing..." : "You are offline"}
+          {t(reconnected ? "native.banner.reconnected" : "native.banner.offline")}
         </Text>
       </View>
     </View>

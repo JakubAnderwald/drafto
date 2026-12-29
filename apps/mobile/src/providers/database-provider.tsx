@@ -6,8 +6,10 @@ import { hasUnsyncedChanges } from "@nozbe/watermelondb/sync";
 import NetInfo from "@react-native-community/netinfo";
 import { contentFullMessage, hasLocalEdit, storageFullMessage } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { database } from "@/db";
 import { markAppOpened } from "@/db/activity-days";
+import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { syncDatabase, SyncNetworkError } from "@/db/sync";
 import { cleanupOrphanedFiles, processPendingUploads } from "@/lib/data/attachment-queue";
 import type { UploadResult } from "@/lib/data/attachment-queue";
@@ -81,6 +83,12 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const userId = user?.id ?? null;
   const { showToast } = useToast();
+  // Read through a ref: a new `sync` would run the identity check and a full sync again.
+  const i18n = useTranslation();
+  const i18nRef = useRef(i18n);
+  useEffect(() => {
+    i18nRef.current = i18n;
+  }, [i18n]);
   const inFlightSyncRef = useRef<Promise<UploadResult> | null>(null);
   // Bumped when the signed-in user changes. A run started for an earlier
   // session neither reports into the new one nor can be joined by it.
@@ -195,7 +203,10 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
         if (uploadResult.storageFull > 0) {
           void fetchStorageUsage().then((usage) => {
             if (!isCurrentSession()) return;
-            showToast(storageFullMessage(usage?.usedBytes, usage?.quotaBytes), "warning");
+            showToast(
+              storageFullMessage(usage?.usedBytes, usage?.quotaBytes, i18nRef.current),
+              "warning",
+            );
           });
         }
 
@@ -209,6 +220,7 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
           const message = contentFullMessage(
             result.contentUsage?.usedBytes,
             result.contentUsage?.quotaBytes,
+            i18nRef.current,
           );
           setLastSyncError(message);
           if (!contentFullRef.current) showToast(message, "warning");
@@ -224,11 +236,10 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
         if (!isCurrentSession()) return { ok: false, pending: false, uploadResult };
 
         if (result.remoteChangeCount > 0) {
-          const msg =
-            result.remoteChangeCount === 1
-              ? "A note was updated from another device"
-              : `${result.remoteChangeCount} items were updated from another device`;
-          showToast(msg, "warning");
+          showToast(
+            i18nRef.current.t("native.sync.updatedElsewhere", { count: result.remoteChangeCount }),
+            "warning",
+          );
         }
         // Download images synced from other devices so they show offline
         // (ADR-0086). Not awaited: it must not hold up the pass, and it stops
@@ -431,6 +442,13 @@ export function DatabaseProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [sync, userId]);
+
+  // Fill notes.content_text for notes that predate it (ADR-0110). Idempotent and
+  // cheap once every row is filled, so it runs on every launch, and it never
+  // rejects.
+  useEffect(() => {
+    void backfillNoteContentText(database);
+  }, []);
 
   // Sync when app comes to foreground
   useEffect(() => {

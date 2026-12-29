@@ -91,6 +91,17 @@ A debug build of a branch runs against the **dev** Supabase project, through the
 
   See [Android build prerequisites](../operations/builds-and-releases.md#android-build-prerequisites).
 
+### iPhone Duo simulator
+
+The foldable iPhone Duo needs **Xcode 27.1+ and the iOS 27.1+ simulator runtime**: `xcodebuild -downloadPlatform iOS` (several GB), or Xcode → Settings → Components. The runtime creates an `iPhone Duo` simulator. Its outer display is 466×678 pt (1398×2034 px) and its inner display 669×951 pt (2007×2853 px). Held upright and unfolded (device Portrait), the inner display is **wide**, 951×669 pt; it is tall only with the device in Landscape. The app's wide layout starts at 600 pt, so it covers the inner display in both orientations, and the outer display keeps the phone layout ([ADR-0119](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)).
+
+- **Folding:** `simctl` has no fold command. Don't use `simctl io <udid> screenConfig --display=<n> power on|off`: it doesn't fold the device, it crashes SpringBoard and leaves the displays black until you `simctl erase` the simulator. Fold with DeviceHub's posture buttons ("Closed", "Partially Open", "Open", next to Rotate) or from a script: `bash apps/mobile/e2e/duo-sim.sh posture closed|open` and `… orientation portrait|landscape-left`. The script drives DeviceHub through System Events, so the Mac must be unlocked, DeviceHub must be open, and the terminal needs Accessibility access. DeviceHub has one window, showing the device selected in its sidebar, and it doesn't switch back to a device that was shut down and booted again. When the window shows another device, `duo-sim.sh` selects the Duo's sidebar row by setting the row's `AXSelected`. Never script DeviceHub with a click by screen position: one landed on the wrong control and opened its "Remove iPhone Duo?" dialog, which deletes the simulator.
+- **Screenshots:** `xcrun simctl io <udid> screenshot --display=<screen id>` captures one display; `simctl io <udid> enumerate` lists the screen IDs (outer: pixel size 1398×2034, inner: 2007×2853). They carry the corners' mask as alpha.
+- **Maestro sees only the outer display.** On the inner display its taps miss and its screenshots show the outer display. Its assertions still read the app, but in a hierarchy shifted by the outer display's origin that drops elements landing far left or above it (the editor's title field, the Bold button). Type and tap folded, and unfolded assert only what is still in the hierarchy (`maestro hierarchy` shows it). `hideKeyboard` can't close the editor's WebView keyboard on iOS, so leave it up.
+- **DeviceHub shows "Start" for a simulator that is running.** DeviceHub gets device state from the CoreDevice service (`CoreDeviceService`), which keeps its connection to the CoreSimulator service it first met. After `com.apple.CoreSimulator.CoreSimulatorService` restarts (killed, or after moving `~/Library/Developer/CoreSimulator/Devices`), it reports every simulator as shut down: DeviceHub shows the Start page, its Start button fails with "Unable to boot device in current state: Booted", and `duo-sim.sh` finds no posture controls. Fix: quit DeviceHub (`kill -9` if it ignores the quit), `killall CoreDeviceService` (launchd restarts it on demand), and reopen DeviceHub. `duo-sim.sh` then selects the Duo in DeviceHub's sidebar itself.
+- **The status pill takes taps.** Both displays keep a strip for a floating status pill (time, Wi-Fi), reported as a side safe-area inset. A tap that lands on the pill opens Control Center, which then covers the app for every later step; `run-duo-e2e.sh`'s flow presses Home first to close one left open.
+- **E2E:** with a debug build installed on the Duo and Metro running (above), `bash apps/mobile/e2e/run-duo-e2e.sh` creates and edits a note across a fold, an unfold and a turn (`ios-only/11-duo-fold.yaml`), and checks every display it uses with the `fills-screen` pixel check (black bars at an edge fail). It keeps the screenshots in `apps/mobile/build/duo-e2e/<run id>/`. The factory's device lane never runs the flow (it is runner-only in `scripts/lib/device-plan.mjs`). Editing on the inner display itself is a manual In Test step, since Maestro can't type there.
+
 ### Maestro (mobile E2E)
 
 - A device with a debug build of the branch on it (see [Mobile debug builds](#mobile-debug-builds)): a booted iOS simulator, a running Android emulator, or an Android phone with USB debugging. Metro must be serving the build.
@@ -102,6 +113,8 @@ A debug build of a branch runs against the **dev** Supabase project, through the
   maestro test -e E2E_TEST_EMAIL="$E2E_TEST_EMAIL" -e E2E_TEST_PASSWORD="$E2E_TEST_PASSWORD" \
     -e RUN_ID="$(date +%s)" apps/mobile/e2e/<flow>.yaml
   ```
+
+- **Closing the keyboard on iOS.** `hideKeyboard` fails on iOS, and one tap on static text doesn't always close the keyboard: a tap made while the keyboard is still moving can leave it up, and the next tap, aimed at a button measured with the keyboard up, then lands on whatever moved under it. Use `helpers/close-keyboard.yaml` with `TAP_TEXT` set to static text on the screen (a subtitle or a dialog's prompt). It taps up to three times while the keyboard (`inputView` in the iOS hierarchy) is up, then requires it gone. A `retry` around an assertion would log each failed attempt as FAILED, and Maestro reprints the last one after a run that passed, so a passing run reads as a failure. The exit code is the result.
 
 - **A folder run of `android-only/` or `ios-only/` has no fixed order.** Some flows there leave the device signed out (`android-only/07-auth-callback-link.yaml` starts clean and stays on Log In), so a platform flow that needs a session either starts through `helpers/sign-in-if-needed.yaml`, which signs in as the E2E user only when the app shows Log In, or has a sign-in of its own. A new platform flow that needs a session must do the same: `apps/mobile/__tests__/unit/e2e-platform-flows-sign-in.test.ts` fails for one that only launches the app. Pass the `-e` account variables above on a folder run (an `android-only/` one always needs them, because 07 signs the device out); a flow that has to sign in fails fast without them.
 
@@ -198,10 +211,32 @@ The editor's image render status views (`editor-image-rendered` / `editor-image-
 
 - **A person runs it, in an interactive session.** The factory and other unattended sessions never do (see [Pre-push checklist](#pre-push-checklist)). On the Mac mini, `/Applications/Drafto.app` is the TestFlight build, which runs against production, so the debug build must be running before you start.
 - Install `cliclick` with `brew install cliclick`. Without it the runner exits at once.
+- On builds from 0.4.6 (94) up to the first one with [#973](https://github.com/JakubAnderwald/drafto/issues/973)'s rnm patch, the runner's sign-in fails. It types the password into the hidden field, and that text never reaches the form. Against those builds, start the runner already signed in, or sign in by hand with the password shown, and don't hide the password again: hiding a focused password field crashes them. TEST 0b checks for both bugs, so it fails against those builds.
 - The Drafto macOS app must be running before you start. Use a debug build of the branch, served by Metro: run `cd apps/desktop && pnpm start` in one terminal, then build and launch with `cd apps/desktop && pnpm macos` (`npx react-native run-macos`, see [Local macOS dev build](../operations/builds-and-releases.md#local-macos-dev-build)). A debug build reads `apps/desktop/.env`, so it runs against the **dev** Supabase project ([environments](./environments.md)).
   - The runner's first step is `tell application "Drafto" to activate`. If no Drafto is running, that launches whichever Drafto macOS finds, which may be the installed production build: on the Mac mini, the TestFlight build. Start the debug build first.
+  - The app must be in English, because the runner finds elements by their English labels. It stops with a message otherwise. On a Polish Mac pick English in the App menu (⋯), or add `--args -drafto_language_preference en -AppleLanguages "(en)"` to `open`.
   - Before that, the runner presses Continue through TestFlight's first-launch pages ("What to Test", then "Share feedback") if they are up. A TestFlight build opened for the first time has no window until they're dismissed. See [macOS In-Test automation](../operations/macos-in-test-automation.md#getting-the-build-from-testflight).
+  - Start the app fresh for each run that signs in. In an app that has already been through a run, some of the runner's clicks on the login screen are missed, and the login checks fail.
   - Quit the TestFlight build before you launch the debug build. Both are named Drafto and share the bundle id `eu.drafto.mobile`, and the runner finds the app by name (`process "Drafto"`), so with both running it may drive either one. `pgrep -fl Drafto.app/Contents/MacOS/Drafto` should then list one process, and not under `/Applications`.
+  - **On a machine where the TestFlight build holds real data (the Mac mini), build the debug app under its own bundle id.** A shared bundle id also means a shared sandbox container, `~/Library/Containers/eu.drafto.mobile/`. A debug build (dev Supabase) would open the TestFlight build's local database and stored session (prod), and signing out there wipes that database. Build with `xcodebuild` and an ad-hoc signature instead of `pnpm macos`. The Debug configuration signs with the App Store distribution profile, which pins `eu.drafto.mobile`, so a changed bundle id fails the build, and the profile won't launch locally anyway (#878):
+
+    Set `ISSUE` to the issue you're testing; every path and the bundle id below use it.
+
+    ```bash
+    ISSUE=973
+    cd apps/desktop && bundle install && cd macos && bundle exec pod install
+    xcodebuild -workspace Drafto.xcworkspace -scheme Drafto-macOS -configuration Debug \
+      -derivedDataPath "$TMPDIR/dd-$ISSUE" PRODUCT_BUNDLE_IDENTIFIER="eu.drafto.mobile.dev$ISSUE" \
+      CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= DEVELOPMENT_TEAM= build
+    ```
+
+    Then start Metro in a second terminal, where it stays in the foreground: `cd apps/desktop && pnpm start`. Back in the first terminal, launch the app:
+
+    ```bash
+    open -n "$TMPDIR/dd-$ISSUE/Build/Products/Debug/Drafto.app"
+    ```
+
+    The app then lives in `~/Library/Containers/eu.drafto.mobile.dev$ISSUE/`, and signing in to dev works (the keychain accepts the ad-hoc signature). The process is still named `Drafto`, so quit the TestFlight build all the same. Delete the container when you're done. A first, cold build takes several minutes. Used for #821 (`eu.drafto.mobile.qa821`) and #973.
 - **A production `.app` runs the suite against production.** Release builds read `apps/desktop/.env.production`, which points at the prod project (`tbmjbxxseonkciqovnpl`). The run signs in there and creates an `E2E Notebook <timestamp>` notebook with a note. Its teardown tries to delete that notebook, but a failed delete doesn't count as a failed check, so read its `Cleanup:` line even after a run that exits 0. Whatever a run leaves behind stays on prod, because the web suite's `purge-stale` cleanup only touches dev. Against a production build, TEST 9 (Metro) skips rather than fails.
 - If the app shows the login screen, the runner signs in with `E2E_TEST_EMAIL` and `E2E_TEST_PASSWORD`, the same env contract as the web suite. If the app is already signed in, it runs as that account. It reads the two variables from the environment, not from a file, so export them first, from the repo root:
 
@@ -212,7 +247,36 @@ The editor's image render status views (`editor-image-rendered` / `editor-image-
 
 - The terminal you run it from needs two permissions in System Settings → Privacy & Security: **Accessibility**, to read the app's UI and to click, and **Automation → System Events**, for the AppleScript keystrokes. macOS asks on the first run. Grant them, then run it again.
 - It drives the real cursor and keyboard, and it overwrites the clipboard (TEST 4 pastes the notebook name). Leave the Mac alone while it runs. It exits with the number of failed checks.
+- On the Mac mini (macOS 27.2.1, Polish Pro layout, fn/🌐 set to show Emoji & Symbols), the Emoji & Symbols palette has opened in the middle of cliclick's typing, and its search field then takes every keystroke, so a field "loses" its input. TEST 0b checks for the palette and reports it as an environment fault, not an app failure. If other tests lose typed text, look for the palette on screen, or set System Settings → Keyboard → "Press 🌐 key to" to "Do Nothing" while the suite runs. On a debug build, #878's "Module provider TenTapKeyboard cannot be found" red box can also come back as a sheet over the window: the form under it still shows in the accessibility tree, but the sheet takes every click and keystroke. TEST 0b presses its Dismiss button first; other tests don't, so look for it when clicks stop landing.
+- **Don't edit `run-e2e.sh` or `lib/ax-helpers.sh` while a run is going.** Bash reads a script as it runs it, so an edit mid-run makes it run mismatched lines (#973 saw `syntax error near unexpected token` at a line that was fine).
+- **When you debug a run, never print or save a text field's value read through accessibility** (`value of …`, the `value` key of an `axq dump`). The runner types the real `E2E_TEST_PASSWORD`, and a failed sign-in can leave it in the Email field, where it reads as plain text. Read the length (`text_field_state`) or the error hint (`text_field_help`) instead, and drop `value` from an `axq dump` before anything prints it (`jq 'map(del(.value))'`).
+- **If System Events suddenly finds no window in any app**, the screen is locked: AppleScript reports `window 1` as an invalid index for every process. Check `CGSSessionScreenIsLocked` in `CGSessionCopyCurrentDictionary()` before you debug the app.
 - It saves full-screen screenshots to `/tmp/drafto_e2e_*.png` and leaves them there. They show whatever was on screen, notes included, so delete them after the run: `rm -f /tmp/drafto_e2e_*.png`.
+
+### Diagnosing the macOS app
+
+Ways to find out what the app is doing without a debugger, found while driving #973:
+
+- **AppKit exceptions the event loop catches never crash the app, and leave no crash report.** They are logged, though. Search the unified log:
+
+  ```bash
+  /usr/bin/log show --last 2h --predicate 'process == "Drafto" AND (eventMessage CONTAINS[c] "exception" OR eventMessage CONTAINS[c] "Assertion failure" OR eventMessage CONTAINS[c] "raised" OR eventMessage CONTAINS[c] "unrecognized selector")' --style compact
+  ```
+
+  Widen `--last` (or use `--start "YYYY-MM-DD HH:MM:SS"`, a time before the incident) to reach further back. Compare its timestamps with a harness log's. In #973, `-becomeFirstResponder raised on RCTUISecureTextField` was logged at the same second the In-Test harness reported that its password fill hadn't landed, which settled the diagnosis before any code changed. For live output, use `/usr/bin/log stream --level debug --predicate 'process == "Drafto"'`.
+
+- **Write `/usr/bin/log`, not `log`.** In zsh, `log` is a shell builtin (`log: too many arguments`).
+- **When something breaks without a code change, check what else changed.** `system_profiler SPInstallHistoryDataType` lists macOS updates with their install dates. Each archive's `Info.plist` gives the Xcode and SDK it was built with: `defaults read ~/Library/Developer/Xcode/Archives/<date>/<name>.xcarchive/Products/Applications/Drafto.app/Contents/Info.plist DTXcode` (and `DTSDKName`). #973 started right after the Mac mini moved to macOS 27.2.1, with the SDK unchanged.
+- **Check upstream before you write a native fix.** `gh search issues --repo microsoft/react-native-macos "<AppKit message>"` and `gh search prs …` found #973's bug (#3138) and its fix (#3141) in a minute. ADR-0117 ports that fix.
+- **The AX helpers in `apps/desktop/e2e/lib/ax-helpers.sh` only search window 1's direct children and its scroll areas' rows.** Elements nested deeper, such as the App menu's items, are invisible to them. The In-Test harness's `axq` dumps the whole tree. `pgrep -x Drafto` also matches an iOS simulator's Drafto, so pick the macOS process the way `drafto_pid` in `apps/desktop/e2e/in-test/lib/ax.sh` does:
+
+  ```bash
+  swiftc -O -o "$TMPDIR/axq" apps/desktop/e2e/in-test/lib/axq.swift
+  PID=$(for p in $(pgrep -x Drafto); do [[ "$(ps -o comm= -p "$p")" != */CoreSimulator/* ]] && echo "$p" && break; done)
+  "$TMPDIR/axq" "$PID" dump 40 | jq 'map(del(.value)) | .[] | {desc, role, x, y}'
+  ```
+
+- **To see what is on screen without capturing the rest of the desktop**, capture just its window by ID: `screencapture -x -o -l"$("$TMPDIR/axq" "$PID" wid)" "$TMPDIR/drafto-window.png"`, with `PID` from the bullet above (the In-Test harness's `win_capture` does the same). It captures the window's own contents even when other windows overlap it. A full-screen capture shows the operator's other apps. Delete the file afterwards.
 
 ### Mobile / desktop unit tests
 
@@ -315,6 +379,10 @@ Some behaviour cannot be scripted deterministically and is verified by hand. Not
 
   Nothing in the test suite can observe this. If an entry is missing, Supabase rejects the redirect, falls back to the Site URL, and the manual checks above fail at the email link or the account click.
 
+- **Local-database upgrades** (WatermelonDB schema migrations and backfills, as in #488). Every automated suite starts from a fresh install: CI, Maestro, the factory's device lane and debug builds. So the step a user's existing database goes through runs only when a build is installed over an older one.
+  - Any change to `apps/{mobile,desktop}/src/db/` schema or migrations needs that check: install the PR's build over the previous one, with real notes on it.
+  - On macOS, [`488-search-upgrade.sh`](../../apps/desktop/e2e/in-test/scenarios/488-search-upgrade.sh) does it hands-off and is the template. It checks that the backfill leaves `updated_at`, `_status` and `_changed` alone, and that the server's `updated_at` doesn't move.
+  - On iOS and Android, the In-Test scenario's "old build" steps are done by hand.
 - **Factory In-Test scenarios on macOS** can be run hands-off against the TestFlight build and production with [`apps/desktop/e2e/in-test/`](../../apps/desktop/e2e/in-test/) ([guide](../operations/macos-in-test-automation.md), [ADR-0043](../adr/0043-automated-macos-in-test-scenarios.md)). A person starts each full run, because it writes to production, so it is not part of the matrix above or of CI.
 - **The native activity ping, end to end** ([ADR-0088](../adr/0088-activity-days-instead-of-event-analytics.md)). The mobile and desktop unit tests cover the day queue and the sync wiring against a mocked client, and neither Maestro nor the desktop E2E looks at `usage_daily`. To check a debug build, which runs against dev: sign in, let a sync finish, then in the dev project's SQL editor run `select day, client from public.usage_daily where user_id = '<user id>' order by day desc limit 5;`. Today's `mobile-ios`, `mobile-android` or `desktop-macos` row should be there.
 - **The mobile attachment cache stays out of device backups** ([ADR-0107](../adr/0107-mobile-attachment-cache-excluded-from-backups.md)). The unit tests cover the JS side with the native module mocked, and `apps/mobile/__tests__/unit/android-backup-rules.test.ts` pins the Android rules chain, but neither sees a real backup, and CI doesn't build iOS. Check once per platform when the cache, the `backup-exclusion` module or expo-secure-store changes:

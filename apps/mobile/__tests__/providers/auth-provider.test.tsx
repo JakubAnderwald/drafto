@@ -982,9 +982,7 @@ describe("AuthProvider — password recovery", () => {
 
     expect(mockSupabase.auth.setSession as jest.Mock).not.toHaveBeenCalled();
     expect(mockSupabase.auth.exchangeCodeForSession as jest.Mock).not.toHaveBeenCalled();
-    expect(result.current.recoveryError).toBe(
-      "This password reset link is missing its credentials. Request a new one.",
-    );
+    expect(result.current.recoveryError).toEqual({ key: "native.auth.resetLinkIncomplete" });
   });
 
   it("handles a recovery link the app was cold-started with", async () => {
@@ -1027,7 +1025,10 @@ describe("AuthProvider — password recovery", () => {
     // Still "recovering" — the reset screen is what shows the message, so the
     // guard must keep the user there rather than bouncing them to login.
     expect(result.current.isRecovering).toBe(true);
-    expect(result.current.recoveryError).toBe("Email link is invalid or has expired");
+    expect(result.current.recoveryError).toEqual({
+      key: "native.auth.resetLinkInvalid",
+      detail: "Email link is invalid or has expired",
+    });
   });
 
   it("leaves recovery mode when endRecovery is called", async () => {

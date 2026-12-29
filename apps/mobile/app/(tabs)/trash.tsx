@@ -12,14 +12,19 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { Q } from "@nozbe/watermelondb";
 
+import { dateLocale, displayNoteTitle } from "@drafto/shared";
+
+import { errorText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { useTrashedNotes } from "@/hooks/use-trashed-notes";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { trashMenuButtons } from "@/lib/trash-menu-buttons";
 import { SwipeableRow } from "@/components/swipeable-row";
-import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
+import { SwipeHint } from "@/components/swipe-hint";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
@@ -32,8 +37,12 @@ export default function TrashScreen() {
   const { refreshing, onRefresh } = usePullToRefresh(sync);
   const { notes, loading } = useTrashedNotes();
   const { semantic } = useTheme();
+  const i18n = useTranslation();
   const swipeHint = useSwipeHint("trash", notes[0]?.id);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
+  const listContentStyle = useMemo(() => [styles.list, columnStyle], [styles.list, columnStyle]);
 
   const restoreNote = useCallback(
     async (id: string) => {
@@ -47,31 +56,35 @@ export default function TrashScreen() {
         });
         sync();
       } catch (err) {
-        Alert.alert("Error", err instanceof Error ? err.message : "Failed to restore note");
+        Alert.alert(i18n.t("native.error"), errorText(err, "native.trash.restoreFailed", i18n));
       }
     },
-    [database, sync],
+    [database, sync, i18n],
   );
 
   const handleRestore = useCallback(
     (id: string, title: string) => {
-      Alert.alert("Restore Note", `Restore "${title}" from trash?`, [
-        { text: "Cancel", style: "cancel" },
-        { text: "Restore", onPress: () => restoreNote(id) },
-      ]);
+      Alert.alert(
+        i18n.t("native.trash.restoreTitle"),
+        i18n.t("native.trash.restoreMessage", { title: displayNoteTitle(title, i18n) }),
+        [
+          { text: i18n.t("common.cancel"), style: "cancel" },
+          { text: i18n.t("trash.restore"), onPress: () => restoreNote(id) },
+        ],
+      );
     },
-    [restoreNote],
+    [restoreNote, i18n],
   );
 
   const handleDeletePermanent = useCallback(
     (id: string, title: string) => {
       Alert.alert(
-        "Delete Permanently",
-        `Are you sure you want to permanently delete "${title}"? This cannot be undone.`,
+        i18n.t("native.trash.deleteTitle"),
+        i18n.t("native.trash.deleteMessage", { title: displayNoteTitle(title, i18n) }),
         [
-          { text: "Cancel", style: "cancel" },
+          { text: i18n.t("common.cancel"), style: "cancel" },
           {
-            text: "Delete",
+            text: i18n.t("notes.delete"),
             style: "destructive",
             onPress: async () => {
               try {
@@ -88,29 +101,35 @@ export default function TrashScreen() {
                 });
                 sync();
               } catch (err) {
-                Alert.alert("Error", err instanceof Error ? err.message : "Failed to delete note");
+                Alert.alert(
+                  i18n.t("native.error"),
+                  errorText(err, "native.trash.deleteFailed", i18n),
+                );
               }
             },
           },
         ],
       );
     },
-    [database, sync],
+    [database, sync, i18n],
   );
 
   // The tap path to both actions, for anyone who doesn't swipe. Restore is
   // undoable, so picking it here is the confirmation; deleting still asks.
   const openNoteMenu = useCallback(
     (id: string, title: string) => {
-      const restore: AlertButton = { text: "Restore", onPress: () => restoreNote(id) };
+      const restore: AlertButton = {
+        text: i18n.t("trash.restore"),
+        onPress: () => restoreNote(id),
+      };
       const deleteForever: AlertButton = {
-        text: "Delete permanently",
+        text: i18n.t("native.trash.deleteMenuItem"),
         style: "destructive",
         onPress: () => handleDeletePermanent(id, title),
       };
-      const cancel: AlertButton = { text: "Cancel", style: "cancel" };
+      const cancel: AlertButton = { text: i18n.t("common.cancel"), style: "cancel" };
       Alert.alert(
-        title || "Untitled",
+        displayNoteTitle(title, i18n),
         undefined,
         trashMenuButtons(restore, deleteForever, cancel),
         {
@@ -118,16 +137,18 @@ export default function TrashScreen() {
         },
       );
     },
-    [restoreNote, handleDeletePermanent],
+    [restoreNote, handleDeletePermanent, i18n],
   );
 
   const renderNote = ({ item }: { item: Note }) => {
-    const trashedDate = item.trashedAt ? item.trashedAt.toLocaleDateString() : "";
+    const trashedDate = item.trashedAt
+      ? item.trashedAt.toLocaleDateString(dateLocale(i18n.locale))
+      : "";
 
     const leftActions: SwipeAction[] = [
       {
         icon: "arrow-undo-outline",
-        label: "Restore note",
+        label: i18n.t("native.trash.restoreAction"),
         color: colors.white,
         backgroundColor: colors.success,
         onPress: () => handleRestore(item.id, item.title),
@@ -137,7 +158,7 @@ export default function TrashScreen() {
     const rightActions: SwipeAction[] = [
       {
         icon: "trash-outline",
-        label: "Delete note permanently",
+        label: i18n.t("native.trash.deleteAction"),
         color: colors.white,
         backgroundColor: colors.error,
         onPress: () => handleDeletePermanent(item.id, item.title),
@@ -167,11 +188,11 @@ export default function TrashScreen() {
             />
             <View style={styles.rowContent}>
               <Text style={styles.rowText} numberOfLines={1}>
-                {item.title}
+                {displayNoteTitle(item.title, i18n)}
               </Text>
               {trashedDate ? (
                 <Text style={styles.rowDate} numberOfLines={1}>
-                  Trashed {trashedDate}
+                  {i18n.t("native.trash.trashedOn", { date: trashedDate })}
                 </Text>
               ) : null}
             </View>
@@ -190,8 +211,8 @@ export default function TrashScreen() {
       {notes.length === 0 ? (
         <EmptyState
           icon="trash-outline"
-          title="Trash is empty"
-          subtitle="Deleted notes will appear here"
+          title={i18n.t("native.trash.emptyTitle")}
+          subtitle={i18n.t("native.trash.emptyHint")}
         />
       ) : (
         <FlatList
@@ -199,11 +220,9 @@ export default function TrashScreen() {
           keyExtractor={(item) => item.id}
           renderItem={renderNote}
           ListHeaderComponent={
-            swipeHint.visible ? (
-              <SwipeHint text={SWIPE_HINT_TEXT.trash} onDismiss={swipeHint.dismiss} />
-            ) : null
+            swipeHint.visible ? <SwipeHint list="trash" onDismiss={swipeHint.dismiss} /> : null
           }
-          contentContainerStyle={styles.list}
+          contentContainerStyle={listContentStyle}
           refreshControl={
             <RefreshControl
               refreshing={refreshing}

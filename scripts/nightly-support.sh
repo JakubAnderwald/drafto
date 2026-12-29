@@ -5,6 +5,13 @@ set -euo pipefail
 # sbin is appended (never shadowing anything) because macOS keeps lsof there,
 # which the Phase 4 lane killer uses to find a hung build's process group.
 export PATH="$HOME/.local/bin:$PATH:/usr/sbin:/sbin"
+# claude from its stable path, ahead of ~/.local/bin (ADR-0115).
+# Fail-open: a checkout without the helper runs as before.
+if [[ -f "$(dirname "${BASH_SOURCE[0]}")/lib/claude-stable.sh" ]]; then
+  # shellcheck source=lib/claude-stable.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/lib/claude-stable.sh"
+  prefer_stable_claude
+fi
 
 # Ensure UTF-8 locale for CocoaPods (launchd provides minimal C/POSIX locale)
 export LANG=en_US.UTF-8

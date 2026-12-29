@@ -1,4 +1,5 @@
 import { CONTENT_QUOTA_EXCEEDED_CODE } from "../constants";
+import { englishTranslator, type Translator } from "../i18n/translator";
 import { formatMegabytes, type StorageUsage } from "./storage-quota";
 
 /**
@@ -9,12 +10,15 @@ import { formatMegabytes, type StorageUsage } from "./storage-quota";
  */
 
 /** "Notes: 1.2 MB of 25 MB used", or "Notes: 1.2 MB used" when unlimited. */
-export function formatContentUsage(usedBytes: number, quotaBytes: number | null): string {
-  if (quotaBytes === null) return `Notes: ${formatMegabytes(usedBytes)} used`;
-  return `Notes: ${formatMegabytes(usedBytes)} of ${formatMegabytes(quotaBytes)} used`;
+export function formatContentUsage(
+  usedBytes: number,
+  quotaBytes: number | null,
+  i18n: Translator = englishTranslator,
+): string {
+  const used = formatMegabytes(usedBytes, i18n.locale);
+  if (quotaBytes === null) return i18n.t("usage.notesUnlimited", { used });
+  return i18n.t("usage.notesOf", { used, quota: formatMegabytes(quotaBytes, i18n.locale) });
 }
-
-const FREE_SPACE_ADVICE = "Delete notes you no longer need and empty the trash to free space.";
 
 /**
  * The message every platform shows when a note save is refused for the quota. Without
@@ -23,11 +27,17 @@ const FREE_SPACE_ADVICE = "Delete notes you no longer need and empty the trash t
 export function contentFullMessage(
   usedBytes: number | null | undefined,
   quotaBytes: number | null | undefined,
+  i18n: Translator = englishTranslator,
 ): string {
+  const advice = i18n.t("usage.notesAdvice");
   if (typeof usedBytes !== "number" || typeof quotaBytes !== "number") {
-    return `Notes full: you've used all of your space for notes. ${FREE_SPACE_ADVICE}`;
+    return i18n.t("usage.notesFull", { advice });
   }
-  return `Notes full: you've used ${formatMegabytes(usedBytes)} of your ${formatMegabytes(quotaBytes)} for notes. ${FREE_SPACE_ADVICE}`;
+  return i18n.t("usage.notesFullOf", {
+    used: formatMegabytes(usedBytes, i18n.locale),
+    quota: formatMegabytes(quotaBytes, i18n.locale),
+    advice,
+  });
 }
 
 /** Thrown by client save paths when a note write is refused for the quota. */

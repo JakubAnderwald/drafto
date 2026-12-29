@@ -14,6 +14,9 @@ jest.mock("@/lib/config", () => ({
   apiUrl: "https://api.drafto.test",
 }));
 
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
+import { userMessageText, type UserMessage } from "@drafto/shared/i18n/user-message";
+
 import {
   RECOVERY_REDIRECT_URL,
   completeRecoveryFromUrl,
@@ -24,6 +27,12 @@ import {
 
 // What the drafto.eu hand-off page opens — the URL the app actually receives.
 const PKCE_LINK = "eu.drafto.desktop://auth/recovery?code=pkce-123";
+
+/** The recovery errors reported to `callback`, as an English reader sees them. */
+const reported = (callback: jest.Mock) =>
+  callback.mock.calls.map(([message]: [UserMessage]) =>
+    userMessageText(message, englishNativeTranslator),
+  );
 
 describe("RECOVERY_REDIRECT_URL", () => {
   it("lands on the web recovery hand-off page, distinct from the OAuth one", () => {
@@ -71,7 +80,7 @@ describe("parseRecoveryLink", () => {
   it("extracts the PKCE code from the query string", () => {
     expect(parseRecoveryLink(PKCE_LINK)).toEqual({
       code: "pkce-123",
-      errorMessage: null,
+      error: null,
     });
   });
 
@@ -83,7 +92,7 @@ describe("parseRecoveryLink", () => {
       ),
     ).toEqual({
       code: null,
-      errorMessage: null,
+      error: null,
     });
   });
 
@@ -93,9 +102,7 @@ describe("parseRecoveryLink", () => {
         "&error_description=Email+link+is+invalid+or+has+expired",
     );
 
-    expect(link?.errorMessage).toBe(
-      "This password reset link has already been used or has expired. Request a new one.",
-    );
+    expect(link?.error).toEqual({ key: "native.auth.resetLinkUsed" });
   });
 
   it("decodes the error description when the error code is not one it explains", () => {
@@ -104,26 +111,32 @@ describe("parseRecoveryLink", () => {
         "&error_description=Something+went+wrong",
     );
 
-    expect(link?.errorMessage).toBe("Something went wrong");
+    expect(link?.error).toEqual({
+      key: "native.mac.resetLinkFailed",
+      detail: "Something went wrong",
+    });
   });
 
   it("survives a malformed percent-escape instead of throwing", () => {
     expect(parseRecoveryLink("eu.drafto.desktop://auth/recovery?code=%zz")).toEqual({
       code: "%zz",
-      errorMessage: null,
+      error: null,
     });
   });
 
   it("does not let an empty error_description hide the error code", () => {
     expect(
       parseRecoveryLink("eu.drafto.desktop://auth/recovery#error=access_denied&error_description="),
-    ).toEqual({ code: null, errorMessage: "access_denied" });
+    ).toEqual({
+      code: null,
+      error: { key: "native.mac.resetLinkFailed", detail: "access_denied" },
+    });
   });
 
   it("treats an empty code as no code", () => {
     expect(parseRecoveryLink("eu.drafto.desktop://auth/recovery?code=")).toEqual({
       code: null,
-      errorMessage: null,
+      error: null,
     });
   });
 });
@@ -181,9 +194,9 @@ describe("completeRecoveryFromUrl", () => {
 
     expect(mockSetSession).not.toHaveBeenCalled();
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
-    expect(onRecoveryError).toHaveBeenCalledWith(
+    expect(reported(onRecoveryError)).toEqual([
       "This password reset link is missing its credentials. Request a new one.",
-    );
+    ]);
   });
 
   it("uses only the code when tokens ride along with it", async () => {
@@ -203,7 +216,7 @@ describe("completeRecoveryFromUrl", () => {
       { onRecoveryError },
     );
 
-    expect(onRecoveryError).toHaveBeenCalledWith("Email link is invalid or has expired");
+    expect(reported(onRecoveryError)).toEqual(["Email link is invalid or has expired"]);
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
 
@@ -213,7 +226,7 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith("code expired");
+    expect(reported(onRecoveryError)).toEqual(["code expired"]);
   });
 
   it.each([
@@ -245,7 +258,18 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith(expected);
+    expect(reported(onRecoveryError)).toEqual([expected]);
+  });
+
+  it("explains a failure in Polish, without the server's English words", async () => {
+    mockExchangeCodeForSession.mockResolvedValue({ data: {}, error: { message: "code expired" } });
+    const onRecoveryError = jest.fn();
+
+    await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
+
+    expect(userMessageText(onRecoveryError.mock.calls[0][0], nativeTranslator("pl"))).toBe(
+      "Nie udało się otworzyć tego linku do resetowania hasła. Poproś o nowy.",
+    );
   });
 
   it("tells an offline user to reconnect and request a new link", async () => {
@@ -257,9 +281,9 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith(
+    expect(reported(onRecoveryError)).toEqual([
       "Couldn't reach Drafto to open this password reset link. Check your connection, then request a new one.",
-    );
+    ]);
   });
 
   it.each([
@@ -271,9 +295,9 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith(
+    expect(reported(onRecoveryError)).toEqual([
       "Could not open this password reset link. Request a new one.",
-    );
+    ]);
   });
 
   it("never treats a thrown error without a message as success", async () => {
@@ -282,9 +306,9 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith(
+    expect(reported(onRecoveryError)).toEqual([
       "Could not open this password reset link. Request a new one.",
-    );
+    ]);
   });
 
   it("does not report a throwing error callback back to itself", async () => {
@@ -307,9 +331,9 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl("eu.drafto.desktop://auth/recovery", { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith(
+    expect(reported(onRecoveryError)).toEqual([
       "This password reset link is missing its credentials. Request a new one.",
-    );
+    ]);
   });
 
   it("converts a thrown transport failure into a recovery error", async () => {
@@ -318,7 +342,7 @@ describe("completeRecoveryFromUrl", () => {
 
     await completeRecoveryFromUrl(PKCE_LINK, { onRecoveryError });
 
-    expect(onRecoveryError).toHaveBeenCalledWith("Network request failed");
+    expect(reported(onRecoveryError)).toEqual(["Network request failed"]);
   });
 });
 
@@ -418,7 +442,7 @@ describe("createRecoveryLinkHandler", () => {
     handler.handle(linkFor("a"));
     await flush();
 
-    expect(onRecoveryError).toHaveBeenCalledWith("code expired");
+    expect(reported(onRecoveryError)).toEqual(["code expired"]);
   });
 
   it("ignores a duplicate of a link still in flight, so a consumed code cannot mask success", async () => {

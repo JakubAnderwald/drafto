@@ -1,13 +1,13 @@
 import React from "react";
 import { Alert, Animated, FlatList, Keyboard, StyleSheet } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as SecureStore from "expo-secure-store";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
 import { swipeActionLabels, triggerSwipeAction } from "../helpers/swipe-actions";
 import NotesListScreen from "../../app/notebooks/[id]";
 import { FAB_MARGIN, FAB_SIZE, LIST_RESTING_PADDING } from "@/components/ui/fab";
-import { spacing } from "@/theme/tokens";
+import { layout, spacing } from "@/theme/tokens";
 
 const mockedInsets = jest.mocked(useSafeAreaInsets);
 const mockSecureStore = SecureStore as jest.Mocked<typeof SecureStore>;
@@ -393,6 +393,24 @@ describe("NotesListScreen", () => {
       dismiss.mockRestore();
     });
 
+    it("closes the rename of an untitled note left as it was, without writing", async () => {
+      mockNotes[1].title = "Untitled";
+      const update = jest.fn();
+      mockDatabaseGet.mockReturnValue({
+        find: jest.fn().mockResolvedValue({ title: "Untitled", update }),
+      });
+      const utils = render(<NotesListScreen />);
+
+      fireEvent(utils.getByText("Untitled"), "longPress");
+      expect(utils.getByPlaceholderText("Untitled").props.defaultValue).toBe("");
+      await act(async () => {
+        fireEvent.press(utils.getByTestId("checkmark"));
+      });
+
+      expect(update).not.toHaveBeenCalled();
+      expect(utils.queryByPlaceholderText("Untitled")).toBeNull();
+    });
+
     it("puts the keyboard away when the rename is cancelled", () => {
       const dismiss = jest.spyOn(Keyboard, "dismiss");
       const utils = render(<NotesListScreen />);
@@ -474,6 +492,36 @@ describe("NotesListScreen", () => {
       expect(queryByTestId("add")).toBeNull();
       const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
       expect(content.paddingBottom).toBe(LIST_RESTING_PADDING + 48);
+    });
+  });
+
+  describe("wide window (iPad, iPhone Duo unfolded; ADR-0119)", () => {
+    const mockedFrame = jest.mocked(useSafeAreaFrame);
+    const setWidth = (width: number) =>
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width, height: 900 });
+
+    afterEach(() => {
+      mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: 844 }));
+    });
+
+    it("keeps the phone list full width on the folded display", () => {
+      setWidth(466);
+      mockNotes.push({ id: "note-1", title: "First Note", updatedAt: new Date() });
+      const { UNSAFE_getByType } = render(<NotesListScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content.maxWidth).toBeUndefined();
+    });
+
+    it("centres the list in a readable column on the unfolded display", () => {
+      setWidth(669);
+      mockNotes.push({ id: "note-1", title: "First Note", updatedAt: new Date() });
+      const { UNSAFE_getByType } = render(<NotesListScreen />);
+
+      const content = StyleSheet.flatten(UNSAFE_getByType(FlatList).props.contentContainerStyle);
+      expect(content).toEqual(
+        expect.objectContaining({ maxWidth: layout.readableMaxWidth, alignSelf: "center" }),
+      );
     });
   });
 });

@@ -4,6 +4,7 @@
 - **Date**: 2026-11-21
 - **Authors**: Jakub Anderwald (with Claude Code)
 - **Amends**: [0051](./0051-factory-browser-runner.md) (the browser runner may open two exact dashboard URLs, read-only), [0075](./0075-product-metrics-as-service-role-sql-functions.md) (a seventh metric, fed from outside the database)
+- **Amended by**: [0118](./0118-weekly-app-store-ratings-readout.md) (a second weekly readout, of app store ratings, from a node job with no browser)
 
 ## Context
 

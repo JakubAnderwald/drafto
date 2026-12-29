@@ -161,6 +161,40 @@ const ROWS: Record<string, unknown[]> = {
       stale: false,
     },
   ],
+  metrics_store_ratings: [
+    {
+      store: "ios",
+      average_rating: 4.2,
+      rating_count: 30,
+      new_review_count: 2,
+      lowest_new_review_star: 1,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: 4.5,
+      previous_rating_count: 28,
+      previous_captured_at: "2026-11-08T19:00:00+00:00",
+      rating_change: -0.3,
+      rating_count_change: 2,
+      stale: false,
+      rating_dropped: true,
+      low_star_review: true,
+    },
+    {
+      store: "android",
+      average_rating: null,
+      rating_count: null,
+      new_review_count: 0,
+      lowest_new_review_star: null,
+      captured_at: "2026-11-15T19:00:00+00:00",
+      previous_average_rating: null,
+      previous_rating_count: null,
+      previous_captured_at: null,
+      rating_change: null,
+      rating_count_change: null,
+      stale: false,
+      rating_dropped: false,
+      low_star_review: false,
+    },
+  ],
 };
 
 function fakeClient(overrides: Record<string, Outcome | Error> = {}) {
@@ -245,7 +279,43 @@ describe("loadProductMetrics", () => {
       ["vercel_active_cpu", "hours", "ok"],
       ["supabase_egress", "GB", "critical"],
     ]);
+    if (metrics.storeRatings.status !== "ok") throw new Error("expected store ratings");
+    expect(
+      metrics.storeRatings.data.map((r) => [r.store, r.average_rating, r.rating_change]),
+    ).toEqual([
+      ["ios", 4.2, -0.3],
+      ["android", null, null],
+    ]);
     expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it("reads store ratings once, without arguments (ADR 0118)", async () => {
+    const { client } = await load();
+    const calls = client.rpc.mock.calls.filter((c) => c[0] === "metrics_store_ratings");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(1)).toEqual([{}, { get: true, count: "exact" }]);
+  });
+
+  it("keeps a missing store ratings function to its own section", async () => {
+    const { metrics } = await load({
+      metrics_store_ratings: {
+        data: null,
+        error: { code: "PGRST202", message: "Could not find the function" },
+      },
+    });
+    expect(metrics.storeRatings).toEqual({ status: "unavailable" });
+    expect(metrics.hostedReadings.status).toBe("ok");
+  });
+
+  it("rejects a store rating outside 1 to 5", async () => {
+    const [ios] = ROWS.metrics_store_ratings as Record<string, unknown>[];
+    const { metrics } = await load({
+      metrics_store_ratings: { data: [{ ...ios, average_rating: 6 }], error: null },
+    });
+    expect(metrics.storeRatings).toEqual({
+      status: "error",
+      message: "metrics_store_ratings returned rows of an unexpected shape",
+    });
   });
 
   it("derives depth counts from the rounded shares", async () => {
@@ -370,7 +440,7 @@ describe("loadProductMetrics", () => {
     createAdminClientMock.mockReturnValue(client);
     await loadProductMetrics({ now: NOW });
     expect(createAdminClientMock).toHaveBeenCalledTimes(1);
-    expect(client.rpc).toHaveBeenCalledTimes(9);
+    expect(client.rpc).toHaveBeenCalledTimes(10);
   });
 
   it("defaults now to the current time", async () => {

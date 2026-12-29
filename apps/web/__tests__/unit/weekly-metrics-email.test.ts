@@ -15,6 +15,7 @@ function report(overrides: Partial<WeeklyReport> = {}): WeeklyReport {
       emptiedNotes: [],
       moreEmptiedNotes: 0,
       limits: [],
+      storeRatings: [],
       notes: [],
     },
     headlines: [
@@ -28,6 +29,35 @@ function report(overrides: Partial<WeeklyReport> = {}): WeeklyReport {
         previous: "2 of 4 (50%)",
       },
     ],
+    storeRatings: {
+      lines: [
+        {
+          label: "iOS",
+          status: "ok",
+          rating: "4.6",
+          ratingCount: "1,234",
+          change: "▲ 0.1",
+          newReviews: "3 (lowest 2★)",
+        },
+        {
+          label: "Android",
+          status: "stale",
+          rating: "4.2",
+          ratingCount: "56",
+          change: "▼ 0.2",
+          newReviews: "0",
+        },
+        {
+          label: "macOS",
+          status: "missing",
+          rating: "—",
+          ratingCount: "—",
+          change: "—",
+          newReviews: "—",
+        },
+      ],
+      notes: [],
+    },
     limits: {
       lines: [
         { label: "Database", level: "ok", detail: "100 MB of 500 MB", pct: "20%", stale: false },
@@ -59,6 +89,7 @@ const ATTENTION: WeeklyReport["needsAttention"] = {
   ],
   moreEmptiedNotes: 0,
   limits: [{ label: "Storage", level: "warn", detail: "768 MB of 1 GB", pct: "75%", stale: false }],
+  storeRatings: ["iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review"],
   notes: ["Couldn't check platform limits: boom"],
 };
 
@@ -67,14 +98,26 @@ describe("weeklyMetricsEmail", () => {
     expect(weeklyMetricsEmail(report()).subject).toBe("Drafto weekly metrics — 2026-W47");
   });
 
-  it("puts the sections in order: needs attention, headlines, limits, link", () => {
+  it("puts the sections in order: needs attention, headlines, store ratings, limits, link", () => {
     const { html, text } = weeklyMetricsEmail(report());
-    const order = ["Needs attention", "Headline numbers", "Platform limits", "/admin/stats"];
+    const order = [
+      "Needs attention",
+      "Headline numbers",
+      "App store ratings",
+      "Platform limits",
+      "/admin/stats",
+    ];
     const positions = order.map((s) => html.indexOf(s));
     expect(positions.every((p) => p >= 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
 
-    const textOrder = ["NEEDS ATTENTION", "HEADLINE NUMBERS", "PLATFORM LIMITS", "All metrics:"];
+    const textOrder = [
+      "NEEDS ATTENTION",
+      "HEADLINE NUMBERS",
+      "APP STORE RATINGS",
+      "PLATFORM LIMITS",
+      "All metrics:",
+    ];
     const textPositions = textOrder.map((s) => text.indexOf(s));
     expect(textPositions.every((p) => p >= 0)).toBe(true);
     expect([...textPositions].sort((a, b) => a - b)).toEqual(textPositions);
@@ -141,6 +184,55 @@ describe("weeklyMetricsEmail", () => {
     expect(text).toContain(
       "PLATFORM LIMITS\nNo limits reported.\nSupabase limits: not shown, see Needs attention.",
     );
+  });
+
+  it("shows each store's rating, count, change and new reviews, marking stale and missing ones", () => {
+    const { html, text } = weeklyMetricsEmail(report());
+    const section = html.slice(html.indexOf("App store ratings"), html.indexOf("Platform limits"));
+    for (const header of ["Store", "Rating", "Ratings", "Δ vs last week", "New reviews (7 d)"]) {
+      expect(section).toContain(`>${header}</th>`);
+    }
+    expect(section).toContain("text-align:right");
+    expect(section).toContain(">4.6</td>");
+    expect(section).toContain(">1,234</td>");
+    expect(section).toContain(">▲ 0.1</td>");
+    expect(section).toContain(">▼ 0.2</td>");
+    expect(section).toContain(">3 (lowest 2★)</td>");
+    expect(section).toMatch(/Android <span[^>]*>stale<\/span>/);
+    expect(section).toContain("No reading yet");
+    expect(text).toContain(
+      "- iOS: 4.6 (1,234 ratings), ▲ 0.1 vs last week, 3 (lowest 2★) new reviews (7 d)",
+    );
+    expect(text).toContain(
+      "- Android: 4.2 (56 ratings), ▼ 0.2 vs last week, 0 new reviews (7 d), stale",
+    );
+    expect(text).toContain("- macOS: No reading yet");
+  });
+
+  it("says why there are no store ratings when they couldn't be read or aren't set up", () => {
+    for (const note of [
+      "App store ratings couldn't be read: boom",
+      "Not set up yet: the Mac mini's weekly store-ratings job hasn't reported to this database.",
+    ]) {
+      const { html, text } = weeklyMetricsEmail(
+        report({ storeRatings: { lines: [], notes: [note] } }),
+      );
+      const section = html.slice(
+        html.indexOf("App store ratings"),
+        html.indexOf("Platform limits"),
+      );
+      expect(section).not.toContain("<table");
+      expect(section).toContain(note.replace(/'/g, "&#39;"));
+      expect(text).toContain(`APP STORE RATINGS\n${note}\n`);
+    }
+  });
+
+  it("lists store-rating attention lines under Needs attention", () => {
+    const { html, text } = weeklyMetricsEmail(report({ needsAttention: ATTENTION }));
+    const attention = html.slice(html.indexOf("Needs attention"), html.indexOf("Headline numbers"));
+    expect(attention).toContain("iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review");
+    expect(text).toContain("- iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review");
+    expect(text.indexOf("iOS rating dropped")).toBeLessThan(text.indexOf("HEADLINE NUMBERS"));
   });
 
   it("declares UTF-8 and keeps the layout's styles inside their attribute", () => {

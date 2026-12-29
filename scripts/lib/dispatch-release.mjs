@@ -297,6 +297,8 @@ const R = (prefix) => (a) => {
   return TRAIN_ROLLOUT_RE.test(r) && Number(r) > 0;
 };
 const lit = (s) => (a) => a === s;
+// The approved store texts, named by their sha256 (scripts/lib/store-texts.mjs).
+const TEXTS = (a) => /^texts:[0-9a-f]{64}$/.test(a);
 const oneOf = (prefix, values) => (a) => values.some((v) => a === `${prefix}${v}`);
 
 const APPLE_SUBMIT = [
@@ -306,17 +308,25 @@ const APPLE_SUBMIT = [
   lit("phased_release:true"),
 ];
 
-// [app dir, script, ...arg matchers]; `optional` matchers may follow, in order.
+// [app dir, script, ...arg matchers]; any of the `optional` matchers may follow,
+// each once and in order.
 const TRAIN_LANES = [
-  { app: "mobile", script: "release:promote:ios", args: [N("build_number:"), ...APPLE_SUBMIT] },
+  {
+    app: "mobile",
+    script: "release:promote:ios",
+    args: [N("build_number:"), ...APPLE_SUBMIT],
+    optional: [TEXTS],
+  },
   {
     app: "mobile",
     script: "release:promote:android",
     args: [N("version_code:"), R("rollout:"), lit("require_tag:true")],
-    optional: [lit("dry_run:true")],
+    optional: [TEXTS, lit("dry_run:true")],
   },
   { app: "mobile", script: "release:rollout:android", args: [N("version_code:"), R("rollout:")] },
   { app: "mobile", script: "release:halt:android", args: [N("version_code:")] },
+  { app: "mobile", script: "release:texts:ios", args: [] },
+  { app: "mobile", script: "release:texts:android", args: [] },
   { app: "mobile", script: "release:status:android", args: [] },
   { app: "mobile", script: "release:status:ios", args: [V("version:")] },
   {
@@ -324,7 +334,13 @@ const TRAIN_LANES = [
     script: "release:phased:ios",
     args: [oneOf("action:", ["pause", "resume"]), V("version:")],
   },
-  { app: "desktop", script: "release:promote", args: [N("build_number:"), ...APPLE_SUBMIT] },
+  {
+    app: "desktop",
+    script: "release:promote",
+    args: [N("build_number:"), ...APPLE_SUBMIT],
+    optional: [TEXTS],
+  },
+  { app: "desktop", script: "release:texts", args: [] },
   { app: "desktop", script: "release:status", args: [V("version:")] },
   {
     app: "desktop",
@@ -368,9 +384,12 @@ export function assertTrainStoreLane({ cwd, command, args } = {}) {
   spec.args.forEach((m, i) => {
     if (!m(rest[i])) refuse(`argument ${i + 1} (${rest[i]}) is not allowed`);
   });
-  rest.slice(spec.args.length).forEach((a, i) => {
-    if (!optional[i](a)) refuse(`optional argument ${a} is not allowed`);
-  });
+  let next = 0;
+  for (const a of rest.slice(spec.args.length)) {
+    while (next < optional.length && !optional[next](a)) next++;
+    if (next === optional.length) refuse(`optional argument ${a} is not allowed`);
+    next++;
+  }
   return { app, script };
 }
 

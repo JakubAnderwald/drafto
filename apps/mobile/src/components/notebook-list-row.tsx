@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { formatNoteCount } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { useNotebookNoteCount } from "@/hooks/use-notebook-note-count";
 import { useTheme } from "@/providers/theme-provider";
 import { colors, fontSizes, spacing } from "@/theme/tokens";
@@ -30,6 +31,7 @@ export function NotebookListRow({
   onLongPress,
 }: NotebookListRowProps) {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const count = useNotebookNoteCount(notebookId);
 
@@ -40,7 +42,7 @@ export function NotebookListRow({
       // The name is the label and the count its value, so VoiceOver and TalkBack read
       // "Project Ideas, 3 notes", and the label stays the bare name that tests select by.
       accessibilityLabel={name}
-      accessibilityValue={count === null ? undefined : { text: formatNoteCount(count) }}
+      accessibilityValue={count === null ? undefined : { text: formatNoteCount(count, i18n) }}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
       onPress={onPress}
       onLongPress={onLongPress}
@@ -51,7 +53,7 @@ export function NotebookListRow({
       </Text>
       {count !== null && (
         <Text testID="notebook-note-count" style={styles.count}>
-          {formatNoteCount(count)}
+          {formatNoteCount(count, i18n)}
         </Text>
       )}
     </Pressable>

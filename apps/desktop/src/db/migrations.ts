@@ -3,6 +3,15 @@ import { schemaMigrations, addColumns } from "@nozbe/watermelondb/Schema/migrati
 export const migrations = schemaMigrations({
   migrations: [
     {
+      toVersion: 4,
+      steps: [
+        addColumns({
+          table: "notes",
+          columns: [{ name: "content_text", type: "string", isOptional: true }],
+        }),
+      ],
+    },
+    {
       toVersion: 3,
       steps: [
         addColumns({

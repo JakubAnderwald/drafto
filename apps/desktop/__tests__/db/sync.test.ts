@@ -99,15 +99,73 @@ describe("syncDatabase", () => {
     it("ignores a dirty local record and the echo of its previous push", async () => {
       // The note was edited again after its last push. WatermelonDB keeps the
       // locally changed column, so the resolved record shows the local text.
-      const dirty = { ...LOCAL_NOTE, _status: "updated", _changed: "content", content: "[]" };
+      const dirty = {
+        ...LOCAL_NOTE,
+        _status: "updated",
+        _changed: "content",
+        content: "[]",
+        content_text: "",
+      };
       const echo = { ...LOCAL_NOTE, content: CONTENT_FROM_JSONB, updated_at: 2_000 };
-      const resolved = { ...echo, _status: "updated", _changed: "content", content: "[]" };
+      const resolved = {
+        ...echo,
+        _status: "updated",
+        _changed: "content",
+        content: "[]",
+        content_text: "",
+      };
       await expect(countFor([["notes", dirty, echo, resolved]])).resolves.toBe(0);
     });
 
     it("counts a title changed on another device", async () => {
       const remote = { ...LOCAL_NOTE, title: "Shopping", updated_at: 2_000 };
       await expect(countFor([["notes", LOCAL_NOTE, remote, remote]])).resolves.toBe(1);
+    });
+
+    it("re-derives content_text when this device's content wins the conflict", async () => {
+      // A bold toggle changes content but not the visible text, so only content is
+      // in _changed, and WatermelonDB's resolution took the remote content_text.
+      const BOLD =
+        '[{"type":"paragraph","content":[{"type":"text","text":"hi","styles":{"bold":true}}],"children":[]}]';
+      const dirty = {
+        ...LOCAL_NOTE,
+        _status: "updated",
+        _changed: "content",
+        content: BOLD,
+        content_text: "hi",
+      };
+      const remote = {
+        ...LOCAL_NOTE,
+        content: '[{"type":"text","text":"bye"}]',
+        content_text: "bye",
+        updated_at: 2_000,
+      };
+      const resolved = { ...remote, _status: "updated", _changed: "content", content: BOLD };
+      let returned: unknown;
+      mockSynchronize.mockImplementation(async (opts: Record<string, unknown>) => {
+        const resolver = opts.conflictResolver as (...args: Resolution) => unknown;
+        returned = resolver("notes", dirty, remote, resolved);
+      });
+      await syncDatabase(mockDb);
+      expect(returned).toEqual({ ...resolved, content_text: "hi" });
+    });
+
+    it("keeps the remote content_text when content didn't change locally", async () => {
+      const dirty = { ...LOCAL_NOTE, _status: "updated", _changed: "title", title: "Mine" };
+      const remote = {
+        ...LOCAL_NOTE,
+        content: '[{"type":"text","text":"bye"}]',
+        content_text: "bye",
+        updated_at: 2_000,
+      };
+      const resolved = { ...remote, _status: "updated", _changed: "title", title: "Mine" };
+      let returned: unknown;
+      mockSynchronize.mockImplementation(async (opts: Record<string, unknown>) => {
+        const resolver = opts.conflictResolver as (...args: Resolution) => unknown;
+        returned = resolver("notes", dirty, remote, resolved);
+      });
+      await syncDatabase(mockDb);
+      expect(returned).toBe(resolved);
     });
 
     it("never counts attachments", async () => {

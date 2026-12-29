@@ -1,6 +1,6 @@
 import React, { createRef } from "react";
 import { Platform, type TextInput } from "react-native";
-import { PASSWORD_VISIBILITY_LABELS } from "@drafto/shared";
+import { englishTranslator } from "@drafto/shared";
 
 import { render, fireEvent } from "../../../helpers/test-utils";
 import { PasswordInput } from "../../../../src/components/ui/password-input";
@@ -31,7 +31,7 @@ describe("PasswordInput", () => {
     const { getByTestId, getByLabelText, getByText } = renderField();
 
     expect(getByTestId("password-input").props.secureTextEntry).toBe(true);
-    expect(getByLabelText(PASSWORD_VISIBILITY_LABELS.show)).toBeTruthy();
+    expect(getByLabelText(englishTranslator.t("auth.showPassword"))).toBeTruthy();
     expect(getByText("eye-outline")).toBeTruthy();
   });
 
@@ -48,7 +48,7 @@ describe("PasswordInput", () => {
 
     fireEvent.press(getByLabelText("Show password"));
     expect(getByTestId("password-input").props.secureTextEntry).toBe(false);
-    expect(getByLabelText(PASSWORD_VISIBILITY_LABELS.hide)).toBeTruthy();
+    expect(getByLabelText(englishTranslator.t("auth.hidePassword"))).toBeTruthy();
     expect(getByText("eye-off-outline")).toBeTruthy();
 
     fireEvent.press(getByLabelText("Hide password"));

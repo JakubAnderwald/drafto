@@ -1,3 +1,5 @@
+import { englishTranslator, type Translator } from "../i18n/translator";
+
 /** The web route that permanently deletes the caller's own account. */
 export const ACCOUNT_DELETION_PATH = "/api/account";
 
@@ -122,15 +124,16 @@ function isSuccessBody(body: unknown): boolean {
 /** User-facing copy for every non-`ok` result, shared so all platforms say the same thing. */
 export function describeAccountDeletionFailure(
   result: Exclude<AccountDeletionResult, { status: "ok" }>,
+  i18n: Translator = englishTranslator,
 ): string {
   switch (result.status) {
     case "unauthorized":
-      return "Your session has expired. Sign out, sign back in, and try again.";
+      return i18n.t("account.deleteUnauthorized");
     case "last-admin":
-      return "You are the only admin. Make another user an admin before deleting your account.";
+      return i18n.t("account.deleteLastAdmin");
     case "network":
-      return "Couldn't reach Drafto. Check your connection and try again.";
+      return i18n.t("account.deleteNetwork");
     case "failed":
-      return "Something went wrong while deleting your account. Please try again.";
+      return i18n.t("account.deleteFailed");
   }
 }

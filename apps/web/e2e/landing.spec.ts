@@ -40,28 +40,34 @@ test.describe("Landing page (signed out)", () => {
     await expect(page).toHaveURL(/\/login$/);
   });
 
-  test("shows the App Store badges and no Google Play badge yet", async ({ page }) => {
+  test("shows the App Store, Mac App Store and Google Play badges", async ({ page }) => {
     await page.goto("/");
     const badges = page.getByRole("list", { name: "Get the app" });
     const appStoreUrl = "https://apps.apple.com/app/drafto/id6760675784";
+    const googlePlayUrl = "https://play.google.com/store/apps/details?id=eu.drafto.mobile";
 
-    for (const name of [
-      "Download Drafto on the App Store",
-      "Download Drafto on the Mac App Store",
+    for (const { name, href } of [
+      { name: "Download Drafto on the App Store", href: appStoreUrl },
+      { name: "Download Drafto on the Mac App Store", href: appStoreUrl },
+      { name: "Get Drafto on Google Play", href: googlePlayUrl },
     ]) {
       const badge = badges.getByRole("link", { name });
       await expect(badge).toBeVisible();
-      await expect(badge).toHaveAttribute("href", appStoreUrl);
-      // Exactly one of the two theme variants is shown, and its artwork loaded.
+      await expect(badge).toHaveAttribute("href", href);
+      // Exactly one image is shown (Apple's badges have two theme variants), and it loaded.
       const shown = badge.locator("img:visible");
       await expect(shown).toHaveCount(1);
       await expect
         .poll(() => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth))
         .toBeGreaterThan(0);
+      // The artwork keeps its proportions, and the link is as tall as the 40px badge.
+      const distortion = await shown.evaluate(
+        (img: HTMLImageElement) =>
+          img.clientWidth / img.clientHeight / (img.naturalWidth / img.naturalHeight),
+      );
+      expect(Math.abs(distortion - 1)).toBeLessThan(0.02);
+      expect((await badge.boundingBox())!.height).toBe(40);
     }
-    // GOOGLE_PLAY_PUBLIC is false until the Android app is live on Play; update this when it flips.
-    await expect(page.getByRole("link", { name: /Google Play/ })).toHaveCount(0);
-    await expect(page.locator('img[src*="google-play"]')).toHaveCount(0);
   });
 
   test("links the privacy policy and support page", async ({ page }) => {
@@ -88,13 +94,14 @@ test.describe("Landing page (signed out)", () => {
 test.describe("Landing page store badges on a phone (signed out)", () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
-  // 375px fits both badges on one line; 320px (the narrowest common phone) wraps them.
+  // 375px fits the two Apple badges on one line, with Google Play below; 320px (the narrowest
+  // common phone) puts each badge on its own line.
   for (const width of [375, 320]) {
     test(`stay centred and inside a ${width}px-wide screen`, async ({ page }) => {
       await page.setViewportSize({ width, height: 700 });
       await page.goto("/");
       const badges = page.getByRole("list", { name: "Get the app" }).getByRole("listitem");
-      await expect(badges).toHaveCount(2);
+      await expect(badges).toHaveCount(3);
 
       for (const badge of await badges.all()) {
         await expect(badge).toBeVisible();
@@ -120,7 +127,7 @@ test.describe("Landing page store badges on a phone (signed out)", () => {
       for (const { left, right } of lines.values()) {
         expect(Math.abs(left - (width - right))).toBeLessThanOrEqual(1);
       }
-      expect(lines.size).toBe(width === 320 ? 2 : 1);
+      expect(lines.size).toBe(width === 320 ? 3 : 2);
     });
   }
 });

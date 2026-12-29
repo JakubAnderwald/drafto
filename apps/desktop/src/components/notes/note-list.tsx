@@ -1,11 +1,12 @@
 import { useMemo, useState, useCallback } from "react";
 import { View, Text, Pressable, StyleSheet, ActivityIndicator, ScrollView } from "react-native";
 
-import { formatRelativeTime } from "@drafto/shared";
+import { DEFAULT_NOTE_TITLE, displayNoteTitle, formatRelativeTime } from "@drafto/shared";
 
 import { useAuth } from "@/providers/auth-provider";
 import { useNotes } from "@/hooks/use-notes";
 import { useRowDeleteAction } from "@/hooks/use-row-delete-action";
+import { useTranslation } from "@/hooks/use-translation";
 import { database, Note } from "@/db";
 import { generateId } from "@/lib/generate-id";
 import { colors, fontFamily, fontSizes, radii, spacing } from "@/theme/tokens";
@@ -24,6 +25,7 @@ interface NoteListProps {
 export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListProps) {
   const { notes, loading } = useNotes(notebookId);
   const { user } = useAuth();
+  const { t } = useTranslation();
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
 
@@ -38,8 +40,9 @@ export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListP
           n.remoteId = noteId;
           n.userId = user.id;
           n.notebookId = notebookId;
-          n.title = "Untitled";
+          n.title = DEFAULT_NOTE_TITLE;
           n.content = null;
+          n.contentText = null;
           n.isTrashed = false;
         });
       });
@@ -68,8 +71,8 @@ export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListP
       <View style={styles.container}>
         <EmptyState
           icon="📓"
-          title="Select a notebook"
-          subtitle="Choose a notebook from the sidebar to view its notes"
+          title={t("notebooks.select")}
+          subtitle={t("native.mac.selectNotebookHint")}
         />
       </View>
     );
@@ -78,10 +81,10 @@ export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListP
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>NOTES</Text>
+        <Text style={styles.headerTitle}>{t("notes.title").toUpperCase()}</Text>
         <IconButton
           onPress={handleCreateNote}
-          accessibilityLabel="New note"
+          accessibilityLabel={t("notes.new")}
           testID="new-note-button"
         >
           <PlusIcon size={16} color={semantic.fgMuted} />
@@ -93,7 +96,11 @@ export function NoteList({ notebookId, selectedNoteId, onSelectNote }: NoteListP
           <ActivityIndicator size="small" color={colors.primary[600]} />
         </View>
       ) : notes.length === 0 ? (
-        <EmptyState icon="📝" title="No notes yet" subtitle="Create your first note" />
+        <EmptyState
+          icon="📝"
+          title={t("native.notes.emptyTitle")}
+          subtitle={t("native.mac.createFirstNote")}
+        />
       ) : (
         <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
           {notes.map((note) => (
@@ -121,11 +128,14 @@ interface NoteRowProps {
 }
 
 function NoteRow({ note, isSelected, onSelect, onTrash, styles }: NoteRowProps) {
+  const i18n = useTranslation();
+  const deleteLabel = i18n.t("native.mac.deleteNote");
+  const title = displayNoteTitle(note.title, i18n);
   const [hovered, setHovered] = useState(false);
   // The × below is hover-only. A press also focuses the row, which then takes ⌫ / ⌦, and
   // VoiceOver lists a named delete action on it.
   const deleteAction = useRowDeleteAction({
-    label: "Delete note",
+    label: deleteLabel,
     onPress: onSelect,
     onDelete: onTrash,
     isSelected,
@@ -141,11 +151,11 @@ function NoteRow({ note, isSelected, onSelect, onTrash, styles }: NoteRowProps) 
       ]}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
-      accessibilityLabel={note.title || "Untitled"}
+      accessibilityLabel={title}
     >
       <View style={styles.noteItemRow}>
         <Text style={[styles.noteTitle, isSelected && styles.noteTitleSelected]} numberOfLines={1}>
-          {note.title || "Untitled"}
+          {title}
         </Text>
         <Pressable
           style={[styles.trashButton, !hovered && styles.trashButtonHidden]}
@@ -155,14 +165,14 @@ function NoteRow({ note, isSelected, onSelect, onTrash, styles }: NoteRowProps) 
           focusable={hovered}
           accessibilityElementsHidden={!hovered}
           importantForAccessibility={hovered ? "yes" : "no-hide-descendants"}
-          accessibilityLabel="Delete note"
+          accessibilityLabel={deleteLabel}
           accessibilityRole="button"
         >
           <Text style={styles.trashButtonText}>&times;</Text>
         </Pressable>
       </View>
       <Text style={[styles.noteDate, isSelected && styles.noteDateSelected]} numberOfLines={1}>
-        {formatRelativeTime(note.updatedAt)}
+        {formatRelativeTime(note.updatedAt, { i18n })}
       </Text>
     </Pressable>
   );

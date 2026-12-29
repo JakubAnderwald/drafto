@@ -6,19 +6,24 @@ import { BlockNoteView } from "@blocknote/mantine";
 import type { Block, BlockNoteEditor } from "@blocknote/core";
 import "@blocknote/mantine/style.css";
 import { useTheme } from "@/hooks/use-theme";
+import { useTranslation } from "@/hooks/use-translation";
 import {
   toAttachmentUrl,
   MAX_FILE_SIZE,
   BUCKET_NAME,
   FILE_TOO_LARGE_MESSAGE,
   FILE_EMPTY_MESSAGE,
+  storageFullMessage,
   storageQuotaErrorFromResponse,
   StorageQuotaError,
+  type Translator,
 } from "@drafto/shared";
 import { useAttachmentUrlResolver } from "@/components/editor/use-attachment-url-resolver";
 import { discardRefusedUploadBlock } from "@/components/editor/discard-refused-upload-block";
 import { useNoteAttachmentSizes } from "@/components/editor/use-note-attachment-sizes";
 import { AttachmentSizeStyles } from "@/components/editor/attachment-size-styles";
+import { useEditorDictionary } from "@/components/editor/use-editor-dictionary";
+import { describeApiError } from "@/lib/i18n/api-error-copy";
 import { createClient } from "@/lib/supabase/client";
 
 interface NoteEditorProps {
@@ -27,9 +32,22 @@ interface NoteEditorProps {
   onChange?: (content: Block[]) => void;
 }
 
+/**
+ * The banner text for a failed upload. The error itself stays in English: BlockNote rethrows it
+ * and Sentry's filters match on its message.
+ */
+function describeUploadError(err: Error, i18n: Translator): string {
+  if (err instanceof StorageQuotaError) {
+    return storageFullMessage(err.usage?.usedBytes, err.usage?.quotaBytes, i18n);
+  }
+  return describeApiError({ error: err.message }, i18n.t("editor.uploadFailed"), i18n);
+}
+
 export function NoteEditor({ noteId, initialContent, onChange }: NoteEditorProps) {
   const { resolvedTheme } = useTheme();
-  const [uploadError, setUploadError] = useState<string | null>(null);
+  const i18n = useTranslation();
+  const { t } = i18n;
+  const [uploadError, setUploadError] = useState<Error | null>(null);
   const { attachments, addAttachment } = useNoteAttachmentSizes(noteId);
   // uploadFile is handed to useCreateBlockNote before the editor exists, so it
   // reaches the editor through this ref.
@@ -108,7 +126,7 @@ export function NoteEditor({ noteId, initialContent, onChange }: NoteEditorProps
         });
         return toAttachmentUrl(data.file_path);
       } catch (err) {
-        setUploadError(err instanceof Error ? err.message : "Upload failed");
+        setUploadError(err instanceof Error ? err : new Error("Upload failed"));
         // A storage-full refusal is final: retrying from the same block can't
         // succeed. Take back the placeholder BlockNote made for the file, so the
         // banner above is the only message, but never a block that already has
@@ -126,10 +144,12 @@ export function NoteEditor({ noteId, initialContent, onChange }: NoteEditorProps
 
   const resolveFileUrl = useAttachmentUrlResolver();
 
+  const dictionary = useEditorDictionary(i18n.locale);
   const editor = useCreateBlockNote({
     initialContent: initialContent && initialContent.length > 0 ? initialContent : undefined,
     uploadFile,
     resolveFileUrl,
+    ...(dictionary && { dictionary }),
   });
 
   useEffect(() => {
@@ -145,14 +165,14 @@ export function NoteEditor({ noteId, initialContent, onChange }: NoteEditorProps
           data-testid="note-editor-upload-error"
           className="bg-error-bg text-error-text mx-4 mt-2 flex items-start justify-between gap-2 rounded-lg px-4 py-3 text-sm"
         >
-          <span>{uploadError}</span>
+          <span>{describeUploadError(uploadError, i18n)}</span>
           <button
             type="button"
             onClick={() => setUploadError(null)}
             className="underline"
-            aria-label="Dismiss error"
+            aria-label={t("editor.dismissError")}
           >
-            Dismiss
+            {t("common.dismiss")}
           </button>
         </div>
       )}

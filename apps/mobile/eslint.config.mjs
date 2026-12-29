@@ -30,6 +30,51 @@ const designSystemRestrictedSyntax = [
   },
 ];
 
+// Window-size guardrail (ADR-0119). `Dimensions.get()` is read once and never
+// follows a resize, and on iOS `Dimensions` can miss a window resize entirely
+// (an iPhone Duo folding or unfolding). Layout reads the window through
+// `useLayoutWidth` / `useReadableLayout` (src/hooks), which follow the
+// safe-area frame, or the frame itself (`useSafeAreaFrame`).
+const windowSizeRestrictedSyntax = [
+  {
+    selector: "CallExpression[callee.object.name='Dimensions'][callee.property.name='get']",
+    message:
+      "Don't read Dimensions.get() for layout: it misses window resizes (iPhone Duo fold/unfold, iPad multitasking). Use useLayoutWidth / useReadableLayout from @/hooks or useSafeAreaFrame. See ADR-0119.",
+  },
+];
+
+// Localization guardrail — see docs/features/localization.md. User-facing text belongs in the
+// shared catalogue, in English and Polish. Brand names, language names and message keys
+// ("native.sync.done") are not text.
+const TEXT =
+  "^(?!\\s*(?:Drafto|Google|Apple|English|Polski|[a-z]\\w*(?:\\.\\w+)+)\\s*$)[\\s\\S]*[A-Za-z]{2}";
+const TEXT_PROPS =
+  "/^(?:accessibilityLabel|accessibilityHint|title|subtitle|placeholder|label|errorText)$/";
+// The same words as object keys: screen options, option lists and alert buttons.
+const TEXT_KEYS =
+  "/^(?:title|headerTitle|headerBackTitle|tabBarLabel|label|accessibilityLabel|text)$/";
+const HARDCODED_TEXT_MESSAGE =
+  'Put user-facing text in the shared catalogue and show it with `t("…")` from `useTranslation()`. See docs/features/localization.md.';
+const TEXT_LITERAL = `:matches(Literal[value=/${TEXT}/], TemplateLiteral:has(> TemplateElement[value.raw=/${TEXT}/]))`;
+// A text on its own, or as a branch of `a ? "x" : "y"` / `a ?? "x"`.
+const TEXT_VALUES = [
+  `> ${TEXT_LITERAL}`,
+  `> :matches(ConditionalExpression, LogicalExpression) > ${TEXT_LITERAL}`,
+];
+
+const localizationRestrictedSyntax = [
+  `JSXText[value=/${TEXT}/]`,
+  `JSXAttribute[name.name=${TEXT_PROPS}] > Literal[value=/${TEXT}/]`,
+  ...TEXT_VALUES.flatMap((value) => [
+    `:matches(JSXElement, JSXFragment) > JSXExpressionContainer ${value}`,
+    `JSXAttribute[name.name=${TEXT_PROPS}] > JSXExpressionContainer ${value}`,
+    `Property[key.name=${TEXT_KEYS}] ${value}`,
+    `CallExpression[callee.object.name='Alert'][callee.property.name='alert'] ${value}`,
+  ]),
+  // The second argument is the toast's kind.
+  `CallExpression[callee.name='showToast'] > ${TEXT_LITERAL}:first-child`,
+].map((selector) => ({ selector, message: HARDCODED_TEXT_MESSAGE }));
+
 /** @type {import("eslint").Linter.Config[]} */
 const eslintConfig = [
   ...expoFlat,
@@ -42,7 +87,23 @@ const eslintConfig = [
     // to avoid false positives on mock values and build config.
     files: ["src/**/*.{ts,tsx}", "app/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"],
     rules: {
-      "no-restricted-syntax": ["error", ...designSystemRestrictedSyntax],
+      "no-restricted-syntax": [
+        "error",
+        ...designSystemRestrictedSyntax,
+        ...windowSizeRestrictedSyntax,
+        ...localizationRestrictedSyntax,
+      ],
+    },
+  },
+  {
+    // Its labels name timing marks in the log; nobody sees them in the app.
+    files: ["src/lib/performance.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...designSystemRestrictedSyntax,
+        ...windowSizeRestrictedSyntax,
+      ],
     },
   },
 ];

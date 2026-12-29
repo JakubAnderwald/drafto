@@ -8,6 +8,11 @@ import {
 } from "@/lib/metrics/format";
 import { hostedResourceLabel } from "@/lib/metrics/hosted-usage-readout";
 import type { NeedsAttention } from "@/lib/metrics/needs-attention";
+import {
+  storeRatingAttentionLine,
+  storeRatingProblemLine,
+  storeRatingViews,
+} from "@/lib/metrics/store-ratings";
 import { MetricsSection } from "@/app/(app)/admin/stats/metrics-section";
 import { MetricsTable } from "@/app/(app)/admin/stats/metrics-table";
 import { LIMIT_LEVEL_BADGE } from "@/app/(app)/admin/stats/limit-level";
@@ -21,13 +26,22 @@ export function NeedsAttentionSection({
   needsAttention,
   emptiedNotesDays,
 }: NeedsAttentionSectionProps) {
-  const { emptiedNotes, limits, hostedLimits, readoutStaleSince, unchecked, isClear } =
-    needsAttention;
+  const {
+    emptiedNotes,
+    limits,
+    hostedLimits,
+    storeRatings,
+    storeRatingProblems,
+    readoutStaleSince,
+    unchecked,
+    isClear,
+  } = needsAttention;
+  const storeRatingViewList = storeRatingViews(storeRatings);
   return (
     <MetricsSection
       id="needs-attention"
       title="Needs attention"
-      caption={`Is Drafto losing people's work, or close to a free-tier limit? Notes one save emptied in the last ${emptiedNotesDays} days, and platform limits from 70%.`}
+      caption={`Is Drafto losing people's work, or close to a free-tier limit? Notes one save emptied in the last ${emptiedNotesDays} days, platform limits from 70%, and store ratings that dropped, got a 1★ or 2★ review, or couldn't be read.`}
       tone={isClear ? "default" : "warning"}
     >
       {isClear ? <p className="text-fg text-sm">Nothing needs attention</p> : null}
@@ -75,6 +89,23 @@ export function NeedsAttentionSection({
               <Badge variant={LIMIT_LEVEL_BADGE[h.level]}>{h.level}</Badge>
               {hostedResourceLabel(h.resource)}: {formatHostedAmount(h.used, h.unit)} of{" "}
               {formatHostedAmount(h.limit_value, h.unit)} ({formatPct(h.pct)})
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {storeRatings.length + storeRatingProblems.length > 0 ? (
+        <ul className="space-y-1 text-sm" data-testid="attention-store-ratings">
+          {storeRatings.map((row) => {
+            const view = storeRatingViewList.find((v) => v.store === row.store);
+            return view ? (
+              <li key={row.store} className="text-fg">
+                {storeRatingAttentionLine(view, row)}
+              </li>
+            ) : null;
+          })}
+          {storeRatingProblems.map((problem) => (
+            <li key={`problem-${problem.store}`} className="text-fg">
+              {storeRatingProblemLine(problem)}
             </li>
           ))}
         </ul>

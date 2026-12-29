@@ -1,13 +1,14 @@
 import React from "react";
 import * as ReactNative from "react-native";
-import { KeyboardAvoidingView, StyleSheet } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { StyleSheet } from "react-native";
+import { useSafeAreaFrame, useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { render } from "../helpers/test-utils";
+import { render, fireEvent } from "../helpers/test-utils";
 import EditorScreen from "../../app/notes/[id]";
+import { OffsetAwareKeyboardAvoidingView } from "@/components/layout/offset-aware-keyboard-avoiding-view";
 import { AttachmentPicker } from "@/components/editor/attachment-picker";
 import { OfflineBannerHeightContext } from "@/hooks/use-offline-banner-height";
-import { semanticDark, semanticLight } from "@/theme/tokens";
+import { layout, semanticDark, semanticLight } from "@/theme/tokens";
 
 // Layout of the editor screen: the header, the keyboard handling and the
 // toolbar theme (App Review recording, 2:04–2:15). Kept apart from
@@ -95,6 +96,7 @@ jest.mock("@/hooks/use-auto-save", () => ({
 }));
 
 const mockedInsets = jest.mocked(useSafeAreaInsets);
+const mockedFrame = jest.mocked(useSafeAreaFrame);
 
 type BridgeOptions = {
   avoidIosKeyboard: boolean;
@@ -185,7 +187,7 @@ describe("EditorScreen layout", () => {
     loadNote();
     const { UNSAFE_getByType } = render(<EditorScreen />);
 
-    const kav = UNSAFE_getByType(KeyboardAvoidingView);
+    const kav = UNSAFE_getByType(OffsetAwareKeyboardAvoidingView);
     expect(kav.props.keyboardVerticalOffset).toBe(MOCK_HEADER_HEIGHT);
   });
 
@@ -201,7 +203,7 @@ describe("EditorScreen layout", () => {
       );
 
       // Without it the toolbar and attachment row sat behind the keyboard by the banner's height.
-      const kav = UNSAFE_getByType(KeyboardAvoidingView);
+      const kav = UNSAFE_getByType(OffsetAwareKeyboardAvoidingView);
       expect(kav.props.keyboardVerticalOffset).toBe(MOCK_HEADER_HEIGHT + 28);
     } finally {
       Object.defineProperty(ReactNative.Platform, "OS", { value: originalOS, configurable: true });
@@ -218,7 +220,7 @@ describe("EditorScreen layout", () => {
       loadNote();
       const { UNSAFE_getByType } = render(<EditorScreen />);
 
-      expect(UNSAFE_getByType(KeyboardAvoidingView).props.behavior).toBe(behavior);
+      expect(UNSAFE_getByType(OffsetAwareKeyboardAvoidingView).props.behavior).toBe(behavior);
     } finally {
       Object.defineProperty(ReactNative.Platform, "OS", { value: originalOS, configurable: true });
     }
@@ -251,5 +253,61 @@ describe("EditorScreen layout", () => {
 
     const style = StyleSheet.flatten(getByTestId("editor-bottom-inset").props.style);
     expect(style.height).toBe(0);
+  });
+
+  describe("wide window (iPad, iPhone Duo unfolded; ADR-0119)", () => {
+    afterEach(() => {
+      mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: 844 }));
+    });
+
+    it("keeps the title full width on a phone", () => {
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width: 466, height: 678 });
+      loadNote();
+      const { getByTestId } = render(<EditorScreen />);
+
+      const style = StyleSheet.flatten(getByTestId("editor-title-column").props.style);
+      expect(style.maxWidth).toBeUndefined();
+    });
+
+    it("holds the title in the body's centred column", () => {
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width: 951, height: 669 });
+      loadNote();
+      const { getByTestId } = render(<EditorScreen />);
+
+      const style = StyleSheet.flatten(getByTestId("editor-title-column").props.style);
+      expect(style).toEqual(
+        expect.objectContaining({ maxWidth: layout.readableMaxWidth, alignSelf: "center" }),
+      );
+    });
+
+    it("re-flows a fold and an unfold without remounting the title or the editor", () => {
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width: 669, height: 951 });
+      loadNote();
+      const { getByPlaceholderText, getByTestId, rerender } = render(<EditorScreen />);
+      const titleInput = getByPlaceholderText("Untitled");
+      fireEvent.changeText(titleInput, "Shopping list, unsaved");
+      const editorsBefore = mockUseEditorBridge.mock.calls.length;
+
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width: 466, height: 678 });
+      rerender(<EditorScreen />);
+      expect(StyleSheet.flatten(getByTestId("editor-title-column").props.style).maxWidth).toBe(
+        undefined,
+      );
+      mockedFrame.mockReturnValue({ x: 0, y: 0, width: 669, height: 951 });
+      rerender(<EditorScreen />);
+
+      // The same title field, still holding the unsaved text: nothing remounted.
+      expect(getByPlaceholderText("Untitled")).toBe(titleInput);
+      expect(getByPlaceholderText("Untitled").props.value).toBe("Shopping list, unsaved");
+      // The editor bridge re-rendered but was never rebuilt with fresh content.
+      const later = mockUseEditorBridge.mock.calls.slice(editorsBefore) as [
+        { initialContent: unknown },
+      ][];
+      for (const [options] of later) {
+        expect(options.initialContent).toEqual(
+          (mockUseEditorBridge.mock.calls[0][0] as { initialContent: unknown }).initialContent,
+        );
+      }
+    });
   });
 });

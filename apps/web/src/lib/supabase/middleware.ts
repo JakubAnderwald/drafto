@@ -1,10 +1,15 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { env } from "@/env";
+import type { Locale } from "@drafto/shared";
+import { LOCALE_HEADER, preferredLocale } from "@/lib/i18n/config";
+import { PUBLIC_PAGES, publicPageAt, publicPath } from "@/lib/i18n/public-pages";
 import type { Database } from "@/lib/supabase/database.types";
 import { getVerifiedSessionUser } from "@/lib/supabase/session-claims";
 import { reportError } from "@/lib/report-error";
 
+// The Polish addresses of the public pages aren't listed here: `PUBLIC_PAGES`
+// (`src/lib/i18n/public-pages.ts`) makes them public.
 const PUBLIC_ROUTES = [
   "/login",
   "/signup",
@@ -47,11 +52,112 @@ const PUBLIC_ROUTES = [
   "/.well-known/mcptry-verify.txt",
 ];
 
+// Where a signed-out page request is sent to `/login` (ADR-0123). Any other path that isn't
+// public gets a 404, so a new page behind the session gate must be listed here:
+// `__tests__/unit/middleware-app-routes.test.ts` fails until it is.
+const SIGN_IN_ROUTES = [
+  "/admin",
+  "/settings",
+  "/design-system",
+  "/sentry-example-page",
+  "/waiting-for-approval",
+  // No page on the web: the mobile app claims these paths as Universal Links and App Links
+  // (`public/.well-known/apple-app-site-association`, `intentFilters` in
+  // `apps/mobile/app.config.ts`). Without the app installed, such a link opens in the browser.
+  "/notebooks",
+  "/notes",
+];
+
 // Where signed-out `/` is rewritten to (`src/app/welcome/page.tsx`).
-const LANDING_PAGE_PATH = "/welcome";
+const LANDING_PAGE_PATH = PUBLIC_PAGES.home.route;
+
+function matchesRoute(routes: string[], pathname: string): boolean {
+  return routes.some((route) => pathname === route || pathname.startsWith(route + "/"));
+}
 
 function isPublicRoute(pathname: string): boolean {
-  return PUBLIC_ROUTES.some((route) => pathname === route || pathname.startsWith(route + "/"));
+  return matchesRoute(PUBLIC_ROUTES, pathname);
+}
+
+// A signed-out request for this path has somewhere to sign in for: a page behind the session
+// gate, or any `/api/*` URL (a `fetch()` gets its 401, a navigation its redirect).
+function leadsToSignIn(pathname: string): boolean {
+  return pathname.startsWith("/api/") || matchesRoute(SIGN_IN_ROUTES, pathname);
+}
+
+// The 404 page's texts. They stay out of the shared catalogue, which would add every text in the
+// app to the middleware bundle.
+const NOT_FOUND_COPY: Record<Locale, { title: string; link: string }> = {
+  en: { title: "Page not found", link: "Go to Drafto" },
+  pl: { title: "Nie znaleziono strony", link: "Przejdź do Drafto" },
+};
+
+// No script and no style, so the page needs nothing from the CSP `middleware.ts` puts on it.
+function notFoundHtml(locale: Locale): string {
+  const { title, link } = NOT_FOUND_COPY[locale];
+  return (
+    `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">` +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    `<meta name="robots" content="noindex"><title>${title} | Drafto</title></head>` +
+    `<body><h1>${title}</h1><p><a href="${publicPath("home", locale)}">${link}</a></p></body></html>`
+  );
+}
+
+// What a response depends on when it follows the visitor's language.
+const LANGUAGE_VARY = "Accept-Language, Cookie";
+
+// The answer to a signed-out request for a path that is neither public nor behind the session
+// gate. Scanners and crawlers ask for `/wp-admin/…`, `/llms.txt` and the like around the clock.
+// Answering here costs one middleware run. A redirect to `/login` would add a second run and a
+// render of the login page, and each bills Vercel Active CPU (ADR-0123).
+function notFound(locale: Locale): NextResponse {
+  return new NextResponse(notFoundHtml(locale), {
+    status: 404,
+    headers: { "content-type": "text/html; charset=utf-8", vary: LANGUAGE_VARY },
+  });
+}
+
+// Sends a visitor who prefers Polish from a public page's English address to its Polish one, or
+// returns null when the request should be answered where it is. Temporary (307) and never cached,
+// because it depends on who asks. A request without `Accept-Language`, such as a crawler's, reads
+// as English. There is no redirect the other way, so a shared Polish link always works (ADR-0127).
+function polishRedirect(request: NextRequest): NextResponse | null {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const address = publicPageAt(request.nextUrl.pathname);
+  if (address?.locale !== "en" || preferredLocale(request.headers) !== "pl") return null;
+
+  const url = request.nextUrl.clone();
+  url.pathname = publicPath(address.page, "pl");
+  return NextResponse.redirect(url, {
+    headers: { "cache-control": "private, no-store", vary: LANGUAGE_VARY },
+  });
+}
+
+// Renders another route at the requested URL. Unlike `next()`, a bare `rewrite()` forwards no
+// request headers, so they are passed explicitly: the page needs the CSP nonce `middleware.ts`
+// put on them, and the language of its address.
+function rewriteTo(request: NextRequest, route: string): NextResponse {
+  const url = request.nextUrl.clone();
+  url.pathname = route;
+  return NextResponse.rewrite(url, { request: { headers: request.headers } });
+}
+
+type PendingCookie = { name: string; value: string; options?: Record<string, unknown> };
+
+// Puts the cookie changes a session lookup queued, and the no-cache headers Supabase sends with
+// them, on a response built in place of the pass-through one that would have carried them.
+function applySessionChanges(
+  response: NextResponse,
+  cookies: PendingCookie[],
+  headers: Record<string, string>,
+): NextResponse {
+  for (const { name, value, options } of cookies) {
+    response.cookies.set(name, value, options);
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    response.headers.set(name, value);
+  }
+  return response;
 }
 
 // @supabase/ssr names its cookies `sb-<project ref>-auth-token` (chunked as `.0`, `.1`…, plus
@@ -104,8 +210,7 @@ export async function updateSession(request: NextRequest) {
 
   // Track cookies set by Supabase SSR so we can re-apply them
   // if we replace supabaseResponse later (e.g., to inject auth headers).
-  let pendingCookies: Array<{ name: string; value: string; options?: Record<string, unknown> }> =
-    [];
+  let pendingCookies: PendingCookie[] = [];
   // The no-cache headers Supabase sends with any auth-cookie write, so a cache never stores a
   // response that sets someone's session.
   let pendingHeaders: Record<string, string> = {};
@@ -153,35 +258,40 @@ export async function updateSession(request: NextRequest) {
   // reads as signed out.
   const user = supabase ? await getVerifiedSessionUser(supabase.auth) : null;
 
+  // A public page's Polish address: Polish for everyone, signed in or not.
+  const address = publicPageAt(pathname);
+  if (address?.locale === "pl") {
+    request.headers.set(LOCALE_HEADER, address.locale);
+    const page = rewriteTo(request, PUBLIC_PAGES[address.page].route);
+    return applySessionChanges(page, pendingCookies, pendingHeaders);
+  }
+
   // Public routes: allow access regardless of auth state
   if (isPublicRoute(pathname)) {
+    const redirect = polishRedirect(request);
+    if (redirect) return applySessionChanges(redirect, pendingCookies, pendingHeaders);
     return supabaseResponse;
   }
 
   // Signed-out `/` is the public landing page; signed-in users get the app at the same URL.
   // A rewrite keeps the URL and answers 200. The old 307 to /login made Google index the login
   // form under `/` and ignore /login's own canonical. When the session lookup cleared a stale
-  // cookie, Supabase's no-cache headers go with it. Unlike `next()`, a bare `rewrite()` forwards
-  // no request headers, so they are passed explicitly: the page renders with the CSP nonce
-  // `middleware.ts` put on them.
+  // cookie, Supabase's no-cache headers go with it.
   if (!user && pathname === "/") {
-    const landingUrl = request.nextUrl.clone();
-    landingUrl.pathname = LANDING_PAGE_PATH;
-    const landingResponse = NextResponse.rewrite(landingUrl, {
-      request: { headers: request.headers },
-    });
-    for (const { name, value, options } of pendingCookies) {
-      landingResponse.cookies.set(name, value, options);
-    }
-    for (const [name, value] of Object.entries(pendingHeaders)) {
-      landingResponse.headers.set(name, value);
-    }
-    return landingResponse;
+    const landingResponse = polishRedirect(request) ?? rewriteTo(request, LANDING_PAGE_PATH);
+    return applySessionChanges(landingResponse, pendingCookies, pendingHeaders);
   }
 
-  // No user: an API call gets 401, a page goes to login. (A user implies a client; the check just
-  // narrows the type.)
+  // No user: an API call gets 401, a page behind the session gate goes to login, and any other
+  // path isn't ours. (A user implies a client; the check just narrows the type.)
   if (!user || !supabase) {
+    if (!leadsToSignIn(pathname)) {
+      // The 404 is the last answer the browser gets for this path. A stale cookie the session
+      // lookup cleared is cleared with it, or each later request for such a path retries the
+      // refresh.
+      const locale = pathname.startsWith("/pl/") ? "pl" : preferredLocale(request.headers);
+      return applySessionChanges(notFound(locale), pendingCookies, pendingHeaders);
+    }
     return denyRequest(request, UNAUTHORIZED, "/login");
   }
 

@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
-import { Platform, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { Platform, type LayoutChangeEvent } from "react-native";
+import { useSafeAreaFrame } from "react-native-safe-area-context";
 
 /**
  * The `keyboardVerticalOffset` for a KeyboardAvoidingView that reaches the
@@ -20,11 +21,16 @@ import { Platform, useWindowDimensions, type LayoutChangeEvent } from "react-nat
  * window bottom, so there the attachment row sits that much above the keyboard
  * instead of directly on it (still fully visible; before, it was behind it).
  *
+ * The window height comes from the safe-area frame, the root view's native
+ * layout, not from `useWindowDimensions`: `Dimensions` can miss a window
+ * resize such as an iPhone Duo folding or unfolding (ADR-0119), which would
+ * leave the offset at the old display's height.
+ *
  * Android has no sheets, so it keeps `fallback` (the header height), as does
  * iOS until the first layout.
  */
 export function useKeyboardVerticalOffset(fallback: number) {
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight } = useSafeAreaFrame();
   const [viewHeight, setViewHeight] = useState<number | null>(null);
 
   const onLayout = useCallback((event: LayoutChangeEvent) => {

@@ -93,3 +93,17 @@ export function formatAge(iso: string, now: string): string {
   if (days <= 0) return "today";
   return days === 1 ? "1 day ago" : `${days} days ago`;
 }
+
+/** An app store's average rating to one decimal, "4.6", or "—" for none. */
+export function formatRating(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return NOT_AVAILABLE;
+  return value.toFixed(1);
+}
+
+/** A week's change in a store rating: "▲ 0.1", "▼ 0.2", "0.0" when it rounds to zero, or "—". */
+export function formatRatingChange(change: number | null): string {
+  if (change === null || !Number.isFinite(change)) return NOT_AVAILABLE;
+  const rounded = Math.round(Math.abs(change) * 10) / 10;
+  if (rounded === 0) return "0.0";
+  return `${change > 0 ? "▲" : "▼"} ${rounded.toFixed(1)}`;
+}

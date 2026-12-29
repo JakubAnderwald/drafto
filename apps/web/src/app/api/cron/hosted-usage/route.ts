@@ -1,7 +1,7 @@
-import { timingSafeEqual } from "node:crypto";
 import * as Sentry from "@sentry/nextjs";
 import type { NextRequest } from "next/server";
 import { errorResponse, successResponse } from "@/lib/api/utils";
+import { hasBearerSecret } from "@/lib/cron/has-bearer-secret";
 import { hostedUsageReadoutSchema, toSnapshotRows } from "@/lib/metrics/hosted-usage-readout";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { env } from "@/env";
@@ -16,12 +16,6 @@ import { env } from "@/env";
  * `/api/cron` is a public route: the middleware verifies no session here, so the
  * secret is the only way in.
  */
-function hasReadoutSecret(request: NextRequest, secret: string): boolean {
-  const actual = Buffer.from(request.headers.get("authorization") ?? "");
-  const expected = Buffer.from(`Bearer ${secret}`);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
 export async function POST(request: NextRequest) {
   const secret = env.HOSTED_USAGE_SECRET;
   if (!secret) {
@@ -31,7 +25,7 @@ export async function POST(request: NextRequest) {
     );
     return errorResponse("Hosted usage is not configured", 500);
   }
-  if (!hasReadoutSecret(request, secret)) return errorResponse("Unauthorized", 401);
+  if (!hasBearerSecret(request, secret)) return errorResponse("Unauthorized", 401);
 
   let body: unknown;
   try {

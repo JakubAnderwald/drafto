@@ -42,3 +42,13 @@ assert_png_size() {
   echo "Error: $file is ${w}x${h}, expected one of: $*" >&2
   exit 1
 }
+
+# Exits if the PNG at $1 has an alpha channel. App Store Connect refuses
+# screenshots with transparency.
+assert_png_opaque() {
+  local file=$1
+  if [ "$(sips -g hasAlpha "$file" | awk '/hasAlpha/ { print $2 }')" = "yes" ]; then
+    echo "Error: $file has an alpha channel; App Store Connect refuses it." >&2
+    exit 1
+  fi
+}

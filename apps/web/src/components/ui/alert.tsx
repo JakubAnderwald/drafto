@@ -1,4 +1,7 @@
+"use client";
+
 import { type HTMLAttributes, type ReactNode } from "react";
+import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 
 export interface AlertAction {
@@ -20,6 +23,7 @@ const buttonStyles =
 // An inline error message: the same look as the editor's upload error and the auth forms'
 // errors, with an optional action and Dismiss button.
 export function Alert({ children, onDismiss, action, className, ...props }: AlertProps) {
+  const { t } = useTranslation();
   return (
     <div
       role="alert"
@@ -37,7 +41,7 @@ export function Alert({ children, onDismiss, action, className, ...props }: Aler
       )}
       {onDismiss && (
         <button type="button" className={buttonStyles} onClick={onDismiss}>
-          Dismiss
+          {t("common.dismiss")}
         </button>
       )}
     </div>

@@ -1,3 +1,4 @@
+import { get } from "node:http";
 import { expect, test } from "@playwright/test";
 
 /**
@@ -25,6 +26,8 @@ test.describe("Search engine and app-link files (signed out)", () => {
     const body = await response.text();
     expect(body).toContain("<loc>https://drafto.eu/</loc>");
     expect(body).toContain("<loc>https://drafto.eu/signup</loc>");
+    expect(body).toContain("<loc>https://drafto.eu/pl/rejestracja</loc>");
+    expect(body).toContain('hreflang="pl" href="https://drafto.eu/pl/rejestracja"');
     expect(body).not.toContain("<loc>https://drafto.eu/login</loc>");
   });
 
@@ -57,6 +60,40 @@ test.describe("Search engine and app-link files (signed out)", () => {
       "href",
       "https://drafto.eu/signup",
     );
+  });
+
+  test("a public page names both of its languages, and each is served as its own page", async ({
+    page,
+  }) => {
+    for (const [path, lang, canonical] of [
+      ["/support", "en", "https://drafto.eu/support"],
+      ["/pl/pomoc", "pl", "https://drafto.eu/pl/pomoc"],
+    ]) {
+      const response = await page.goto(path);
+      expect(response?.status()).toBe(200);
+      expect(await response?.text()).toContain(`<html lang="${lang}"`);
+      const alternate = (hreflang: string) =>
+        page.locator(`link[rel="alternate"][hreflang="${hreflang}"]`);
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", canonical);
+      await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", canonical);
+      await expect(alternate("en")).toHaveAttribute("href", "https://drafto.eu/support");
+      await expect(alternate("pl")).toHaveAttribute("href", "https://drafto.eu/pl/pomoc");
+      await expect(alternate("x-default")).toHaveAttribute("href", "https://drafto.eu/support");
+    }
+  });
+
+  test("a crawler without Accept-Language gets every address directly", async () => {
+    // fetch() and Playwright's request add `Accept-Language`; node:http sends only what it is given.
+    const paths = ["/", "/signup", "/privacy", "/support", "/account/delete", "/pl"];
+    for (const path of [...paths, "/pl/rejestracja", "/pl/polityka-prywatnosci"]) {
+      const status = await new Promise((resolve, reject) => {
+        get(`http://localhost:3000${path}`, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        }).on("error", reject);
+      });
+      expect(status, path).toBe(200);
+    }
   });
 
   // Google folded the thin login form into `/` despite its self-canonical (ADR-0059).

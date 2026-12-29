@@ -1,15 +1,15 @@
 import React from "react";
-import { describeAccountDeletionFailure, type AccountDeletionResult } from "@drafto/shared";
+import { englishNativeTranslator } from "@drafto/shared/i18n/native";
+import {
+  appleDeletionNotice,
+  describeAccountDeletionFailure,
+  type AccountDeletionResult,
+} from "@drafto/shared";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
-import {
-  DeleteAccountPanel,
-  DELETE_ACCOUNT_APPLE_NOTICE,
-  DELETE_ACCOUNT_APPLE_WAITING,
-  DELETE_ACCOUNT_OFFLINE_NOTE,
-  DELETE_ACCOUNT_PROMPT,
-  DELETE_ACCOUNT_WARNING,
-} from "@/components/sidebar/delete-account-panel";
+import { DeleteAccountPanel } from "@/components/sidebar/delete-account-panel";
+
+const { t } = englishNativeTranslator;
 
 const mockAppleState = { required: false, userId: "user-123" as string | null };
 jest.mock("@/hooks/use-apple-deletion-confirmation", () => ({
@@ -59,7 +59,7 @@ describe("DeleteAccountPanel", () => {
   it("shows no Apple notice and calls onConfirm without a grant for a non-Apple user", async () => {
     const { getByTestId, queryByText, onConfirm } = renderPanel();
 
-    expect(queryByText(DELETE_ACCOUNT_APPLE_NOTICE)).toBeNull();
+    expect(queryByText(appleDeletionNotice("browser"))).toBeNull();
     fireEvent.changeText(getByTestId("delete-account-input"), "DELETE");
     await act(async () => {
       fireEvent.press(getByTestId("delete-account-confirm"));
@@ -88,14 +88,14 @@ describe("DeleteAccountPanel", () => {
     it("explains the browser step before the user starts", () => {
       const { getByText } = renderPanel();
 
-      expect(getByText(DELETE_ACCOUNT_APPLE_NOTICE)).toBeTruthy();
+      expect(getByText(appleDeletionNotice("browser"))).toBeTruthy();
       expect(mockStartAppleConfirmation).not.toHaveBeenCalled();
     });
 
     it("waits for Apple, then deletes with the grant for the user who started", async () => {
       const { getByText, onConfirm, resolve } = await startDeletion();
 
-      expect(getByText(DELETE_ACCOUNT_APPLE_WAITING)).toBeTruthy();
+      expect(getByText(t("native.mac.appleWaiting"))).toBeTruthy();
       expect(onConfirm).not.toHaveBeenCalled();
 
       const grant = { authorizationCode: "apple-code", clientId: "eu.drafto.web.auth" };
@@ -131,7 +131,7 @@ describe("DeleteAccountPanel", () => {
       expect(skip).toHaveBeenCalled();
       expect(onConfirm).not.toHaveBeenCalled();
       expect(onCancel).not.toHaveBeenCalled();
-      expect(queryByText(DELETE_ACCOUNT_APPLE_WAITING)).toBeNull();
+      expect(queryByText(t("native.mac.appleWaiting"))).toBeNull();
       expect(isDisabled(getByTestId("delete-account-confirm"))).toBe(false);
     });
 
@@ -202,9 +202,9 @@ describe("DeleteAccountPanel", () => {
   it("warns about what is deleted and prompts for DELETE", () => {
     const { getByText, getByLabelText } = renderPanel();
 
-    expect(getByText(DELETE_ACCOUNT_WARNING)).toBeTruthy();
-    expect(getByText(DELETE_ACCOUNT_PROMPT)).toBeTruthy();
-    expect(getByLabelText(DELETE_ACCOUNT_PROMPT)).toBeTruthy();
+    expect(getByText(t("account.deleteWarning"))).toBeTruthy();
+    expect(getByText("Type DELETE to confirm")).toBeTruthy();
+    expect(getByLabelText("Type DELETE to confirm")).toBeTruthy();
   });
 
   it.each(["", "delete", "Delete", "DELET", "DELETE NOW"])(
@@ -239,7 +239,7 @@ describe("DeleteAccountPanel", () => {
   it("cancels on Escape", () => {
     const { getByTestId, onCancel } = renderPanel();
 
-    fireEvent(getByTestId("delete-account-input"), "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(getByTestId("delete-account-input"), "keyPress", { nativeEvent: { key: "Escape" } });
 
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
@@ -297,7 +297,7 @@ describe("DeleteAccountPanel", () => {
 
     fireEvent.changeText(getByTestId("delete-account-input"), "DELETE");
 
-    expect(getByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeTruthy();
+    expect(getByText(t("native.settings.deleteOffline"))).toBeTruthy();
     expect(isDisabled(getByTestId("delete-account-confirm"))).toBe(true);
     fireEvent.press(getByTestId("delete-account-confirm"));
     expect(onConfirm).not.toHaveBeenCalled();
@@ -306,7 +306,7 @@ describe("DeleteAccountPanel", () => {
   it("does not show the offline note while online", () => {
     const { queryByText } = renderPanel();
 
-    expect(queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(queryByText(t("native.settings.deleteOffline"))).toBeNull();
   });
 
   it("disables both buttons and blocks a second request while pending", async () => {
@@ -327,7 +327,7 @@ describe("DeleteAccountPanel", () => {
 
     fireEvent.press(getByTestId("delete-account-confirm"));
     fireEvent.press(getByTestId("delete-account-cancel"));
-    fireEvent(getByTestId("delete-account-input"), "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(getByTestId("delete-account-input"), "keyPress", { nativeEvent: { key: "Escape" } });
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onCancel).not.toHaveBeenCalled();
 

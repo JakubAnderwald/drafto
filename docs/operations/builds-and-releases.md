@@ -93,7 +93,8 @@ JSON object on the same line. A script that runs a lane reads the **last** stdou
 line starting with `DRAFTO_RESULT `. fastlane's summary table still prints after it.
 The lanes write the line straight to stdout, so it carries no fastlane timestamp. A
 lane that fails or refuses prints no such line, so a missing line means the lane did
-not confirm success. It does not prove the store is unchanged. A refusal (the tag
+not confirm success. The one exception is a `promote` that refuses its
+[store texts](#store-texts-in-the-promote-lanes): it prints `textsRefused` and fails. It does not prove the store is unchanged. A refusal (the tag
 guard, or a Play refusal inside its edit) writes nothing, but a lane can fail after a
 write went through. The Apple `promote` lanes set the phased-release and
 automatic-release settings before `deliver` submits, and a Play commit can land even
@@ -198,6 +199,16 @@ Xcode 27 (installed on the Mac mini on 2026-10-04) breaks every iOS build in two
 - It rejects deployment targets below iOS 15.0 as an error, and several pods (SDWebImage, GoogleSignIn, AppAuth, GTMSessionFetcher, RNSVG…) still declare 9.0–12.4. The `with-ios-pod-deployment-target` config plugin raises every pod target below 15.1 to 15.1 on each `expo prebuild`. It never lowers one. Don't override `IPHONEOS_DEPLOYMENT_TARGET` on the `xcodebuild` command line instead: that also _lowers_ pods that need iOS 16, and they then fail to compile.
 - Its SDK marks `UIAction.subtitle` iOS 16+, which expo-router 55.0.18 uses unguarded with a 15.1 target. `patches/expo-router@55.0.18.patch` wraps it in `#available(iOS 16.0, *)`. `apps/mobile/package.json` pins `expo-router` to exactly `55.0.18` so the patch keeps applying. A bump (including a Dependabot patch bump) must re-create the patch with `pnpm patch` or drop it if upstream fixed the guard. Otherwise `pnpm install` fails on the unused patch.
 - It builds against the iOS 27 SDK, and iOS 27 stops an app built with that SDK that has not adopted the UIScene lifecycle: UIKit traps in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption` and the app crashes on every launch on an iOS 27 device. Expo's AppDelegate template (SDK 55, and still SDK 57) uses the legacy window lifecycle, so the `with-ios-scene-lifecycle` config plugin adds a scene manifest and a `SceneDelegate` on each `expo prebuild` ([ADR-0046](../adr/0046-ios-uiscene-lifecycle.md)). The plugin fails prebuild if Expo's template changes. **Every iOS build made between 2026-10-04 and mobile 1.4.3 crashes on launch on iOS 27**, including TestFlight 1.4.1 (44) and 1.4.2 (45). An iOS 26 simulator does not reproduce it; test on an iOS 27 simulator or device.
+
+### iOS SDK floor: Xcode 27.1 or later (iPhone Duo)
+
+Every iOS build must come from the **iOS 27.1 SDK or later** ([ADR-0119](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)). An app built with an older SDK sits in a smaller window on the iPhone Duo's inner display, and App Store Connect gives the "Made for iPhone Duo" label only to a version built with 27.1+. The first step of the iOS `build_and_submit` lane, `assert_ios_sdk!` (`MIN_IOS_SDK` in `apps/mobile/fastlane/Fastfile`), reads `xcrun --sdk iphoneos --show-sdk-version` and stops every iOS beta, production and release-train build before `expo prebuild` when it is older:
+
+```text
+This Xcode has the iOS 27.0 SDK; iOS builds need 27.1 or later (iPhone Duo full-screen and the "Made for iPhone Duo" label). Install Xcode 27.1 or later and select it (sudo xcode-select -s /Applications/Xcode.app), then re-run.
+```
+
+The Mac mini and the MacBook have Xcode 27.2 (iOS 27.2 SDK). `store/screenshots/generate-ios.sh` runs the same check.
 
 ### Missing `.env` / `.env.production` files
 
@@ -397,9 +408,11 @@ that is the only one in a production draft is promoted, keeping the draft's name
 notes. If production has an unfinished rollout (`inProgress` or `halted`) of an older
 code, the promote replaces it and lists that code in `superseded`.
 
-The lane writes no release notes, pushes no tag and posts no "Now live" comment.
-Write the production "What's new" on the release in the Play Console, as for
-[the rebuild lane](#release-to-google-play-production-track).
+The lane pushes no tag and posts no "Now live" comment. Run by hand, it writes no
+release notes either: write the production "What's new" on the release in the Play
+Console, as for [the rebuild lane](#release-to-google-play-production-track). The
+release train passes `texts:` and the lane saves the
+[approved store texts](#store-texts-in-the-promote-lanes) in the same edit.
 
 #### Play commits the whole app, not one edit
 
@@ -817,9 +830,42 @@ in valid state` and `You must provide a value for the attribute 'whatsNew'`.
 > run. Use it to check the build the real run would pick; select a build by hand in
 > App Store Connect if that is what you want.
 
-Store metadata (description, keywords, screenshots, privacy labels) is **not**
-managed from the repo — `skip_metadata` / `skip_screenshots` are on, so everything
-on the version page is whatever you entered in App Store Connect.
+Run by hand, the lane changes no store metadata: `skip_metadata` / `skip_screenshots`
+are on, so everything on the version page is whatever App Store Connect holds.
+
+### Store texts in the promote lanes
+
+The release train saves "What's New" and the listing texts to the stores
+([ADR-0132](../adr/0132-release-train-writes-the-store-texts.md); what the operator
+sees is in [dark-factory.md → Store texts](../features/dark-factory.md#store-texts)).
+The listing texts live in the repo, one file per language:
+
+| File                                             | Used for                                                                                                                                                              |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/mobile/store/metadata/{en-US,pl-PL}.json`  | iOS. `googlePlay` holds Google Play's title and descriptions. `name`, `subtitle` and `privacyUrl` also apply to the Mac, because App Store Connect keeps them per app |
+| `apps/desktop/store/metadata/{en-US,pl-PL}.json` | The Mac App Store's description, keywords, promotional text, support and marketing links                                                                              |
+
+Screenshots, review information, age rating, privacy answers and pricing stay manual.
+
+- **Reading:** `pnpm release:texts:ios`, `pnpm release:texts:android` (in `apps/mobile`)
+  and `pnpm release:texts` (in `apps/desktop`) print the store's current texts in
+  `DRAFTO_RESULT` under `texts`. They change nothing.
+- **Saving:** the three `promote` lanes take `texts:<sha256>`, which names
+  `store-texts-<sha256>.json` in `DRAFTO_STORE_TEXTS_DIR`. Only the train writes that
+  file, after the approval. The lane checks the hash, the platform and the version,
+  writes only the fields that differ, reads them back and compares, all before it
+  submits. On Play this happens inside the release's own edit, so a refusal commits
+  nothing.
+- **Refusing:** a "What's New" identical to the previous version's, a language nobody
+  approved, a store text that changed since the Release issue showed it, a text the
+  store turns down, or one that reads back differently. The lane then fails with
+  `DRAFTO_RESULT {"platform":…,"textsRefused":[…]}` and submits nothing.
+- **After a Play commit** the lane reads the texts once more. A difference there comes
+  as `textsMismatch` in a successful result: the edit is already committed, so nothing
+  is undone and the train goes on. It comments on the Release issue; check the texts in
+  Play Console.
+- **App Store Connect locks the name, subtitle and privacy link** while either app is
+  in review. The lane refuses only when it would have to change one of them.
 
 ### App Store status and phased release (iOS)
 
@@ -1017,6 +1063,8 @@ cd apps/desktop && npx react-native run-macos
 
 Works from any checkout after `pnpm install` and `bash scripts/worktree-bootstrap.sh`. If Xcode can't find `node`, see [the `NODE_BINARY` gotcha](#macos-dependency-preflight--node_binary): this command doesn't run the Fastfile, so delete `macos/.xcode.env.local` and run `pod install` in `apps/desktop/macos`, which writes it again.
 
+This builds with the bundle id `eu.drafto.mobile`, which shares the sandbox container, and so the local database and session, of the installed TestFlight build. On a machine whose TestFlight build holds real data, build under a bundle id of its own with an ad-hoc signature: [Desktop E2E](../architecture/testing.md#desktop-e2e) gives the `xcodebuild` command.
+
 ### macOS build prerequisites
 
 Same ASC API credentials as iOS (`ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`, `ASC_API_KEY_P8_PATH`).
@@ -1061,7 +1109,7 @@ version.
 
 ## App Store screenshots
 
-App Store Connect requires screenshots for each platform: iPhone 6.9" (1320×2868), iPad 13" (2064×2752, because `supportsTablet: true`), and Mac (16:10, 2880×1800). They are generated automatically, signed in as the **App Review demo account**, so the listing shows exactly what reviewers see. The output goes to each app's gitignored `fastlane/screenshots/en-US/`.
+App Store Connect requires screenshots for each platform: iPhone 6.9" (1320×2868), iPad 13" (2064×2752, because `supportsTablet: true`), and Mac (16:10, 2880×1800). iOS also gets an **iPhone Duo** set: 5 of the outer display (1398×2034) and 5 of the inner display (2007×2853), both under App Store Connect's single `APP_IPHONE_DUO` display type, which takes 10 at most. A version built with the iOS 27.1+ SDK that has them gets the "Made for iPhone Duo" label (see below). They are generated automatically, signed in as the **App Review demo account**, so the listing shows exactly what reviewers see. The output goes to each app's gitignored `fastlane/screenshots/en-US/`.
 
 | Step     | iOS + iPadOS (`apps/mobile`)                                                          | macOS (`apps/desktop`)                |
 | -------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -1072,14 +1120,18 @@ App Store Connect requires screenshots for each platform: iPhone 6.9" (1320×286
 **Prerequisites:**
 
 - `~/drafto-secrets/app-review-account.txt` with `email: …` and `password: …` lines: the same account that is entered under _App Review Information_ in App Store Connect. It must be approved on prod. The scripts never echo it (override the path with `APPREVIEW_ACCOUNT_FILE`).
-- **iOS:** Xcode with the `iPhone 17 Pro Max` and `iPad Pro 13-inch (M5)` simulators, and Maestro (`~/.maestro/bin`). The script builds a Release _simulator_ app against **prod** (`.env.production`, about 20 min). It refuses to capture if the embedded Expo config doesn't point at the prod Supabase project. Run it from any checkout with an up-to-date `pnpm install`.
+- **iOS:** Xcode 27.1+ with the `iPhone 17 Pro Max`, `iPad Pro 13-inch (M5)` and `iPhone Duo` device types, and Maestro (`~/.maestro/bin`). The script uses the simulators of those names and creates any that are missing (for example after the CoreSimulator devices folder moved), on the newest runtime that supports the device. The Duo needs the iOS 27.1+ simulator runtime (`xcodebuild -downloadPlatform iOS`, or Xcode → Settings → Components). The Duo passes fold and turn the simulator through DeviceHub ([testing.md → iPhone Duo simulator](../architecture/testing.md#iphone-duo-simulator)), so the Mac must be unlocked, DeviceHub must be open, and the terminal needs Accessibility access. The script reboots the Duo after the iPhone and iPad passes, and DeviceHub doesn't switch back to it by itself, so `duo-sim.sh` selects it in DeviceHub's sidebar. The script builds a Release _simulator_ app against **prod** (`.env.production`, about 20 min). It refuses to capture if the embedded Expo config doesn't point at the prod Supabase project. Run it from any checkout with an up-to-date `pnpm install`.
 - **macOS:** a prod-pointed `Drafto.app` installed (default `/Applications/Drafto.app`, the TestFlight install; override with `DRAFTO_APP`), `cliclick`, and Accessibility + Screen Recording permission for the terminal. Nothing is built, so no `pnpm install` is needed. ⚠️ It **signs the app out** of its current account, but only once its sync status reads "Synced", because desktop sign-out wipes local data. Override with `SCREENSHOT_CONFIRM_SIGN_OUT=1`. It leaves the app signed in as the review account with View → Appearance set to Light. The screen must be unlocked, and the display must fit a 1440×900-point window.
 
-**What gets captured** (all read-only on the review account): notebooks, a notebook's notes, the editor, search and settings on iPhone and iPad; on Mac, two notes open in the three-pane view plus search. Light mode, 9:41 status bar. Every PNG's pixel size is checked against the App Store Connect display types. Override the notebook, note or search query with `SCREENSHOT_NOTEBOOK`, `SCREENSHOT_NOTE`, `SCREENSHOT_NOTE_2` (macOS) and `SCREENSHOT_SEARCH`.
+**What gets captured** (all read-only on the review account): notebooks, a notebook's notes, the editor, search and settings on iPhone, iPad and both iPhone Duo displays (`duo-outer-*`, `duo-inner-*`). Maestro can only capture the Duo's outer display, so for each inner shot `store/screenshots/app-store-duo-inner.yaml` opens the screen folded, and the script unfolds the Duo turned sideways (the inner display is tall only with the device in landscape), captures the inner display with `simctl io --display`, saves it as an opaque PNG and checks it with `fills-screen`. Every screenshot is also checked for no alpha channel; on Mac, two notes open in the three-pane view plus search. Light mode, 9:41 status bar. Every PNG's pixel size is checked against the App Store Connect display types. Override the notebook, note or search query with `SCREENSHOT_NOTEBOOK`, `SCREENSHOT_NOTE`, `SCREENSHOT_NOTE_2` (macOS) and `SCREENSHOT_SEARCH`.
 
 **Upload** (`fastlane ios|mac upload_screenshots`) uses `deliver` with `skip_binary_upload`, `skip_metadata` and no `app_version`. It targets whichever version is in _Prepare for Submission_ on that platform and **replaces** that version's en-US screenshots. It builds, edits and submits nothing else, but it changes the store listing, so the factory's beta-only guard (`PROD_DENYLIST` in `scripts/lib/dispatch-release.mjs`) refuses both lanes.
 
-Known limitation: the app has no tablet layout, so the iPad screenshots show the phone UI at iPad size.
+On a window 600 pt or wider (an iPad, the Duo's inner display) the lists, settings and the editor sit in a centred 720 pt column and the auth forms in a 400 pt one ([ADR-0119](../adr/0119-mobile-wide-window-layout-and-ios-sdk-floor.md)), so the iPad and inner-display screenshots show that layout, not a stretched phone one.
+
+### "Made for iPhone Duo"
+
+There is no application: the label appears on the product page once an App Store version **built with the iOS 27.1+ SDK** (every build now, see [iOS SDK floor](#ios-sdk-floor-xcode-271-or-later-iphone-duo)) has **iPhone Duo screenshots**. With the release train on, a card that ships Duo support lands in On Beta, and the train's Release issue submits the version. Before that Release issue is dragged to **Approved**, an interactive session, with the operator's explicit yes because it changes the store listing, runs `pnpm store:screenshots:ios` and then `pnpm store:screenshots:upload:ios` against the version in _Prepare for Submission_. The upload replaces all en-US sets, so the iPhone, iPad and Duo sets must come from one run. Once Apple approves the version, record its version, build and the label in the card's issue log.
 
 ## Web (drafto.eu)
 

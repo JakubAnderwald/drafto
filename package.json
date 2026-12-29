@@ -51,6 +51,7 @@
       "@asamuzakjp/dom-selector>lru-cache": "11.2.7"
     },
     "patchedDependencies": {
+      "@10play/tentap-editor@1.1.0": "patches/@10play__tentap-editor@1.1.0.patch",
       "@nozbe/watermelondb@0.28.0": "patches/@nozbe__watermelondb@0.28.0.patch",
       "@nozbe/simdjson@3.9.4": "patches/@nozbe__simdjson@3.9.4.patch",
       "@expo/dom-webview@55.0.3": "patches/@expo__dom-webview@55.0.3.patch",
@@ -64,7 +65,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tsx": "^4.23.15",
     "turbo": "^2.11.13",

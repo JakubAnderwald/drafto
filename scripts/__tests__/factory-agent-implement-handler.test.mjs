@@ -138,6 +138,8 @@ function runHandler(vars = {}, { output = "" } = {}) {
     `SCRIPT_DIR=/stub; STATE_FILE="${join(dir, "state.json")}"; LOG_FILE="${join(dir, "log")}"; CALLS="${calls}"`,
     ...Object.entries(v).map(([k, val]) => `${k}='${val}'`),
     'log() { printf "%s\\n" "$*" >>"$LOG_FILE"; }',
+    // Follow-up issues (ADR-0114) have their own tests: factory-agent-followup.test.mjs.
+    "followup_file_from_output() { :; }",
     'rec() { printf "%s\\n" "$*" >>"$CALLS"; }',
     'node() { shift; rec "node $*"; case "$*" in *factory:get-issue*) printf \'{"intestCommentSha":"%s"}\' "$FAKE_SHOWN" ;; esac; }',
     'gh() { rec "gh $1 $2"; }',
@@ -531,6 +533,8 @@ function runSlotAcquire(state, args, { nodeStub = "", claimFirst = false } = {})
     "set -euo pipefail",
     `SCRIPT_DIR="${SCRIPTS}"; STATE_FILE="${stateFile}"; LOG_FILE="${logFile}"`,
     'log() { printf "%s\\n" "$*" >>"$LOG_FILE"; }',
+    // Follow-up issues (ADR-0114) have their own tests: factory-agent-followup.test.mjs.
+    "followup_file_from_output() { :; }",
     nodeStub,
     SLOT_ACQUIRE,
     claimFirst

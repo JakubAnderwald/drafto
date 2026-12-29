@@ -4,14 +4,24 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseAllDocuments } from "yaml";
 
 import {
+  IOS_BACK_KEY_REASON,
   MAX_COMMANDS,
   MAX_FLOW_BYTES,
+  iosOnlyTabLabel,
   normaliseRef,
   validateFlow,
   variableProblem,
 } from "../lib/device-flow-validate.mjs";
+import { EXAMPLE_FLOWS, exampleFlowsFor, prepareScenarioDir } from "../lib/device-scenario.mjs";
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const HEADER = "appId: eu.drafto.mobile\n---\n";
 const ALLOW = ["02-other.yaml", "../helpers/sign-in.yaml", "../helpers/sign-in-clean.yaml"];
@@ -325,5 +335,241 @@ describe("validateFlow: keepApp (a sequence's flow step)", () => {
   it("allows bringing the running app up with stopApp: false", () => {
     keepOk("- launchApp:\n    stopApp: false\n");
     keepOk('- launchApp:\n    stopApp: false\n    clearState: false\n- tapOn: "Notebooks"\n');
+  });
+});
+
+describe("validateFlow: tab labels (iOS's 'Title, tab, N of M', Android's bare title)", () => {
+  const CROSS = /"Settings\(, tab\.\*\)\?"/;
+  const ios = { platform: "ios" };
+
+  it("iosOnlyTabLabel names the cross-platform form, or null", () => {
+    assert.equal(iosOnlyTabLabel("Settings, tab.*"), "Settings(, tab.*)?");
+    assert.equal(iosOnlyTabLabel("Trash, tab, 2 of 3"), "Trash(, tab.*)?");
+    assert.equal(iosOnlyTabLabel("Settings(, tab.*)?"), null);
+    assert.equal(iosOnlyTabLabel("Settings(, tab, \\d of \\d)?"), null);
+    // The non-capturing form matches both too.
+    assert.equal(iosOnlyTabLabel("Settings(?:, tab.*)?"), null);
+    // A required group: the suggestion drops the group it left open, so it
+    // stays a balanced regex.
+    assert.equal(iosOnlyTabLabel("Settings(?:, tab.*)"), "Settings(, tab.*)?");
+    assert.equal(iosOnlyTabLabel("Settings(, tab.*)"), "Settings(, tab.*)?");
+    assert.equal(iosOnlyTabLabel("Settings"), null);
+    assert.equal(iosOnlyTabLabel("Notes, table of contents"), null);
+    assert.equal(iosOnlyTabLabel(undefined), null);
+  });
+
+  it("rejects a required tab suffix on Android, in every text selector", () => {
+    for (const body of [
+      '- tapOn: "Settings, tab.*"\n',
+      '- tapOn:\n    text: "Settings, tab.*"\n',
+      '- longPressOn:\n    text: "Settings, tab.*"\n    retryTapIfNoChange: true\n',
+      '- assertVisible: "Settings, tab.*"\n',
+      '- assertNotVisible:\n    text: "Settings, tab.*"\n',
+      '- extendedWaitUntil:\n    visible: "Settings, tab.*"\n    timeout: 5000\n',
+      '- extendedWaitUntil:\n    notVisible:\n      text: "Settings, tab.*"\n',
+      '- runFlow:\n    when:\n      visible: "Settings, tab.*"\n    commands:\n      - back\n',
+      '- tapOn:\n    text: "Theme"\n    below: "Settings, tab.*"\n',
+      '- tapOn:\n    id: "row"\n    below:\n      text: "Settings, tab.*"\n',
+      '- scrollUntilVisible:\n    element: "Settings, tab.*"\n',
+      '- repeat:\n    times: 2\n    commands:\n      - tapOn: "Settings, tab.*"\n',
+    ]) {
+      bad(body, CROSS);
+    }
+  });
+
+  it("allows the cross-platform form on both platforms, and the iOS form on iOS", () => {
+    for (const opts of [undefined, ios]) {
+      ok('- tapOn: "Settings(, tab.*)?"\n', opts);
+      ok('- tapOn: "Settings(?:, tab.*)?"\n', opts);
+      ok('- tapOn:\n    text: "Settings(, tab.*)?"\n', opts);
+      ok('- extendedWaitUntil:\n    visible: "Settings(, tab.*)?"\n', opts);
+      ok('- tapOn: "Settings"\n', opts);
+    }
+    ok('- tapOn: "Settings, tab.*"\n', ios);
+    ok('- tapOn:\n    text: "Settings, tab.*"\n', ios);
+  });
+
+  it("exempts a runFlow whose when is platform: iOS on Android", () => {
+    ok(
+      '- runFlow:\n    when:\n      platform: iOS\n      visible: "Settings, tab.*"\n    commands:\n      - tapOn: "Settings, tab.*"\n',
+    );
+    // Only inside it: the next command is checked again.
+    bad(
+      '- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - tapOn: "Settings, tab.*"\n- tapOn: "Settings, tab.*"\n',
+      CROSS,
+    );
+    bad(
+      '- runFlow:\n    when:\n      platform: Android\n    commands:\n      - tapOn: "Settings, tab.*"\n',
+      CROSS,
+    );
+  });
+
+  it("checks only text selectors: a label is a description, not a match", () => {
+    ok('- tapOn:\n    id: "settings-tab"\n    label: "Settings, tab"\n');
+  });
+});
+
+describe("validateFlow: the back key (Android's; iOS has none)", () => {
+  const ios = { platform: "ios" };
+  const CROSS = /platform: Android.*platform: iOS.*search-close/;
+  const guarded = (cmds, extraWhen = "") =>
+    `- runFlow:\n    when:\n      platform: Android\n${extraWhen}    commands:\n${cmds}`;
+
+  it("names the cross-platform form in its reason", () => {
+    assert.match(IOS_BACK_KEY_REASON, CROSS);
+  });
+
+  it("rejects pressKey: back on iOS outside an Android-only runFlow", () => {
+    for (const body of [
+      "- pressKey: back\n",
+      "- pressKey: Back\n",
+      "- pressKey: BACK\n",
+      "- repeat:\n    times: 2\n    commands:\n      - pressKey: back\n",
+      "- retry:\n    commands:\n      - pressKey: Back\n",
+      '- runFlow:\n    when:\n      visible: "Search"\n    commands:\n      - pressKey: back\n',
+      "- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - pressKey: back\n",
+      "- runFlow:\n    commands:\n      - pressKey: back\n",
+    ]) {
+      bad(body, CROSS, ios);
+    }
+  });
+
+  it("allows the guarded form on iOS", () => {
+    ok(guarded("      - pressKey: back\n      - pressKey: Back\n"), ios);
+    ok(guarded("      - pressKey: back\n", '      visible: "Search"\n'), ios);
+    ok(
+      guarded(
+        "      - repeat:\n          times: 2\n          commands:\n            - pressKey: back\n",
+      ),
+      ios,
+    );
+    // The search.yaml shape: Android presses back, iOS taps the close button.
+    ok(
+      `${guarded("      - pressKey: back\n      - pressKey: back\n")}- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - tapOn:\n          id: "search-close"\n`,
+      ios,
+    );
+  });
+
+  it("checks again after the Android-only runFlow ends", () => {
+    bad(`${guarded("      - pressKey: back\n")}- pressKey: back\n`, CROSS, ios);
+  });
+
+  it("allows pressKey: back on Android, guarded or not", () => {
+    ok("- pressKey: back\n");
+    ok("- pressKey: Back\n");
+    ok(guarded("      - pressKey: back\n"));
+    ok("- runFlow:\n    when:\n      platform: iOS\n    commands:\n      - pressKey: back\n");
+  });
+
+  it("reads key names case-insensitively, as Maestro does, and still refuses unknown keys", () => {
+    for (const key of ["back", "Back", "enter", "Enter", "home", "volume up", "Volume Down"]) {
+      ok(`- pressKey: ${key}\n`);
+    }
+    ok("- pressKey: enter\n", ios);
+    bad("- pressKey: Power\n", /must be one of/);
+    bad("- pressKey: Power\n", /must be one of/, ios);
+    bad("- pressKey:\n    key: back\n", /must be one of/);
+  });
+
+  it("leaves the other keys alone on iOS", () => {
+    ok("- pressKey: Enter\n- pressKey: Backspace\n- pressKey: Home\n", ios);
+  });
+});
+
+describe("example flows per platform", () => {
+  /** Every string in the parsed flow (comments aren't values). */
+  function strings(v, out = []) {
+    if (typeof v === "string") out.push(v);
+    else if (Array.isArray(v)) v.forEach((x) => strings(x, out));
+    else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        out.push(k);
+        strings(x, out);
+      }
+    }
+    return out;
+  }
+  const iosOnlyIn = (file) => {
+    const text = fs.readFileSync(path.join(REPO, "apps", "mobile", "e2e", file), "utf8");
+    return parseAllDocuments(text)
+      .flatMap((d) => strings(d.toJS()))
+      .filter((s) => iosOnlyTabLabel(s));
+  };
+
+  it("Android drops 04-trash-restore.yaml, iOS keeps every example", () => {
+    assert.deepEqual(exampleFlowsFor("ios"), [...EXAMPLE_FLOWS]);
+    assert.ok(exampleFlowsFor("ios").includes("04-trash-restore.yaml"));
+    assert.ok(!exampleFlowsFor("android").includes("04-trash-restore.yaml"));
+    assert.deepEqual(
+      exampleFlowsFor("android"),
+      EXAMPLE_FLOWS.filter((n) => n !== "04-trash-restore.yaml"),
+    );
+  });
+
+  it("prepareScenarioDir copies each platform's examples", () => {
+    const runDir = fs.mkdtempSync(path.join(tmpdir(), "device-examples-"));
+    try {
+      const ctx = {
+        deps: { fs },
+        meta: { knobs: { flowTimeoutMin: 5 }, bins: { node: process.execPath } },
+        runDir,
+      };
+      for (const platform of ["android", "ios"]) {
+        const dirs = prepareScenarioDir(ctx, platform, REPO);
+        assert.deepEqual(dirs.exampleNames, exampleFlowsFor(platform), platform);
+        assert.deepEqual(fs.readdirSync(dirs.examples).sort(), [...dirs.exampleNames].sort());
+      }
+      assert.ok(
+        fs.existsSync(path.join(runDir, "scenario-ios", "examples", "04-trash-restore.yaml")),
+      );
+      assert.ok(
+        !fs.existsSync(path.join(runDir, "scenario-android", "examples", "04-trash-restore.yaml")),
+      );
+    } finally {
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  /** `pressKey: back` values outside a runFlow whose `when` is `platform: Android`. */
+  function unguardedBack(v, guarded = false, out = []) {
+    if (Array.isArray(v)) {
+      v.forEach((x) => unguardedBack(x, guarded, out));
+    } else if (v && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) {
+        if (k === "pressKey" && typeof x === "string" && x.toLowerCase() === "back") {
+          if (!guarded) out.push(x);
+        } else if (k === "runFlow" && x && typeof x === "object") {
+          unguardedBack(x.commands, guarded || x.when?.platform === "Android", out);
+        } else {
+          unguardedBack(x, guarded, out);
+        }
+      }
+    }
+    return out;
+  }
+  const unguardedBackIn = (file) => {
+    const text = fs.readFileSync(path.join(REPO, "apps", "mobile", "e2e", file), "utf8");
+    return parseAllDocuments(text).flatMap((d) => unguardedBack(d.toJS()));
+  };
+
+  it("iOS keeps search.yaml, which closes Search on both platforms", () => {
+    assert.ok(exampleFlowsFor("ios").includes("search.yaml"));
+    assert.ok(exampleFlowsFor("android").includes("search.yaml"));
+  });
+
+  it("no iOS example flow in the repo presses back outside an Android-only runFlow", () => {
+    for (const file of exampleFlowsFor("ios")) {
+      assert.deepEqual(unguardedBackIn(file), [], file);
+    }
+    // The guard bites: the Android-only flow presses back bare.
+    assert.ok(unguardedBackIn("android-all.yaml").length > 0);
+  });
+
+  it("no Android example flow in the repo holds an iOS-only tab selector", () => {
+    for (const file of exampleFlowsFor("android")) {
+      assert.deepEqual(iosOnlyIn(file), [], file);
+    }
+    // The guard bites: the iOS-only example has them.
+    assert.ok(iosOnlyIn("04-trash-restore.yaml").length > 0);
   });
 });

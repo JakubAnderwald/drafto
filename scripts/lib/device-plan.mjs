@@ -36,8 +36,13 @@ export const DESTRUCTIVE_FLOWS = Object.freeze([
   `${E2E_DIR}/helpers/**`,
 ]);
 
-// Runnable only through their runner scripts, which seed data first.
-export const RUNNER_ONLY_FLOWS = Object.freeze([`${E2E_DIR}/08-nested-lists.yaml`]);
+// Runnable only through their runner scripts: 08's seeds data first, and the
+// iPhone Duo flow's (run-duo-e2e.sh) folds the simulator between its phases
+// through DeviceHub, which an unattended lane can't drive (ADR-0119).
+export const RUNNER_ONLY_FLOWS = Object.freeze([
+  `${E2E_DIR}/08-nested-lists.yaml`,
+  `${E2E_DIR}/ios-only/11-duo-fold.yaml`,
+]);
 
 // A flow with one of these tags needs the host itself (the Mac goes offline,
 // sudo), which an unattended lane never does.

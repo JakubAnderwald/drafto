@@ -1,6 +1,6 @@
 # 0012 — Search Implementation
 
-- **Status**: Accepted
+- **Status**: Accepted (mobile/desktop raw-JSON `Q.like` content matching superseded by [ADR-0110](./0110-native-search-derived-content-text.md))
 - **Date**: 2026-03-14
 - **Authors**: Jakub
 

@@ -3,13 +3,14 @@ import * as ReactNative from "react-native";
 
 import {
   IMAGE_RENDER_STATUS_MESSAGE_TYPE,
+  buildPlaceholderCss,
   serializeEditorContent,
   toAttachmentUrl,
   toLocalAttachmentSrc,
   type TipTapDoc,
 } from "@drafto/shared";
 
-import { render, fireEvent, act } from "../helpers/test-utils";
+import { render, fireEvent, act, setDeviceLanguages } from "../helpers/test-utils";
 import EditorScreen from "../../app/notes/[id]";
 import { semanticDark } from "@/theme/tokens";
 
@@ -181,6 +182,20 @@ describe("EditorScreen", () => {
     expect(mockInjectCSS).toHaveBeenCalledWith(
       expect.stringContaining('[href*="-1700000000000-0a1b2c3d"]::after { content: "1.2 MB"; }'),
       "attachment-sizes",
+    );
+  });
+
+  it("writes an empty note's placeholder in Polish on a Polish phone", () => {
+    setDeviceLanguages("pl-PL");
+    mockNoteLoading = false;
+    mockNote = { id: "note-1", title: "Test Note", content: null, updatedAt: new Date() };
+
+    render(<EditorScreen />);
+    setDeviceLanguages("en-US");
+
+    expect(mockInjectCSS).toHaveBeenCalledWith(
+      buildPlaceholderCss("Napisz coś…"),
+      "placeholder-text",
     );
   });
 
@@ -489,15 +504,17 @@ describe("EditorScreen", () => {
       expect(mockSync).toHaveBeenCalledTimes(1);
     });
 
-    it("never writes a blank title", async () => {
+    it("puts an emptied title back to the default, and never writes a blank one", async () => {
       const record = storeNote("Groceries", null);
       await renderEditor({ type: "doc", content: [{ type: "paragraph" }] });
 
       const { saveTitle } = latestSaveHandlers();
       await act(async () => {
-        await expect(saveTitle("   ")).resolves.toBe(false);
+        await expect(saveTitle("   ")).resolves.toBe(true);
+        await expect(saveTitle("")).resolves.toBe(false);
       });
-      expect(record.update).not.toHaveBeenCalled();
+      expect(record.title).toBe("Untitled");
+      expect(record.update).toHaveBeenCalledTimes(1);
     });
   });
 });

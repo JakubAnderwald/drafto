@@ -115,6 +115,30 @@ export const hostedUsageRowSchema = z.object({
   stale: z.boolean(),
 });
 
+const star = z.number().int().min(1).max(5);
+
+/**
+ * `metrics_store_ratings()` (20261210000001_store_rating_snapshots.sql, ADR 0118): the newest
+ * App Store / Google Play / Mac App Store reading per store, with the previous week's. The
+ * averages and changes are unrounded; `rating_dropped` and `low_star_review` ignore staleness.
+ */
+export const storeRatingRowSchema = z.object({
+  store: z.enum(["ios", "android", "macos"]),
+  average_rating: z.number().min(1).max(5).nullable(),
+  rating_count: count.nullable(),
+  new_review_count: count,
+  lowest_new_review_star: star.nullable(),
+  captured_at: z.string(),
+  previous_average_rating: z.number().min(1).max(5).nullable(),
+  previous_rating_count: count.nullable(),
+  previous_captured_at: z.string().nullable(),
+  rating_change: z.number().nullable(),
+  rating_count_change: z.number().int().nullable(),
+  stale: z.boolean(),
+  rating_dropped: z.boolean(),
+  low_star_review: z.boolean(),
+});
+
 export type SignupsRow = z.infer<typeof signupsRowSchema>;
 export type ActivationRow = z.infer<typeof activationRowSchema>;
 export type WritersRow = z.infer<typeof writersRowSchema>;
@@ -125,3 +149,4 @@ export type PlatformLimitLevel = PlatformLimitRow["level"];
 export type ActiveUsersRow = z.infer<typeof activeUsersRowSchema>;
 export type RetentionRow = z.infer<typeof retentionRowSchema>;
 export type HostedUsageRow = z.infer<typeof hostedUsageRowSchema>;
+export type StoreRatingRow = z.infer<typeof storeRatingRowSchema>;

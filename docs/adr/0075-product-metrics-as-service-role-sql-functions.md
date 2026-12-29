@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-11-12
 - **Authors**: Jakub Anderwald (with Claude Code)
-- **Amended by**: [0093](./0093-weekly-hosting-usage-readout.md) (`metrics_hosted_usage()`, fed by a weekly dashboard readout)
+- **Amended by**: [0093](./0093-weekly-hosting-usage-readout.md) (`metrics_hosted_usage()`, fed by a weekly dashboard readout), [0118](./0118-weekly-app-store-ratings-readout.md) (`metrics_store_ratings()`, fed by a weekly store-ratings job)
 
 ## Context
 

@@ -1,3 +1,5 @@
+import { englishTranslator, type PlainMessageKey, type Translator } from "../i18n/translator";
+
 /**
  * Sign in with Apple revocation for the platforms without Apple's native sheet
  * (web, Android, macOS). Each one asks Apple for a fresh authorization code for
@@ -207,16 +209,16 @@ export function hasAppleIdentity(user: AppleLinkableUser | null | undefined): bo
  */
 export type AppleConfirmationKind = "sheet" | "popup" | "browser";
 
-const NOTICE_LEAD: Record<AppleConfirmationKind, string> = {
-  sheet: "You use Sign in with Apple, so Apple will ask you to confirm.",
-  popup: "You use Sign in with Apple, so Apple will ask you to confirm in a pop-up window.",
-  browser: "You use Sign in with Apple, so Apple will ask you to confirm in your browser.",
-};
+const NOTICE_LEAD_KEYS = {
+  sheet: "account.appleSheet",
+  popup: "account.applePopup",
+  browser: "account.appleBrowser",
+} as const satisfies Record<AppleConfirmationKind, PlainMessageKey>;
 
 /** The delete dialog's notice for an Apple-linked user, said before they start. */
-export function appleDeletionNotice(kind: AppleConfirmationKind): string {
-  return (
-    `${NOTICE_LEAD[kind]} This lets Drafto stop using your Apple ID. ` +
-    "If you cancel that step, your account is still deleted."
-  );
+export function appleDeletionNotice(
+  kind: AppleConfirmationKind,
+  i18n: Translator = englishTranslator,
+): string {
+  return `${i18n.t(NOTICE_LEAD_KEYS[kind])} ${i18n.t("account.appleReason")}`;
 }

@@ -11,6 +11,7 @@ import {
   decodePng,
   fabAboveHomeIndicator,
   fabAboveNavBar,
+  fillsScreen,
   findNodes,
   flattenHierarchy,
   imageRendered,
@@ -810,6 +811,99 @@ describe("navBarMatches (M-04)", () => {
       navBarMatches("dark", full, text("dumpsys-window-3button-dark.txt"), { screenWidth: 2160 })
         .pass,
       false,
+    );
+  });
+});
+
+describe("fillsScreen (iPhone Duo, ADR-0119)", () => {
+  // The inner display at 1/20 scale (143x100 for 2853x2007), as `simctl io
+  // --display` writes it: rounded corners masked to transparent.
+  const W = 143;
+  const H = 100;
+  const masked = (x, y) => (x < 4 || x >= W - 4) && (y < 4 || y >= H - 4);
+  const LIGHT_BG = [253, 248, 243];
+  const DARK_BG = [31, 27, 23]; // semanticDark.bg, #1F1B17
+
+  function duoShot({ bg = LIGHT_BG, window = null, width = W, height = H } = {}) {
+    return decodePng(
+      encodePng({
+        width,
+        height,
+        filters: [0, 1, 2, 3, 4],
+        color: (x, y) => {
+          if (masked(x, y)) return [0, 0, 0, 0];
+          if (window) {
+            const inside =
+              x >= window.left && x < window.right && y >= window.top && y < window.bottom;
+            return inside ? [...bg, 255] : [0, 0, 0, 255];
+          }
+          return [...bg, 255];
+        },
+      }),
+    );
+  }
+
+  it("passes an app that reaches every edge, in light and dark", () => {
+    for (const bg of [LIGHT_BG, DARK_BG]) {
+      const result = fillsScreen(duoShot({ bg }), { sizes: [`${W}x${H}`] });
+      assert.equal(result.pass, true, JSON.stringify(result));
+      assert.deepEqual(result.details.strips, { left: 0, right: 0, top: 0, bottom: 0 });
+      assert.equal(result.details.centre, 0);
+    }
+  });
+
+  it("fails an app letterboxed in a smaller centred window (an iOS 26 SDK build)", () => {
+    const result = fillsScreen(duoShot({ window: { left: 30, right: 113, top: 10, bottom: 90 } }));
+    assert.equal(result.pass, false);
+    assert.equal(result.measured, undefined);
+    assert.match(result.reason, /black bars at the left, right, top, bottom edge/);
+  });
+
+  it("fails an app kept clear of the status bar only (an iOS 27.0 SDK build)", () => {
+    const result = fillsScreen(duoShot({ window: { left: 0, right: W, top: 6, bottom: H } }));
+    assert.equal(result.pass, false);
+    assert.match(result.reason, /black bars at the top edge/);
+  });
+
+  it("does not measure a black display (the folded side, or the display off)", () => {
+    const result = fillsScreen(duoShot({ bg: [0, 0, 0] }));
+    assert.equal(result.measured, false);
+    assert.match(result.reason, /the display is black/);
+  });
+
+  it("does not measure a screenshot of the wrong size", () => {
+    const result = fillsScreen(duoShot(), { sizes: ["100x143"] });
+    assert.equal(result.measured, false);
+    assert.match(result.reason, /screenshot is 143x100, expected 100x143/);
+  });
+
+  it("does not measure a screenshot whose edges are all masked", () => {
+    const png = decodePng(encodePng({ width: 20, height: 20, color: () => [255, 255, 255, 0] }));
+    assert.equal(fillsScreen(png).measured, false);
+  });
+
+  it("runs from the CLI with the sizes to accept", () => {
+    const files = new Map([
+      ["full.png", encodePng({ width: W, height: H, color: () => [...LIGHT_BG, 255] })],
+      [
+        "boxed.png",
+        encodePng({
+          width: W,
+          height: H,
+          color: (x) => (x < 20 || x >= W - 20 ? [0, 0, 0, 255] : [...LIGHT_BG, 255]),
+        }),
+      ],
+    ]);
+    const read = (file) => files.get(file);
+    const pass = runCli(
+      ["fills-screen", "--screenshot", "full.png", "--sizes", `1x1,${W}x${H}`],
+      read,
+    );
+    assert.equal(pass.code, 0, pass.output);
+    assert.equal(runCli(["fills-screen", "--screenshot", "boxed.png"], read).code, 1);
+    assert.equal(
+      runCli(["fills-screen", "--screenshot", "full.png", "--sizes", "1x1"], read).code,
+      2,
     );
   });
 });

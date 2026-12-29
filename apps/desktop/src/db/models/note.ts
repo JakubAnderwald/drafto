@@ -17,6 +17,8 @@ export class Note extends Model {
   @field("user_id") userId!: string;
   @field("title") title!: string;
   @field("content") content!: string | null;
+  /** Plain text of `content` for search; set with `contentTextFor` (ADR-0110). */
+  @field("content_text") contentText!: string | null;
   @field("is_trashed") isTrashed!: boolean;
   @date("trashed_at") trashedAt!: Date | null;
   @readonly @date("created_at") createdAt!: Date;

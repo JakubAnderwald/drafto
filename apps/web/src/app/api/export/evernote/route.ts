@@ -15,6 +15,8 @@ import {
 } from "@drafto/shared";
 import {
   EXPORT_MAX_NOTES,
+  EXPORT_TOO_LARGE_MESSAGE,
+  EXPORT_TOO_MANY_NOTES_MESSAGE,
   EXPORT_MAX_TOTAL_BYTES,
   type ExportEvernoteRequest,
   type ExportNotebookListResponse,
@@ -164,10 +166,7 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   if (notes.length > EXPORT_MAX_NOTES) {
-    return errorResponse(
-      `Export is limited to ${EXPORT_MAX_NOTES} notes per request; please select fewer notebooks.`,
-      413,
-    );
+    return errorResponse(EXPORT_TOO_MANY_NOTES_MESSAGE, 413);
   }
 
   const noteIds = notes.map((n) => n.id);
@@ -185,11 +184,7 @@ export async function POST(request: NextRequest): Promise<Response> {
 
   const totalAttachmentBytes = attachments.reduce((sum, a) => sum + (a.file_size ?? 0), 0);
   if (totalAttachmentBytes > EXPORT_MAX_TOTAL_BYTES) {
-    const mb = Math.round(EXPORT_MAX_TOTAL_BYTES / (1024 * 1024));
-    return errorResponse(
-      `Selected attachments exceed the ${mb} MB export limit; please deselect heavier notebooks.`,
-      413,
-    );
+    return errorResponse(EXPORT_TOO_LARGE_MESSAGE, 413);
   }
 
   const attachmentsByNote = new Map<string, AttachmentRow[]>();

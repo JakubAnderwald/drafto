@@ -1,11 +1,13 @@
 import { renderHook, act } from "@testing-library/react-native";
-import { Dimensions, Platform, type LayoutChangeEvent } from "react-native";
+import { Platform, type LayoutChangeEvent } from "react-native";
+import { useSafeAreaFrame } from "react-native-safe-area-context";
 
 import { useKeyboardVerticalOffset } from "@/hooks/use-keyboard-vertical-offset";
 
 const HEADER_HEIGHT = 116;
-/** The test environment's window height (useWindowDimensions reads the same). */
-const WINDOW_HEIGHT = Dimensions.get("window").height;
+/** The window height the safe-area frame mock reports (jest.setup.js). */
+const WINDOW_HEIGHT = 844;
+const mockedFrame = jest.mocked(useSafeAreaFrame);
 
 function layoutWithHeight(height: number): LayoutChangeEvent {
   return { nativeEvent: { layout: { x: 0, y: 0, width: 402, height } } } as LayoutChangeEvent;
@@ -14,6 +16,7 @@ function layoutWithHeight(height: number): LayoutChangeEvent {
 describe("useKeyboardVerticalOffset", () => {
   afterEach(() => {
     jest.restoreAllMocks();
+    mockedFrame.mockImplementation(() => ({ x: 0, y: 0, width: 390, height: WINDOW_HEIGHT }));
   });
 
   it("uses the header height until the view has laid out", () => {
@@ -41,6 +44,22 @@ describe("useKeyboardVerticalOffset", () => {
     act(() => result.current.onLayout(layoutWithHeight(WINDOW_HEIGHT - 142)));
 
     expect(result.current.offset).toBe(142);
+  });
+
+  it("follows the window when an iPhone Duo folds (ADR-0119)", () => {
+    jest.replaceProperty(Platform, "OS", "ios");
+    // Unfolded: the inner display's 951 pt window.
+    mockedFrame.mockReturnValue({ x: 0, y: 0, width: 669, height: 951 });
+    const { result, rerender } = renderHook(() => useKeyboardVerticalOffset(HEADER_HEIGHT));
+    act(() => result.current.onLayout(layoutWithHeight(951 - HEADER_HEIGHT)));
+    expect(result.current.offset).toBe(HEADER_HEIGHT);
+
+    // Folded: the outer display's 678 pt window, and the view re-lays out to it.
+    mockedFrame.mockReturnValue({ x: 0, y: 0, width: 466, height: 678 });
+    rerender({});
+    act(() => result.current.onLayout(layoutWithHeight(678 - HEADER_HEIGHT)));
+
+    expect(result.current.offset).toBe(HEADER_HEIGHT);
   });
 
   it("keeps the header height on Android, which has no sheets", () => {

@@ -139,6 +139,7 @@ Every module must follow SOLID:
 - Named exports only (no default exports except for Next.js pages/layouts, Next.js metadata routes such as `robots.ts` and `sitemap.ts`, and Expo Router route modules under `apps/mobile/app/`, which the router requires to default-export their screen)
 - Kebab-case file names (e.g., `user-profile.tsx`, not `UserProfile.tsx`)
 - Use `@/` import alias for all `src/` imports
+- Comments describe current behaviour and why; history goes in the commit message. No "used to", "as before" or "previously": a fresh session can't see what came before
 
 ## Design System (Enforced)
 
@@ -155,6 +156,10 @@ All UI code must use the design system defined in `apps/web/src/app/globals.css`
 - Web (`apps/web/eslint.config.mjs`) — blocks raw Tailwind greys (`bg-gray-*`, `text-slate-*`, …), arbitrary color values (`bg-[#...]`), and arbitrary shadow/radius values (`shadow-[...]`, `rounded-[...]`) inside `className`.
 - Mobile + desktop (`apps/{mobile,desktop}/eslint.config.mjs`) — blocks numeric `fontSize` literals and hex color strings assigned to `color`/`backgroundColor`/`borderColor` inside `src/`, `app/`, and `components/`.
 - Suppress legitimate exceptions with `// eslint-disable-next-line no-restricted-syntax -- <reason>` and explain why (e.g. an emoji glyph sized as a visual, not typography). See `docs/features/design-system.md` → "Lint guardrails" for the full rule set.
+
+## Localization
+
+User-facing text lives in the shared catalogue, in English **and** Polish: `packages/shared/src/i18n/messages/{en,pl}/`. Texts only the native apps show go in `native.ts` there. Show a text with `t("…")` from `useTranslation()` (web client, iOS and Android) or `getTranslator()` (web server). A missing Polish text fails `pnpm typecheck`, and literal text in JSX fails lint. Never translate a stored value (`Untitled`, `Notes`) or an API/MCP response. How-to, glossary and which screens are still English: [`docs/features/localization.md`](./docs/features/localization.md).
 
 ## Testing Requirements
 
@@ -192,7 +197,7 @@ Beta TestFlight builds (Mac App Store Connect, iOS, Android internal track) are 
 
 Production / public-store releases still require explicit user approval — those affect non-tester users. That covers the Apple App Review submission lanes (`cd apps/mobile && pnpm release:promote:ios`, `cd apps/desktop && pnpm release:promote`), the rebuild-and-upload hotfix lanes (`pnpm release:prod:*`, `pnpm release:production`), and any App Store / Play Store submission or public release done by hand.
 
-**Release train** (`FACTORY_TRAIN=1`, [ADR-0109](./docs/adr/0109-production-release-train.md)): dragging a Release issue (label `release-train`) to **Approved** on the board is the explicit approval for that train's production steps: the Apple promote and phased-release lanes, the Play promote, rollout and halt lanes, and the Vercel promote of drafto.eu. The factory runs them from bash only (`scripts/release-train.sh`, `assertTrainStoreLane`'s exact allowlist), never from an LLM session. No session runs them for a train card, and the rebuild lanes (`release:prod:*`, `release:production`) stay human-only.
+**Release train** (`FACTORY_TRAIN=1`, [ADR-0109](./docs/adr/0109-production-release-train.md)): dragging a Release issue (label `release-train`) to **Approved** on the board is the explicit approval for that train's production steps: the Apple promote and phased-release lanes, the Play promote, rollout and halt lanes, and the Vercel promote of drafto.eu. The drag also approves the store texts the issue shows ("What's New" and the listing texts, [ADR-0132](./docs/adr/0132-release-train-writes-the-store-texts.md)): change a listing text in `apps/{mobile,desktop}/store/metadata/`, never in the stores. The factory runs them from bash only (`scripts/release-train.sh`, `assertTrainStoreLane`'s exact allowlist), never from an LLM session; the session that drafts "What's New" has no tools and no credentials. No session runs them for a train card, and the rebuild lanes (`release:prod:*`, `release:production`) stay human-only.
 
 ### Desktop (macOS) builds from any checkout after `pnpm install`
 
@@ -359,9 +364,9 @@ Full reference with all 9 tools enumerated, auth model, and registry publishing 
 
 ## Privacy Policy Maintenance
 
-The policy at [drafto.eu/privacy](https://drafto.eu/privacy) (`apps/web/src/app/privacy/page.tsx`) is linked from the App Store and Play listings, so it must describe what the apps actually do. Processor inventory, code locations and the guard test: [`docs/features/privacy-policy.md`](./docs/features/privacy-policy.md).
+The policy at [drafto.eu/privacy](https://drafto.eu/privacy) (`apps/web/src/app/privacy/policy-en.tsx`, and `policy-pl.tsx` in Polish) is linked from the App Store and Play listings, so it must describe what the apps actually do. Processor inventory, code locations and the guard test: [`docs/features/privacy-policy.md`](./docs/features/privacy-policy.md).
 
-**Maintenance rules (agents must follow):** update `apps/web/src/app/privacy/page.tsx` — and its "Last updated" date — in the **same PR** whenever a change:
+**Maintenance rules (agents must follow):** update `policy-en.tsx` and `policy-pl.tsx` in `apps/web/src/app/privacy/` — and `LAST_UPDATED` in `policy-dates.ts` — in the **same PR** whenever a change:
 
 - adds, removes, or swaps a third-party service or SDK that receives user data (analytics, error tracking, email, AI, auth provider, hosting, storage)
 - collects a new category of personal data, or a new field on the user or account

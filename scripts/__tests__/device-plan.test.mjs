@@ -92,6 +92,17 @@ describe("deriveDevicePlan", () => {
     assert.ok(plan.reasons.some((r) => /tagged requires-host-offline/.test(r)));
   });
 
+  it("the iPhone Duo fold flow runs only through its runner (ADR-0119)", () => {
+    const plan = deriveDevicePlan({
+      diffFiles: [`${E2E}/ios-only/11-duo-fold.yaml`, `${E2E}/run-duo-e2e.sh`, `${E2E}/duo-sim.sh`],
+      flowTags: { [`${E2E}/ios-only/11-duo-fold.yaml`]: ["iphone-duo"] },
+    });
+    assert.equal(plan.applicable, true);
+    assert.deepEqual(plan.platforms.ios.flows, [`${E2E}/ios-all.yaml`]);
+    assert.equal(plan.platforms.android, undefined);
+    assert.ok(plan.reasons.some((r) => /11-duo-fold\.yaml skipped on ios: .*runner/.test(r)));
+  });
+
   it("README-only, web-only and store-only diffs are not applicable", () => {
     for (const diffFiles of [
       [`${E2E}/README.md`],

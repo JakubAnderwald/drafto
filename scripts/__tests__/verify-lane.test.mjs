@@ -41,6 +41,7 @@ import {
   bypassFact,
   bypassFileProblem,
   classifyRun,
+  guardVouched,
   countToolUses,
   curlConfigText,
   laneEnv,
@@ -1106,6 +1107,28 @@ describe("readKnobs", () => {
 });
 
 // ── classification ──────────────────────────────────────────────────────────
+
+describe("guardVouched (ADR-0114: only a guarded session's follow-up is filed)", () => {
+  const ok = { exitCode: 0, guard: { ok: true, transcript: "t" } };
+  it("vouches for a guarded report and a salvage on the guard's word", () => {
+    assert.equal(guardVouched("reported", ok), true);
+    assert.equal(guardVouched("salvaged", null), true);
+  });
+  it("never for an unguarded run, an unverified report, or any other outcome", () => {
+    assert.equal(guardVouched("guard", ok), false);
+    assert.equal(guardVouched("reported", { exitCode: 0, guard: { ok: false } }), false);
+    assert.equal(guardVouched("reported", { exitCode: null }), false);
+    for (const o of ["timeout", "lost", "error", "no-result", "terminated", "session-limit"]) {
+      assert.equal(guardVouched(o, ok), false, o);
+    }
+  });
+  it("matches what classifyRun calls an unguarded run", () => {
+    const parsed = { status: "ok", verdict: "pass" };
+    const c = classifyRun({ exit: { exitCode: 0, guard: { ok: false } }, parsed });
+    assert.equal(c.outcome, "guard");
+    assert.equal(guardVouched(c.outcome, { exitCode: 0, guard: { ok: false } }), false);
+  });
+});
 
 describe("classifyRun", () => {
   const reported = { status: "ok", verdict: "warn" };

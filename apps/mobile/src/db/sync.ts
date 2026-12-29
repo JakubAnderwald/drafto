@@ -8,6 +8,7 @@ import { contentUsageFromError, isContentQuotaError, isVisibleRemoteChange } fro
 import type { Database, StorageUsage } from "@drafto/shared";
 
 import { flushActivityDays, invalidateActivityDays, markAppOpened } from "@/db/activity-days";
+import { contentTextFor, contentTextOfParsed } from "@/db/content-text";
 import { clientTag, supabase } from "@/lib/supabase";
 
 type NotebookRow = Database["public"]["Tables"]["notebooks"]["Row"];
@@ -41,14 +42,22 @@ function mapNotebookRow(row: NotebookRow): SyncRecord {
   };
 }
 
+/** Whether <column> is in a raw record's comma-separated `_changed` list. */
+function changedLocally(raw: { _changed?: unknown }, column: string): boolean {
+  return typeof raw._changed === "string" && raw._changed.split(",").includes(column);
+}
+
 function mapNoteRow(row: NoteRow): SyncRecord {
+  const content = row.content ? JSON.stringify(row.content) : null;
   return {
     id: row.id,
     remote_id: row.id,
     notebook_id: row.notebook_id,
     user_id: row.user_id,
     title: row.title,
-    content: row.content ? JSON.stringify(row.content) : null,
+    content,
+    // Local-only search text (ADR-0110); pushNoteChanges never sends it.
+    content_text: content === null ? null : contentTextOfParsed(row.content, content),
     is_trashed: row.is_trashed,
     trashed_at: row.trashed_at ? toTimestamp(row.trashed_at) : null,
     created_at: toTimestamp(row.created_at),
@@ -383,6 +392,13 @@ async function runSync(db: WMDatabase): Promise<SyncResult> {
         // this device changed since its last push), and count it only when it
         // changes what the user sees, so the echo of our own push stays quiet.
         if (isVisibleRemoteChange(table, local, resolved)) remoteChangeCount += 1;
+        // content_text is derived from content (ADR-0110). When this device's
+        // content won, derive it again: an edit that keeps the visible text (bold,
+        // a heading, an image) leaves content_text out of _changed, so the
+        // resolution took the remote content_text.
+        if (table === "notes" && changedLocally(local, "content")) {
+          return { ...resolved, content_text: contentTextFor(resolved.content) };
+        }
         return resolved;
       },
     });

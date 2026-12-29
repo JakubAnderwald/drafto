@@ -36,7 +36,6 @@ const EXPECTED_ORDER = [
   "On Beta",
   "Releasing",
   "Released",
-  "Done",
   "Blocked",
 ];
 
@@ -53,7 +52,6 @@ function liveOptions() {
     { id: "opt_in_test", name: "In Test", color: "GREEN", description: "" },
     { id: "opt_approved", name: "Approved", color: "GREEN", description: "" },
     { id: "opt_released", name: "Released", color: "GREEN", description: "" },
-    { id: "opt_done", name: "Done", color: "PINK", description: "" },
     { id: "opt_blocked", name: "Blocked", color: "RED", description: "" },
   ];
 }
@@ -255,11 +253,11 @@ describe("setup-factory-board.sh", () => {
     const r = runBoard({
       statusOptions: [
         ...liveOptions(),
-        { id: "opt_done_2", name: "Done", color: "GRAY", description: "" },
+        { id: "opt_released_2", name: "Released", color: "GRAY", description: "" },
       ],
     });
     assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /Done/);
+    assert.match(r.stderr, /Released/);
     assert.equal(r.mutations.length, 0);
   });
 
@@ -279,6 +277,37 @@ describe("setup-factory-board.sh", () => {
       EXPECTED_ORDER,
     );
     assert.equal(sent.find((o) => o.name === "In Test").id, "opt_in_test");
+  });
+
+  // ADR-0120: Done was merged into Released. The live board still has Done
+  // until its cards are moved and the script is re-run with --allow-drop.
+  it("drops the retired Done column only with --allow-drop, keeping every other id", () => {
+    const withDone = [
+      ...liveOptions().slice(0, 6),
+      { id: "opt_testing", name: "Testing", color: "ORANGE", description: "" },
+      ...liveOptions().slice(6, 8),
+      { id: "opt_on_beta", name: "On Beta", color: "PINK", description: "" },
+      { id: "opt_releasing", name: "Releasing", color: "ORANGE", description: "" },
+      liveOptions()[8],
+      { id: "opt_done", name: "Done", color: "GRAY", description: "" },
+      ...liveOptions().slice(9),
+    ];
+    const refused = runBoard({ statusOptions: withDone });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /Done/);
+    assert.equal(refused.mutations.length, 0);
+
+    const r = runBoard({ statusOptions: withDone, args: ["--allow-drop"] });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /--allow-drop: deleting Status option\(s\)[^\n]*Done/);
+    const sent = sentOptions(r.updates[0]);
+    assert.deepEqual(
+      sent.map((o) => o.name),
+      EXPECTED_ORDER,
+    );
+    for (const o of withDone.filter((x) => x.name !== "Done")) {
+      assert.equal(sent.find((s) => s.name === o.name).id, o.id, `${o.name} keeps its id`);
+    }
   });
 
   it("--dry-run prints the payload with ids and performs no mutation", () => {
@@ -346,7 +375,7 @@ describe("setup-factory-board.sh", () => {
       EXPECTED_ORDER,
     );
     assert.equal(sent.find((o) => o.name === "In Progress").id, "def_in_progress");
-    assert.equal(sent.find((o) => o.name === "Done").id, "def_done");
+    assert.ok(!sent.some((o) => o.name === "Done"), "GitHub's default Done is replaced too");
   });
 
   it("reports a GraphQL error on the update instead of dying silently", () => {

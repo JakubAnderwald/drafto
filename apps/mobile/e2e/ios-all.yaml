@@ -46,8 +46,11 @@ appId: eu.drafto.mobile
     id: "signup-password-input-toggle"
 - tapOn: "Min. 6 characters"
 - inputText: "not-the-real-password"
-# hideKeyboard fails on iOS; a tap on the screen's static subtitle closes it.
-- tapOn: "Create your Drafto account"
+# hideKeyboard fails on iOS; helpers/close-keyboard.yaml taps the static subtitle until it closes.
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Create your Drafto account"
 - tapOn:
     id: "signup-submit"
 - extendedWaitUntil:
@@ -61,10 +64,16 @@ appId: eu.drafto.mobile
 
 - tapOn: "you@example.com"
 - inputText: ${E2E_TEST_EMAIL}
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn: "Your password"
 - inputText: "${typeof E2E_TEST_PASSWORD !== 'undefined' ? E2E_TEST_PASSWORD : MAESTRO_E2E_TEST_PASSWORD}"
-- tapOn: "Sign in to your Drafto account"
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Sign in to your Drafto account"
 - tapOn:
     id: "login-button"
 
@@ -325,8 +334,11 @@ appId: eu.drafto.mobile
 - tapOn:
     id: "delete-account-input"
 - inputText: "DELET"
-# hideKeyboard fails on iOS; a tap on the dialog's static prompt closes it.
-- tapOn: "Type DELETE to confirm"
+# hideKeyboard fails on iOS; helpers/close-keyboard.yaml taps the dialog's static prompt until it closes.
+- runFlow:
+    file: helpers/close-keyboard.yaml
+    env:
+      TAP_TEXT: "Type DELETE to confirm"
 - assertVisible:
     id: "delete-account-confirm"
     enabled: false

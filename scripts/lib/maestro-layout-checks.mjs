@@ -786,6 +786,90 @@ export function navModeReport(dumpsys, densityText) {
 }
 
 // ---------------------------------------------------------------------------
+// fills-screen (iPhone Duo, ADR-0119)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where to look for letterbox bars, as fractions of the image: a thin band
+ * just inside each edge, clear of the rounded corners (masked out of a simctl
+ * screenshot), the status bar's text and the home indicator.
+ */
+export const FILLS_SCREEN_STRIPS = Object.freeze({
+  left: { x: [0.01, 0.03], y: [0.3, 0.7] },
+  right: { x: [0.97, 0.99], y: [0.3, 0.7] },
+  top: { x: [0.25, 0.45], y: [0.005, 0.012] },
+  bottom: { x: [0.1, 0.3], y: [0.985, 0.995] },
+});
+
+/** A sample counts as letterbox when every channel is at most this. */
+export const LETTERBOX_MAX = 3;
+
+/**
+ * Whether the app fills the whole display in a screenshot of it (`xcrun
+ * simctl io <udid> screenshot --display=<n>`), or sits in a smaller window
+ * with black bars around it, as an app built with an older iOS SDK does on
+ * the iPhone Duo's inner display.
+ *
+ * `maestro hierarchy` can't answer this on the Duo: Maestro measures in the
+ * outer display's coordinates, so on the inner display its frames are offset
+ * and its screenshots show the wrong display. So this reads the pixels: each
+ * edge strip (FILLS_SCREEN_STRIPS) must not be pure black. The app's light
+ * and dark backgrounds are both lighter than LETTERBOX_MAX, so the check works
+ * in either appearance; a masked (transparent) pixel is skipped.
+ *
+ * <sizes> are the "WIDTHxHEIGHT" the screenshot may be; any other size is
+ * "not measured" (the wrong display, or the wrong orientation).
+ */
+export function fillsScreen(png, { sizes = [], cols = 6, rows = 6, maxBlackShare = 0.9 } = {}) {
+  const size = `${png.width}x${png.height}`;
+  if (sizes.length > 0 && !sizes.includes(size)) {
+    return unmeasured("fills-screen", `screenshot is ${size}, expected ${sizes.join(" or ")}`, {
+      size,
+    });
+  }
+  // The share of black, unmasked samples in a region, or null if all masked.
+  const blackShare = ({ x, y }) => {
+    let black = 0;
+    let counted = 0;
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const px = Math.round((x[0] + ((col + 0.5) / cols) * (x[1] - x[0])) * (png.width - 1));
+        const py = Math.round((y[0] + ((row + 0.5) / rows) * (y[1] - y[0])) * (png.height - 1));
+        const { r, g, b, a } = png.pixel(px, py);
+        if (a === 0) continue;
+        counted++;
+        if (r <= LETTERBOX_MAX && g <= LETTERBOX_MAX && b <= LETTERBOX_MAX) black++;
+      }
+    }
+    return counted === 0 ? null : black / counted;
+  };
+  const strips = {};
+  const letterboxed = [];
+  for (const [side, region] of Object.entries(FILLS_SCREEN_STRIPS)) {
+    const share = blackShare(region);
+    strips[side] = share;
+    if (share !== null && share >= maxBlackShare) letterboxed.push(side);
+  }
+  // The middle of the display, where any app window is.
+  const centre = blackShare({ x: [0.4, 0.6], y: [0.4, 0.6] });
+  const details = { size, strips, centre };
+  if (Object.values(strips).every((share) => share === null)) {
+    return unmeasured("fills-screen", "every edge strip is masked", details);
+  }
+  if (centre === null || centre >= maxBlackShare) {
+    return unmeasured("fills-screen", "the display is black (off, or the wrong display)", details);
+  }
+  return letterboxed.length === 0
+    ? verdict("fills-screen", true, "the app reaches every edge of the display", details)
+    : verdict(
+        "fills-screen",
+        false,
+        `black bars at the ${letterboxed.join(", ")} edge(s)`,
+        details,
+      );
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -801,6 +885,7 @@ Checks (each prints one JSON line; exit 0 pass, 1 fail, 2 bad input or nothing t
                              [--screen-width <px>]
   nav-mode                   --dumpsys <txt> --density <wm density output file>
   bounds                     --hierarchy <json> (--id <regex> | --text <regex>)
+  fills-screen               --screenshot <png> [--sizes <WxH>[,<WxH>...]]
 
 <regex> values are anchored for you: --alt 'photo\\.jpg' matches the whole label.`;
 
@@ -882,6 +967,11 @@ export function runCli(argv, read = (file) => readFileSync(file)) {
         break;
       case "nav-mode":
         result = navModeReport(text("dumpsys"), text("density"));
+        break;
+      case "fills-screen":
+        result = fillsScreen(decodePng(read(requireFlag(flags, "screenshot"))), {
+          sizes: flags.sizes ? String(flags.sizes).split(",").filter(Boolean) : [],
+        });
         break;
       case "bounds": {
         const selector = {};

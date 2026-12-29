@@ -37,9 +37,29 @@ function applyTheme(resolved: ResolvedTheme) {
   syncThemeColorMeta(resolved);
 }
 
+/**
+ * The external store's snapshot: the preference and what it resolves to. Under "system" the
+ * resolved theme changes with the OS while the preference stays put, so both have to be in the
+ * snapshot for `useSyncExternalStore` to re-render consumers on an OS change. The object is
+ * immutable and replaced only when a field changes, so `getSnapshot` returns a stable reference.
+ */
+interface ThemeSnapshot {
+  readonly theme: Theme;
+  readonly resolvedTheme: ResolvedTheme;
+}
+
+/** What the server renders, and what the client hydrates against. */
+const SERVER_SNAPSHOT: ThemeSnapshot = { theme: "system", resolvedTheme: "light" };
+
+function readClientSnapshot(): ThemeSnapshot {
+  const theme = getStoredTheme();
+  return { theme, resolvedTheme: resolveTheme(theme) };
+}
+
 // External store for theme preference
 let listeners: Array<() => void> = [];
-let currentTheme: Theme = typeof window !== "undefined" ? getStoredTheme() : "system";
+let snapshot: ThemeSnapshot =
+  typeof window !== "undefined" ? readClientSnapshot() : SERVER_SNAPSHOT;
 
 function subscribe(listener: () => void): () => void {
   listeners = [...listeners, listener];
@@ -48,17 +68,35 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function getSnapshot(): Theme {
-  return currentTheme;
+function getSnapshot(): ThemeSnapshot {
+  return snapshot;
 }
 
-function getServerSnapshot(): Theme {
-  return "system";
+function getServerSnapshot(): ThemeSnapshot {
+  return SERVER_SNAPSHOT;
+}
+
+function notifyListeners() {
+  listeners.forEach((l) => l());
+}
+
+/** Replaces the snapshot when either field differs from it. Returns whether it did. */
+function updateSnapshot(theme: Theme, resolvedTheme: ResolvedTheme): boolean {
+  if (snapshot.theme === theme && snapshot.resolvedTheme === resolvedTheme) return false;
+  snapshot = { theme, resolvedTheme };
+  return true;
+}
+
+/** Re-resolves the current preference, applies it, and notifies if the snapshot changed. */
+function refreshResolvedTheme() {
+  const resolved = resolveTheme(snapshot.theme);
+  applyTheme(resolved);
+  if (updateSnapshot(snapshot.theme, resolved)) notifyListeners();
 }
 
 function setThemeInternal(theme: Theme) {
-  currentTheme = theme;
   const resolved = resolveTheme(theme);
+  updateSnapshot(theme, resolved);
   applyTheme(resolved);
   try {
     if (typeof window !== "undefined") {
@@ -67,30 +105,27 @@ function setThemeInternal(theme: Theme) {
   } catch {
     // localStorage may not be available in some environments
   }
-  listeners.forEach((l) => l());
+  notifyListeners();
 }
 
 export function useTheme() {
-  const theme = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
-  const resolvedTheme = resolveTheme(theme);
+  const { theme, resolvedTheme } = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
-  // Listen for system preference changes when theme is "system"
+  // Follow system preference changes when theme is "system". Every consumer adds a handler;
+  // the first one to run updates the snapshot, and the rest find it unchanged.
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const handler = () => {
-      if (currentTheme === "system") {
-        applyTheme(getSystemTheme());
-        listeners.forEach((l) => l());
-      }
+      if (snapshot.theme === "system") refreshResolvedTheme();
     };
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
   }, []);
 
-  // Apply theme on mount
+  // Apply theme on mount, re-resolving in case the OS changed after the module loaded.
   useEffect(() => {
-    applyTheme(resolveTheme(currentTheme));
+    refreshResolvedTheme();
   }, []);
 
   const setTheme = useCallback((newTheme: Theme) => {

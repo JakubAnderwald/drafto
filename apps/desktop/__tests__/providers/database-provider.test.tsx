@@ -5,6 +5,8 @@ import { hasUnsyncedChanges } from "@nozbe/watermelondb/sync";
 import NetInfo from "@react-native-community/netinfo";
 import { renderHook, act, waitFor } from "@testing-library/react-native";
 
+import { database } from "@/db";
+import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { syncDatabase, SyncNetworkError } from "@/db/sync";
 import { Alert } from "react-native";
 import {
@@ -21,8 +23,9 @@ import {
   fetchStorageUsage,
 } from "@/lib/data";
 import type { UploadResult } from "@/lib/data";
-import { resetStorageFullAlert, STORAGE_FULL_ALERT_TITLE } from "@/lib/storage-full-alert";
-import { CONTENT_FULL_ALERT_TITLE } from "@/lib/content-full-alert";
+import { nativeTranslator } from "@drafto/shared/i18n/native";
+import { LanguageProvider, useLanguage } from "@/providers/language-provider";
+import { resetStorageFullAlert } from "@/lib/storage-full-alert";
 import { useAuth } from "@/providers/auth-provider";
 import {
   AUTO_SYNC_DEBOUNCE_MS,
@@ -83,6 +86,10 @@ jest.mock("@/db/sync", () => {
   class SyncNetworkError extends Error {}
   return { syncDatabase: jest.fn(), SyncNetworkError };
 });
+
+jest.mock("@/db/backfill-content-text", () => ({
+  backfillNoteContentText: jest.fn(() => Promise.resolve(0)),
+}));
 
 jest.mock("@/lib/data", () => ({
   processPendingUploads: jest.fn(),
@@ -1029,11 +1036,41 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     await waitFor(() =>
       expect(Alert.alert).toHaveBeenCalledWith(
-        STORAGE_FULL_ALERT_TITLE,
+        "Storage Full",
         storageFullMessage(usage.usedBytes, usage.quotaBytes),
       ),
     );
     expect(Alert.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it("alerts in the language chosen while the usage was read", async () => {
+    const usage = { usedBytes: 52_000_000, quotaBytes: 52_428_800 };
+    let resolveUsage!: (value: typeof usage) => void;
+    mockFetchStorageUsage.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveUsage = resolve;
+      }),
+    );
+    mockProcessPendingUploads.mockResolvedValue({ uploaded: 0, storageFull: 1 });
+
+    const { result } = renderHook(() => useLanguage(), {
+      wrapper: ({ children }) => <LanguageProvider>{wrapper({ children })}</LanguageProvider>,
+    });
+    await waitFor(() => expect(mockFetchStorageUsage).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      result.current.setPreference("pl");
+    });
+    await act(async () => {
+      resolveUsage(usage);
+    });
+
+    const pl = nativeTranslator("pl");
+    expect(Alert.alert).toHaveBeenCalledTimes(1);
+    expect(Alert.alert).toHaveBeenCalledWith(
+      pl.t("native.mac.storageFullTitle"),
+      storageFullMessage(usage.usedBytes, usage.quotaBytes, pl),
+    );
   });
 
   it("still alerts when the usage can't be read", async () => {
@@ -1043,7 +1080,7 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     await waitFor(() =>
       expect(Alert.alert).toHaveBeenCalledWith(
-        STORAGE_FULL_ALERT_TITLE,
+        "Storage Full",
         storageFullMessage(undefined, undefined),
       ),
     );
@@ -1065,7 +1102,7 @@ describe("DatabaseProvider storage-full alert (issue #794)", () => {
 
     expect(Alert.alert).toHaveBeenCalledTimes(1);
     expect(Alert.alert).toHaveBeenCalledWith(
-      STORAGE_FULL_ALERT_TITLE,
+      "Storage Full",
       storageFullMessage(undefined, undefined),
     );
   });
@@ -1134,7 +1171,7 @@ describe("DatabaseProvider notes refused for the content quota (ADR 0090)", () =
     await waitFor(() => expect(result.current.isContentFull).toBe(true));
     await waitFor(() => expect(result.current.isSyncing).toBe(false));
     expect(result.current.lastSyncError).toBe(message);
-    expect(Alert.alert).toHaveBeenCalledWith(CONTENT_FULL_ALERT_TITLE, message);
+    expect(Alert.alert).toHaveBeenCalledWith("Notes Full", message);
 
     await act(async () => {
       await result.current.sync();
@@ -1147,6 +1184,39 @@ describe("DatabaseProvider notes refused for the content quota (ADR 0090)", () =
     });
     expect(result.current.isContentFull).toBe(false);
     expect(result.current.lastSyncError).toBeNull();
+  });
+
+  it("alerts in the language chosen since launch, and a new language starts no sync", async () => {
+    let choose: ReturnType<typeof useLanguage>["setPreference"] = () => "en";
+    const { result } = renderHook(
+      () => {
+        choose = useLanguage().setPreference;
+        return useDatabase();
+      },
+      {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <LanguageProvider>
+            <DatabaseProvider>{children}</DatabaseProvider>
+          </LanguageProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(mockSyncDatabase).toHaveBeenCalled());
+    await waitFor(() => expect(result.current.isSyncing).toBe(false));
+    const syncs = mockSyncDatabase.mock.calls.length;
+
+    act(() => void choose("pl"));
+    await flushEffects();
+    expect(mockSyncDatabase).toHaveBeenCalledTimes(syncs);
+
+    mockSyncDatabase.mockResolvedValue(REFUSED);
+    await act(async () => {
+      await result.current.sync();
+    });
+    expect(Alert.alert).toHaveBeenCalledWith(
+      "Brak miejsca na notatki",
+      contentFullMessage(FULL.usedBytes, FULL.quotaBytes, nativeTranslator("pl")),
+    );
   });
 
   it("an unrelated failure after a refusal reads as a sync failure, not notes full", async () => {
@@ -1319,5 +1389,51 @@ describe("DatabaseProvider activity days (ADR-0088)", () => {
     });
 
     expect(mockLocalStorage.size).toBe(0);
+  });
+});
+
+describe("DatabaseProvider content_text backfill (ADR-0110)", () => {
+  const mockBackfill = backfillNoteContentText as jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUseAuth.mockReturnValue({ user: TEST_USER, isApproved: true });
+    mockSyncDatabase.mockResolvedValue({ remoteChangeCount: 0 });
+    mockProcessPendingUploads.mockResolvedValue(NO_UPLOADS);
+    mockCleanupOrphanedFiles.mockResolvedValue(undefined);
+    mockEnsureLocalIdentity.mockResolvedValue("ready");
+  });
+
+  it("backfills the app database once on mount, and not again on a re-render", async () => {
+    const { result, rerender } = renderHook(() => useDatabase(), { wrapper });
+    await waitFor(() => expect(result.current.lastSyncedAt).not.toBeNull());
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledWith(database);
+    expect(mockBackfill.mock.calls[0][0]).toBe(database);
+
+    // A plain re-render, a token refresh (new user object), losing approval and
+    // a sign-out all re-render the provider without remounting it.
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: { id: TEST_USER.id }, isApproved: true });
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: TEST_USER, isApproved: false });
+    rerender(undefined);
+    mockUseAuth.mockReturnValue({ user: null, isApproved: false });
+    rerender(undefined);
+    await flushEffects();
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+  });
+
+  it("backfills even when no user is signed in, since the column is local-only", async () => {
+    mockUseAuth.mockReturnValue({ user: null, isApproved: false });
+
+    renderHook(() => useDatabase(), { wrapper });
+    await flushEffects();
+
+    expect(mockBackfill).toHaveBeenCalledTimes(1);
+    expect(mockBackfill).toHaveBeenCalledWith(database);
+    expect(mockSyncDatabase).not.toHaveBeenCalled();
   });
 });

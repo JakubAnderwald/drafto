@@ -47,7 +47,7 @@ tags:
 - tapOn:
     id: "signup-password-input"
 - inputText: "abc"
-# hideKeyboard fails on iOS; a tap on the screen's static subtitle closes it.
+# hideKeyboard fails on iOS; helpers/close-keyboard.yaml taps the static subtitle until it closes.
 - runFlow:
     when:
       platform: Android
@@ -57,7 +57,10 @@ tags:
     when:
       platform: iOS
     commands:
-      - tapOn: "Create your Drafto account"
+      - runFlow:
+          file: helpers/close-keyboard.yaml
+          env:
+            TAP_TEXT: "Create your Drafto account"
 - tapOn:
     id: "signup-submit"
 
@@ -89,7 +92,10 @@ tags:
     when:
       platform: iOS
     commands:
-      - tapOn: "Create your Drafto account"
+      - runFlow:
+          file: helpers/close-keyboard.yaml
+          env:
+            TAP_TEXT: "Create your Drafto account"
 - assertNotVisible:
     id: "signup-email-input-error"
 - assertVisible:

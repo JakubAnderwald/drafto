@@ -3,10 +3,11 @@ import { buildAttachmentCardCss } from "@drafto/shared";
 import {
   buildEditorColorCss,
   buildEditorCss,
+  EDITOR_COLUMN_CSS,
   EDITOR_FONT_CSS,
   EDITOR_LAYOUT_CSS,
 } from "@/lib/editor-css";
-import { semanticDark, semanticLight, spacing } from "@/theme/tokens";
+import { layout, semanticDark, semanticLight, spacing } from "@/theme/tokens";
 
 describe("buildEditorColorCss", () => {
   it("uses the light foreground on the dark background in dark mode", () => {
@@ -70,5 +71,24 @@ describe("EDITOR_LAYOUT_CSS", () => {
       `.ProseMirror { padding-left: ${spacing.lg}px; padding-right: ${spacing.lg}px; }`,
     );
     expect(EDITOR_LAYOUT_CSS).not.toMatch(/padding-(top|bottom)|padding:/);
+  });
+});
+
+describe("EDITOR_COLUMN_CSS (ADR-0119)", () => {
+  it("centres the body in a column as wide as the screen's readable column, gutter included", () => {
+    expect(EDITOR_COLUMN_CSS).toBe(
+      `.ProseMirror { max-width: ${layout.readableMaxWidth - 2 * spacing.lg}px; margin-left: auto; margin-right: auto; }`,
+    );
+  });
+
+  it("leaves the box model and padding-bottom to TenTap", () => {
+    expect(EDITOR_COLUMN_CSS).not.toMatch(/box-sizing|padding/);
+  });
+
+  it.each([
+    ["light", semanticLight, false],
+    ["dark", semanticDark, true],
+  ] as const)("ships with the editor's stylesheet in %s mode", (_mode, semantic, isDark) => {
+    expect(buildEditorCss(semantic, isDark)).toContain(EDITOR_COLUMN_CSS);
   });
 });

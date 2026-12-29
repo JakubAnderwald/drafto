@@ -35,7 +35,8 @@
 //                                       board column + status:* label, logged.
 //                                       On Beta and Released get release's
 //                                       release-train checks (--force waives
-//                                       them, and the claim); Releasing never.
+//                                       them, and the claim); never into
+//                                       Releasing.
 //   log <n> --step <s> (--body <t> | --body-file <f|->) [--key <k>]
 //                                       one log entry; with --key, posted once.
 //   plan <n> --body-file <f|->          post the plan comment (factory format),
@@ -68,7 +69,8 @@
 //                                       merged PR and the train on; with the
 //                                       train on a merged card goes to On Beta,
 //                                       not Released). Releasing is never a
-//                                       target. Handing a card past a human
+//                                       target, except in place for a card
+//                                       the train already put there. Handing a card past a human
 //                                       gate needs that gate's approval logged
 //                                       first. Logs the handback, then removes
 //                                       the label (and withdraws the entry if
@@ -188,9 +190,9 @@ export const HANDBACK_NEXT = Object.freeze({
     "--release runs its merge gates, squash-merges and dispatches the betas (with the release train on, the card goes to On Beta instead).",
   "On Beta":
     "it waits for the release train: the Release issue lists it, ships it to production once you approve that issue, posts a Now live note and moves the card to Released.",
-  Releasing: "nothing (Releasing is the Release issue's column; cards never go there).",
+  Releasing:
+    "nothing (the release train put it here with its approved Release issue; it moves the card to Released once every platform is live).",
   Released: "nothing (the card is shipped).",
-  Done: "nothing (the card is closed out).",
   Blocked: "nothing until you move it out of Blocked.",
 });
 
@@ -218,7 +220,6 @@ export const COLUMN_ORDER = Object.freeze([
   "On Beta",
   "Releasing",
   "Released",
-  "Done",
 ]);
 
 // The production release train (FACTORY_TRAIN on the factory). Its state file
@@ -406,8 +407,9 @@ function trainUnknownReason(train) {
 }
 
 // Why a card can't be handed back in column `to`: {hard, soft}, each a
-// reason or "". `hard` (no column, an unknown one, Planning, Releasing) always
-// refuses; `soft` (the plan comment or open PR the column needs, and the
+// reason or "". `hard` (no column, an unknown one, Planning, Releasing unless
+// the card is already there: the train put an approved train's card there)
+// always refuses; `soft` (the plan comment or open PR the column needs, and the
 // release-train checks) yields to --force. `train` is readTrainState()'s
 // result (absent: unknown) and `from` the card's current column; both matter
 // only for On Beta and Released.
@@ -416,9 +418,9 @@ export function handbackBlocker(to, { hasPlan, pr, issue, train = null, from = n
   if (!to) out.hard = "the card's column can't be read";
   else if (to === "Planning")
     out.hard = "Planning is the factory's own transient column; hand back to Ready instead";
-  else if (to === "Releasing")
+  else if (to === "Releasing" && from !== "Releasing")
     out.hard =
-      "Releasing is the release train's own column (its Release issue rolls out there); a merged card goes to On Beta";
+      "Releasing is the release train's own column (it moves an approved train's Release issue and cards there); a merged card goes to On Beta";
   else if (!BOARD_COLUMNS.has(to)) out.hard = `unknown column "${to}"`;
   else if (PLAN_REQUIRED_COLUMNS.has(to) && !hasPlan) {
     out.soft = `${to} needs the factory plan comment (post it with \`drive-issue plan ${issue}\`)`;
@@ -436,14 +438,14 @@ export const TRAIN_COLUMNS = new Set(["On Beta", "Released"]);
 // Why a card can't go to `to` while the release train is as `train` says
 // (readTrainState()'s result; absent: unknown), or "": On Beta needs the PR
 // merged into main and the train known and on, and with the train on Released is only
-// for a card already in Released or Done. Every other column gets "". Both
+// for a card already in Released. Every other column gets "". Both
 // `release` (through handbackBlocker) and `move` apply it, so a card can't
 // reach On Beta or Released by a `move` that a handback would refuse, and then
 // be released from there: On Beta is the column the train collects from, so an
 // unmerged card there, or one merged into another branch, could be listed on a
 // Release issue (and get "Now live") for a change no build has, and a card moved to
 // Released would skip the train. A factory state file that exists but can't
-// be parsed refuses Released too (from any column but Released and Done): the
+// be parsed refuses Released too (from any column but Released): the
 // train may be on, and this checkout's copy can't stand in for it. --force
 // waives it in both.
 export function trainBlocker(to, { pr, issue, train = null, from = null }) {
@@ -460,10 +462,10 @@ export function trainBlocker(to, { pr, issue, train = null, from = null }) {
     }
     return "";
   }
-  if (to === "Released" && train?.unreadable && from !== "Released" && from !== "Done") {
+  if (to === "Released" && train?.unreadable && from !== "Released") {
     return `the factory's release-train state (${train.unreadable}) can't be parsed, so the train may be on and own this card (a merged card would wait in On Beta); check it on the Mac mini, then pass --force if the train is off`;
   }
-  if (to === "Released" && train?.enabled && from !== "Released" && from !== "Done") {
+  if (to === "Released" && train?.enabled && from !== "Released") {
     return 'the release train is on: a merged card waits in On Beta and the train moves it to Released once it is live (hand back with --to "On Beta")';
   }
   return "";

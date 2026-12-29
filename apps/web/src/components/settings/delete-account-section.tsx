@@ -18,15 +18,11 @@ import { Label } from "@/components/ui/label";
 import { useAppleDeletionConfirmation } from "@/hooks/use-apple-deletion-confirmation";
 import { getLoadedAppleIdAuth } from "@/lib/apple/apple-js";
 import { requestAppleRevocationGrant } from "@/lib/apple/request-apple-revocation-grant";
+import { useTranslation } from "@/hooks/use-translation";
 import { cn } from "@/lib/cn";
 import { createClient } from "@/lib/supabase/client";
 
-const DELETE_ACCOUNT_LABEL = "Delete account";
-const DELETE_ACCOUNT_WARNING =
-  "This permanently deletes your Drafto account and all of your notebooks, notes and attachments. This cannot be undone.";
-const CONFIRMATION_PROMPT = `Type ${ACCOUNT_DELETE_CONFIRMATION} to confirm`;
 const ACCOUNT_DELETED_URL = "/login?deleted=1";
-const APPLE_NOTICE = appleDeletionNotice("popup");
 
 /**
  * True while the browser is still signed in as `userId`. Apple's popup can take a
@@ -64,6 +60,8 @@ export interface DeleteAccountSectionProps {
 }
 
 export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const router = useRouter();
   const inputId = useId();
   const [confirming, setConfirming] = useState(false);
@@ -96,7 +94,7 @@ export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
       // cancelled or failed step resolves null and the account is still deleted.
       const grant = await requestAppleRevocationGrant(getLoadedAppleIdAuth());
       if (!(await isStillSignedInAs(appleStep.userId))) {
-        setError(describeAccountDeletionFailure({ status: "unauthorized" }));
+        setError(describeAccountDeletionFailure({ status: "unauthorized" }, i18n));
         setPending(false);
         return;
       }
@@ -105,7 +103,7 @@ export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
 
     const result = await requestAccountDeletion({ baseUrl: "", appleRevocation });
     if (result.status !== "ok") {
-      setError(describeAccountDeletionFailure(result));
+      setError(describeAccountDeletionFailure(result, i18n));
       setPending(false);
       return;
     }
@@ -118,15 +116,15 @@ export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
   return (
     <Card className={cn("border-error border", className)} data-testid="delete-account-section">
       <CardHeader>
-        <h2 className="text-error text-lg font-semibold">{DELETE_ACCOUNT_LABEL}</h2>
-        <p className="text-fg-muted text-sm">{DELETE_ACCOUNT_WARNING}</p>
+        <h2 className="text-error text-lg font-semibold">{t("account.deleteTitle")}</h2>
+        <p className="text-fg-muted text-sm">{t("account.deleteWarning")}</p>
       </CardHeader>
       <CardBody>
         {confirming ? (
           <ConfirmDialog
-            title="Delete your account?"
-            confirmLabel={DELETE_ACCOUNT_LABEL}
-            cancelLabel="Cancel"
+            title={t("account.deleteConfirmTitle")}
+            confirmLabel={t("account.deleteTitle")}
+            cancelLabel={t("common.cancel")}
             variant="danger"
             error={error}
             loading={pending}
@@ -134,14 +132,14 @@ export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
             onConfirm={handleConfirm}
             onCancel={closeDialog}
           >
-            <p className="mb-3">{DELETE_ACCOUNT_WARNING}</p>
+            <p className="mb-3">{t("account.deleteWarning")}</p>
             {appleStep.applies && (
               <p className="mb-3" data-testid="delete-account-apple-notice">
-                {APPLE_NOTICE}
+                {appleDeletionNotice("popup", i18n)}
               </p>
             )}
             <Label htmlFor={inputId} className="mb-1 block">
-              {CONFIRMATION_PROMPT}
+              {t("account.deleteTypeToConfirm", { word: ACCOUNT_DELETE_CONFIRMATION })}
             </Label>
             <Input
               id={inputId}
@@ -156,7 +154,7 @@ export function DeleteAccountSection({ className }: DeleteAccountSectionProps) {
           </ConfirmDialog>
         ) : (
           <Button variant="danger" onClick={() => setConfirming(true)}>
-            {DELETE_ACCOUNT_LABEL}
+            {t("account.deleteTitle")}
           </Button>
         )}
       </CardBody>

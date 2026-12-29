@@ -792,7 +792,7 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     assert.equal(at("Releasing"), at("On Beta") + 1);
     assert.equal(at("Released"), at("Releasing") + 1);
     assert.match(HANDBACK_NEXT["On Beta"], /release train/);
-    assert.match(HANDBACK_NEXT.Releasing, /cards never go there/);
+    assert.match(HANDBACK_NEXT.Releasing, /approved Release issue/);
     assert.match(HANDBACK_NEXT.Approved, /On Beta/);
     assert.ok(!RISKY_CLAIM_COLUMNS.includes("On Beta"));
   });
@@ -802,6 +802,18 @@ describe("the production release train (FACTORY_TRAIN)", () => {
       const b = handbackBlocker("Releasing", { hasPlan: true, pr: merged(), issue: 1, train });
       assert.match(b.hard, /release train's own column/);
     }
+  });
+
+  it("hands a card the train put in Releasing back where it is", () => {
+    const train = { known: true, enabled: true, path: "p" };
+    const b = handbackBlocker("Releasing", {
+      hasPlan: true,
+      pr: merged(),
+      issue: 1,
+      train,
+      from: "Releasing",
+    });
+    assert.deepEqual(b, { hard: "", soft: "" });
   });
 
   it("hands back into On Beta only with the PR merged and the train on", () => {
@@ -831,7 +843,6 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     assert.match(at("Approved", on).soft, /--to "On Beta"/);
     assert.match(at("On Beta", on).soft, /train moves it to Released/);
     assert.deepEqual(at("Released", on), none, "a card already there is left alone");
-    assert.deepEqual(at("Done", on), none);
     assert.deepEqual(at("Approved", off), none, "train off: the old flow");
     assert.deepEqual(at("Approved", null), none);
     assert.deepEqual(at("Approved", { known: false, enabled: false }), none);
@@ -839,7 +850,7 @@ describe("the production release train (FACTORY_TRAIN)", () => {
 
   it("changes nothing for the other columns", () => {
     const on = { known: true, enabled: true, path: "p" };
-    for (const col of ["Backlog", "Ready", "Plan Review", "Done", "Blocked"]) {
+    for (const col of ["Backlog", "Ready", "Plan Review", "Blocked"]) {
       assert.deepEqual(handbackBlocker(col, { issue: 1, train: on, from: "Approved" }), {
         hard: "",
         soft: "",
@@ -1115,6 +1126,19 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     assert.equal(w.card.status, "Approved");
   });
 
+  it("hands back a card already in Releasing (an approved train's card) in place", async () => {
+    const w = world({
+      labels: [DRIVER_LABEL],
+      status: "Releasing",
+      pr: merged(),
+      comments: [planComment, approvedEntry],
+      trainState: ON,
+    });
+    const r = await w.driver.release(42, { note: "looked into it" });
+    assert.equal(r.column, "Releasing");
+    assert.equal(w.card.status, "Releasing");
+  });
+
   it("sends a merged card to Released only with the train off (or --force)", async () => {
     const base = {
       labels: [DRIVER_LABEL],
@@ -1298,11 +1322,10 @@ describe("the production release train (FACTORY_TRAIN)", () => {
     }
   });
 
-  it("still moves into Released with the train off or unknown, or from Released or Done", async () => {
+  it("still moves into Released with the train off or unknown, or from Released", async () => {
     for (const [trainState, from] of [
       [OFF, "Approved"],
       [null, "Approved"],
-      [ON, "Done"],
       [ON, "Released"],
     ]) {
       const w = world({ labels: [DRIVER_LABEL], status: from, pr: merged(), trainState });
@@ -1331,7 +1354,7 @@ describe("the production release train (FACTORY_TRAIN)", () => {
 
   it("reads the PR and the train only for a move into On Beta or Released", async () => {
     const w = world({ labels: [DRIVER_LABEL], status: "In Review", pr: openPr(), trainState: ON });
-    for (const col of ["In Progress", "Blocked", "Done", "Approved"]) {
+    for (const col of ["In Progress", "Blocked", "Approved"]) {
       await w.driver.move(42, col, { note: "x" });
     }
     assert.deepEqual(w.trainReads, []);

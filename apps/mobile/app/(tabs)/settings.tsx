@@ -1,38 +1,41 @@
 import { useMemo, useState } from "react";
-import { Text, View, StyleSheet, ScrollView, Pressable } from "react-native";
+import { Text, StyleSheet, ScrollView, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
 import { AboutSection } from "@/components/about-section";
 import { DeleteAccountDialog } from "@/components/delete-account-dialog";
+import { LanguageSetting } from "@/components/language-setting";
 import { StorageUsage } from "@/components/storage-usage";
 import { SyncStatus } from "@/components/sync-status";
 import { useAuth } from "@/providers/auth-provider";
-import { useTheme, type ThemePreference } from "@/providers/theme-provider";
+import { useTheme } from "@/providers/theme-provider";
 import { useHaptics } from "@/hooks/use-haptics";
 import { useNetworkStatus } from "@/hooks/use-network-status";
 import { useSafeSignOut } from "@/hooks/use-safe-sign-out";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
+import { useTranslation } from "@/hooks/use-translation";
 import { Button } from "@/components/ui/button";
+import { OptionTiles } from "@/components/ui/option-tiles";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-const THEME_OPTIONS: {
-  value: ThemePreference;
-  label: string;
-  icon: keyof typeof Ionicons.glyphMap;
-}[] = [
-  { value: "system", label: "System", icon: "phone-portrait-outline" },
-  { value: "light", label: "Light", icon: "sunny-outline" },
-  { value: "dark", label: "Dark", icon: "moon-outline" },
-];
+const THEME_OPTIONS = [
+  { value: "system", label: "native.settings.themeSystem", icon: "phone-portrait-outline" },
+  { value: "light", label: "native.settings.themeLight", icon: "sunny-outline" },
+  { value: "dark", label: "native.settings.themeDark", icon: "moon-outline" },
+] as const;
 
 export default function SettingsScreen() {
   const { deleteAccount } = useAuth();
   const { signOut, isSigningOut } = useSafeSignOut();
   const { semantic, theme, setTheme } = useTheme();
+  const { t } = useTranslation();
   const haptics = useHaptics();
   const { isConnected, isInternetReachable } = useNetworkStatus();
   const [isDeleteDialogVisible, setDeleteDialogVisible] = useState(false);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
 
   // Deletion runs on the server, so it is unavailable offline. Unknown reachability (`null`)
   // stays enabled; only an explicit `false` counts as offline. It also waits out a sign-out
@@ -41,53 +44,37 @@ export default function SettingsScreen() {
   const canDeleteAccount = isOnline && !isSigningOut;
 
   return (
-    <ScrollView style={styles.scroll} contentContainerStyle={styles.container}>
-      <Text style={styles.sectionTitle}>Appearance</Text>
-      <View style={styles.themeRow}>
-        {THEME_OPTIONS.map((option) => (
-          <Pressable
-            key={option.value}
-            style={[styles.themeOption, theme === option.value && styles.themeOptionActive]}
-            onPress={() => {
-              haptics.selection();
-              setTheme(option.value);
-            }}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: theme === option.value }}
-            accessibilityLabel={`${option.label} theme`}
-            testID={`theme-option-${option.value}`}
-          >
-            <Ionicons
-              name={option.icon}
-              size={20}
-              color={theme === option.value ? colors.primary[600] : semantic.fgMuted}
-            />
-            <Text
-              style={[
-                styles.themeOptionText,
-                theme === option.value && styles.themeOptionTextActive,
-              ]}
-            >
-              {option.label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+    <ScrollView style={styles.scroll} contentContainerStyle={[styles.container, columnStyle]}>
+      <Text style={styles.sectionTitle}>{t("native.settings.appearance")}</Text>
+      <OptionTiles
+        options={THEME_OPTIONS.map(({ value, label, icon }) => ({
+          value,
+          label: t(label),
+          icon,
+          accessibilityLabel: t("native.settings.themeLabel", { theme: t(label) }),
+        }))}
+        selected={theme}
+        onSelect={setTheme}
+        testIDPrefix="theme-option"
+      />
 
-      <Text style={styles.sectionTitle}>Sync</Text>
+      <Text style={styles.sectionTitle}>{t("settings.language")}</Text>
+      <LanguageSetting />
+
+      <Text style={styles.sectionTitle}>{t("native.settings.sync")}</Text>
       <SyncStatus />
 
-      <Text style={styles.sectionTitle}>Account</Text>
+      <Text style={styles.sectionTitle}>{t("native.settings.account")}</Text>
       <StorageUsage />
       <Button
-        title="Sign Out"
+        title={t("native.settings.signOut")}
         onPress={signOut}
         loading={isSigningOut}
         variant="danger"
         size="lg"
         fullWidth
         leftIcon={<Ionicons name="log-out-outline" size={20} color={colors.white} />}
-        accessibilityLabel="Sign out"
+        accessibilityLabel={t("common.signOut")}
         testID="sign-out-button"
       />
 
@@ -103,18 +90,18 @@ export default function SettingsScreen() {
         }}
         disabled={!canDeleteAccount}
         accessibilityRole="button"
-        accessibilityLabel="Delete account"
+        accessibilityLabel={t("account.deleteTitle")}
         accessibilityState={{ disabled: !canDeleteAccount }}
         testID="delete-account-row"
       >
         <Ionicons name="trash-outline" size={20} color={semantic.errorText} />
-        <Text style={styles.deleteRowText}>Delete account</Text>
+        <Text style={styles.deleteRowText}>{t("account.deleteTitle")}</Text>
       </Pressable>
       {!isOnline ? (
-        <Text style={styles.offlineNote}>Deleting your account needs an internet connection.</Text>
+        <Text style={styles.offlineNote}>{t("native.settings.deleteOffline")}</Text>
       ) : null}
 
-      <Text style={styles.sectionTitle}>About</Text>
+      <Text style={styles.sectionTitle}>{t("settings.about")}</Text>
       <AboutSection />
 
       <DeleteAccountDialog
@@ -145,33 +132,6 @@ const createStyles = (semantic: SemanticColors) =>
       marginTop: spacing.sm,
       marginBottom: spacing.xs,
       marginLeft: spacing.xs,
-    },
-    themeRow: {
-      flexDirection: "row",
-      gap: spacing.sm,
-    },
-    themeOption: {
-      flex: 1,
-      alignItems: "center",
-      gap: spacing.sm,
-      paddingVertical: spacing.lg,
-      backgroundColor: semantic.bg,
-      borderRadius: radii.lg,
-      borderWidth: 2,
-      borderColor: "transparent",
-    },
-    themeOptionActive: {
-      borderColor: colors.primary[600],
-      backgroundColor: semantic.bgSubtle,
-    },
-    themeOptionText: {
-      fontSize: fontSizes.md,
-      fontWeight: "500",
-      color: semantic.fgMuted,
-    },
-    themeOptionTextActive: {
-      color: colors.primary[600],
-      fontWeight: "600",
     },
     deleteRow: {
       flexDirection: "row",

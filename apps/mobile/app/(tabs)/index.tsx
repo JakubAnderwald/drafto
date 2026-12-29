@@ -20,6 +20,8 @@ import {
   findDuplicateNotebook,
 } from "@drafto/shared";
 
+import { errorText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { useAuth } from "@/providers/auth-provider";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
@@ -27,11 +29,13 @@ import { useNotebooks } from "@/hooks/use-notebooks";
 import { useHaptics } from "@/hooks/use-haptics";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { useSwipeHint } from "@/hooks/use-swipe-hint";
+import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { generateId } from "@/lib/generate-id";
 import { DuplicateNotebookNameError, assertNotebookNameFree } from "@/lib/data/notebook-name-guard";
+import { ReadableColumn } from "@/components/layout/readable-column";
 import { SwipeableRow } from "@/components/swipeable-row";
 import { NotebookListRow } from "@/components/notebook-list-row";
-import { SwipeHint, SWIPE_HINT_TEXT } from "@/components/swipe-hint";
+import { SwipeHint } from "@/components/swipe-hint";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Fab, useFabLayout } from "@/components/ui/fab";
@@ -47,6 +51,8 @@ export default function NotebooksScreen() {
   const router = useRouter();
   const { notebooks, loading } = useNotebooks();
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const haptics = useHaptics();
   const swipeHint = useSwipeHint("notebooks", notebooks[0]?.id);
   const styles = useMemo(() => createStyles(semantic), [semantic]);
@@ -56,16 +62,19 @@ export default function NotebooksScreen() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  // A taken name (PrimeTestLab 11035 M-01): shown under the open field, which stays open.
+  // The name that is already taken (PrimeTestLab 11035 M-01): the error about it shows under the
+  // open field, which stays open. The name rather than the text, so the text follows the language.
   const [createError, setCreateError] = useState<string | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
   // The FAB hides while the create bar is open; the list then drops back to
   // its resting padding. useFabLayout adds the system-bar inset only off the
   // tab navigator, whose tab bar already takes it.
   const { listPaddingBottom } = useFabLayout(!creating);
+  // A centred column on a wide window (iPad, iPhone Duo unfolded; ADR-0119).
+  const { columnStyle } = useReadableLayout();
   const listContentStyle = useMemo(
-    () => [styles.list, { paddingBottom: listPaddingBottom }],
-    [styles.list, listPaddingBottom],
+    () => [styles.list, { paddingBottom: listPaddingBottom }, columnStyle],
+    [styles.list, listPaddingBottom, columnStyle],
   );
 
   const handleCreate = async () => {
@@ -75,7 +84,7 @@ export default function NotebooksScreen() {
     const duplicate = findDuplicateNotebook(trimmed, notebooks);
     if (duplicate) {
       haptics.error();
-      setCreateError(duplicateNotebookNameMessage(duplicate.name));
+      setCreateError(duplicate.name);
       return;
     }
 
@@ -100,10 +109,10 @@ export default function NotebooksScreen() {
     } catch (err) {
       if (err instanceof DuplicateNotebookNameError) {
         haptics.error();
-        setCreateError(err.message);
+        setCreateError(err.existingName);
         return;
       }
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to create notebook");
+      Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.createFailed", i18n));
     } finally {
       setSubmitting(false);
     }
@@ -116,7 +125,7 @@ export default function NotebooksScreen() {
     const duplicate = findDuplicateNotebook(trimmed, notebooks, id);
     if (duplicate) {
       haptics.error();
-      setRenameError(duplicateNotebookNameMessage(duplicate.name));
+      setRenameError(duplicate.name);
       return;
     }
 
@@ -137,10 +146,10 @@ export default function NotebooksScreen() {
     } catch (err) {
       if (err instanceof DuplicateNotebookNameError) {
         haptics.error();
-        setRenameError(err.message);
+        setRenameError(err.existingName);
         return;
       }
-      Alert.alert("Error", err instanceof Error ? err.message : "Failed to rename notebook");
+      Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.renameFailed", i18n));
     } finally {
       setSubmitting(false);
     }
@@ -158,25 +167,25 @@ export default function NotebooksScreen() {
           .query(Q.where("notebook_id", id), Q.where("is_trashed", false))
           .fetchCount();
       } catch (err) {
-        Alert.alert("Error", err instanceof Error ? err.message : "Failed to delete notebook");
+        Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.deleteFailed", i18n));
         return;
       }
 
       if (activeNoteCount > 0) {
         Alert.alert(
-          "Cannot Delete Notebook",
-          "Cannot delete notebook with notes. Move or delete notes first.",
+          i18n.t("native.notebooks.cannotDeleteTitle"),
+          i18n.t("notebooks.deleteNotEmpty"),
         );
         return;
       }
 
       Alert.alert(
-        "Delete Notebook",
-        `Delete notebook "${name}"? Trashed notes inside will be permanently deleted.`,
+        i18n.t("native.notebooks.deleteTitle"),
+        i18n.t("native.notebooks.deleteMessage", { name }),
         [
-          { text: "Cancel", style: "cancel" },
+          { text: i18n.t("common.cancel"), style: "cancel" },
           {
-            text: "Delete",
+            text: i18n.t("notebooks.delete"),
             style: "destructive",
             onPress: async () => {
               try {
@@ -189,8 +198,8 @@ export default function NotebooksScreen() {
                   .fetch();
                 if (notes.some((note) => !note.isTrashed)) {
                   Alert.alert(
-                    "Cannot Delete Notebook",
-                    "Cannot delete notebook with notes. Move or delete notes first.",
+                    i18n.t("native.notebooks.cannotDeleteTitle"),
+                    i18n.t("notebooks.deleteNotEmpty"),
                   );
                   return;
                 }
@@ -211,17 +220,14 @@ export default function NotebooksScreen() {
                 });
                 sync();
               } catch (err) {
-                Alert.alert(
-                  "Error",
-                  err instanceof Error ? err.message : "Failed to delete notebook",
-                );
+                Alert.alert(i18n.t("native.error"), errorText(err, "notebooks.deleteFailed", i18n));
               }
             },
           },
         ],
       );
     },
-    [database, sync],
+    [database, sync, i18n],
   );
 
   const startEditing = (notebook: Notebook) => {
@@ -241,10 +247,10 @@ export default function NotebooksScreen() {
     setRenameError(null);
   };
 
-  const renderNameError = (message: string | null) =>
-    message ? (
+  const renderNameError = (takenName: string | null) =>
+    takenName ? (
       <Text testID="notebook-name-error" accessibilityRole="alert" style={styles.nameError}>
-        {message}
+        {duplicateNotebookNameMessage(takenName, i18n)}
       </Text>
     ) : null;
 
@@ -293,7 +299,7 @@ export default function NotebooksScreen() {
     const rightActions: SwipeAction[] = [
       {
         icon: "trash-outline",
-        label: "Delete notebook",
+        label: t("native.notebooks.deleteAction"),
         color: colors.white,
         backgroundColor: colors.error,
         onPress: () => handleDelete(item.id, item.name),
@@ -332,43 +338,49 @@ export default function NotebooksScreen() {
     <View style={styles.container}>
       {creating && (
         <View style={styles.createBar}>
-          <View style={styles.inputRow}>
-            <TextInput
-              testID="notebook-name-input"
-              style={[styles.input, styles.createInput]}
-              placeholder="Notebook name"
-              placeholderTextColor={semantic.fgSubtle}
-              value={newName}
-              onChangeText={changeNewName}
-              autoFocus
-              autoCorrect={false}
-              autoComplete="off"
-              maxLength={MAX_NOTEBOOK_NAME_LENGTH}
-              onSubmitEditing={handleCreate}
-              submitBehavior="submit"
-              returnKeyType="done"
-            />
-            <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
-              <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
-            </Pressable>
-            <Pressable
-              testID="close"
-              onPress={() => {
-                setCreating(false);
-                setNewName("");
-                setCreateError(null);
-              }}
-              style={styles.iconButton}
-            >
-              <Ionicons name="close" size={22} color={semantic.fgMuted} />
-            </Pressable>
-          </View>
-          {renderNameError(createError)}
+          <ReadableColumn>
+            <View style={styles.inputRow}>
+              <TextInput
+                testID="notebook-name-input"
+                style={[styles.input, styles.createInput]}
+                placeholder={t("notebooks.name")}
+                placeholderTextColor={semantic.fgSubtle}
+                value={newName}
+                onChangeText={changeNewName}
+                autoFocus
+                autoCorrect={false}
+                autoComplete="off"
+                maxLength={MAX_NOTEBOOK_NAME_LENGTH}
+                onSubmitEditing={handleCreate}
+                submitBehavior="submit"
+                returnKeyType="done"
+              />
+              <Pressable testID="checkmark" onPress={handleCreate} style={styles.iconButton}>
+                <Ionicons name="checkmark" size={22} color={colors.primary[600]} />
+              </Pressable>
+              <Pressable
+                testID="close"
+                onPress={() => {
+                  setCreating(false);
+                  setNewName("");
+                  setCreateError(null);
+                }}
+                style={styles.iconButton}
+              >
+                <Ionicons name="close" size={22} color={semantic.fgMuted} />
+              </Pressable>
+            </View>
+            {renderNameError(createError)}
+          </ReadableColumn>
         </View>
       )}
 
       {notebooks.length === 0 && !creating ? (
-        <EmptyState icon="book-outline" title="No notebooks yet" subtitle="Tap + to create one" />
+        <EmptyState
+          icon="book-outline"
+          title={t("native.notebooks.emptyTitle")}
+          subtitle={t("native.createHint")}
+        />
       ) : (
         <FlatList
           data={notebooks}
@@ -380,7 +392,7 @@ export default function NotebooksScreen() {
           keyboardShouldPersistTaps="handled"
           ListHeaderComponent={
             swipeHint.visible && notebooks.length > 0 ? (
-              <SwipeHint text={SWIPE_HINT_TEXT.notebooks} onDismiss={swipeHint.dismiss} />
+              <SwipeHint list="notebooks" onDismiss={swipeHint.dismiss} />
             ) : null
           }
           contentContainerStyle={listContentStyle}
@@ -398,7 +410,7 @@ export default function NotebooksScreen() {
       {!creating && (
         <Fab
           testID="add"
-          accessibilityLabel="New notebook"
+          accessibilityLabel={t("notebooks.new")}
           onPress={() => {
             haptics.light();
             setCreateError(null);
