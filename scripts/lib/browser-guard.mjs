@@ -20,9 +20,12 @@
 //   - PostToolUse learns what the call did (applyPost): that the pinned
 //     browser was selected, which tabs are in this session's tab group and
 //     what URL each one is on now, and where a screenshot was saved. The tab
-//     URLs come from the "Tab Context" block the extension appends to every
-//     tab tool's response, which is how a tab that a click took off the
-//     allowed origin gets quarantined.
+//     URLs come from the "Tab Context" block the extension appends to a tab
+//     tool's response, which is how a tab that a click took off the allowed
+//     origin gets quarantined. A tab tool whose response has no Tab Context
+//     leaves its tab unknown, i.e. quarantined, with one exception:
+//     resize_window acts on the window, not the page, and its response never
+//     has one, so its tab keeps the page it was last confirmed on (ADR-0122).
 //
 // Two facts measured on the Mac mini on 2026-10-17 (claude 2.1.302) shape the
 // hooks:
@@ -64,7 +67,8 @@
 //   8. every other tab tool needs an owned tab that is still on the allowed
 //      origin (or on a blank/new-tab page). An owned tab that drifted away is
 //      quarantined: only tabs_close_mcp, or a navigate back to the allowed
-//      origin, works on it;
+//      origin, works on it. tabs_close_mcp on the group's anchor (below) is
+//      denied while the session owns any other tab;
 //   9. computer is limited to actions that act on the page. navigate is not
 //      the only way to load a URL: cmd+l / ctrl+l / alt+d / F6 focus the
 //      omnibox, after which `type` and Return would load any URL in the
@@ -77,6 +81,35 @@
 //      function key is denied. No action may carry modifiers, and an action
 //      the guard does not know is denied. `type` stays allowed: a denied key
 //      never ran, so focus is still on the page element it types into.
+//
+// The group's anchor (ADR-0122). tabs_context_mcp builds the session's tab
+// group around its first tab, and the guard records the lowest tab id that
+// call adopts as the group's anchor. Closing the anchor while a newer tab is
+// still open loses the group: the next tabs_context_mcp starts a new one, and
+// the tabs left in the old group drop out of the session, still open in the
+// owner's Chrome. So the runner closes its other tabs newest-first and the
+// anchor last, and an anchor that drifted off the allowed origin is navigated
+// back rather than closed while other tabs are open. The anchor is cleared
+// once its tab is closed or gone from the group, and the next
+// tabs_context_mcp that adopts a tab sets a new one.
+//
+// The guard's one side effect outside its own files: Apple Events to Chrome
+// (ADR-0122). Chrome resizes only the tab in front of its window. A
+// background tab keeps the size it had when it was last in front, and
+// tabs_create_mcp and navigate don't bring a tab to the front, so a
+// resize_window on the runner's tab can change nothing it can see. After a
+// resize_window on a tab this session owns that is on the allowed origin,
+// applyPost emits {front: tabId}, and the post hook runs bringTabToFront
+// (chrome-tab-front.mjs): /usr/bin/osascript with a fixed AppleScript that
+// makes that tab its window's active tab, the digits-only tab id its only
+// argument. It never launches or activates Chrome, so keyboard focus stays
+// where it is. It runs in post, not pre: pre runs under the perl alarm and
+// only decides, so a slow osascript there would deny the call, while post
+// knows the resize ran and where the tab is. It runs after the state is
+// written and the in-flight marker removed, so it never holds pre's gate, and
+// a failure (Automation not granted, a timeout) is logged as frontFailed and
+// changes neither the state nor the session. A read-only run never resizes,
+// so it never fronts a tab.
 //
 // Read-only runs (ADR-0093). A config with `allowUrls` instead of
 // `allowOrigins` is the `usage` kind: it reads the Vercel and Supabase usage
@@ -104,7 +137,9 @@
 // (form_input's value, computer's text): it records the tool, the tabId, the
 // navigate URL (query and fragment redacted) and the verdict.
 //
-// Decision record: ADR-0051 (docs/adr/0051-factory-browser-runner.md).
+// Decision records: ADR-0051 (docs/adr/0051-factory-browser-runner.md);
+// the front tab, resize and close order: ADR-0122
+// (docs/adr/0122-browser-runner-front-tab-resize-and-close-order.md).
 //
 // CLI:
 //   node browser-guard.mjs config --out <cfg.json> --device <uuid>
@@ -116,7 +151,8 @@
 //        (stdin = hook payload; pre exits 0 to allow, 2 + stderr reason to deny;
 //        session-start and post always exit 0 and log their errors)
 //   node browser-guard.mjs verify --config <cfg.json> --session <uuid>
-//        (prints {sessionStart, pre, denied, post}; exit 0 iff sessionStart)
+//        (prints {sessionStart, pre, denied, post, openTabs, droppedTabs,
+//        frontFailed, frontFailedReason} as one line; exit 0 iff sessionStart)
 //   node browser-guard.mjs allowed-tools   (prints the --allowedTools value)
 
 import { randomBytes } from "node:crypto";
@@ -143,6 +179,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { bringTabToFront as defaultBringTabToFront } from "./chrome-tab-front.mjs";
 import { isMainModule } from "./is-main.mjs";
 
 export const CHROME_PREFIX = "mcp__claude-in-chrome__";
@@ -864,6 +901,15 @@ export function validateState(raw) {
     tabs[id] = url;
   }
   const out = { selected: raw.selected, tabs };
+  // The group's anchor (header comment): optional, so a state written before
+  // the field existed still validates. applyPost clears it with its tab, so
+  // an anchor that is not one of the session's tabs is a corrupt state.
+  if (raw.anchor !== undefined) {
+    if (typeof raw.anchor !== "string" || !Object.hasOwn(tabs, raw.anchor)) {
+      throw new Error("state.anchor must be the id of one of state.tabs");
+    }
+    out.anchor = raw.anchor;
+  }
   if (raw.updatedAt !== undefined) {
     if (typeof raw.updatedAt !== "string") throw new Error("state.updatedAt must be a string");
     out.updatedAt = raw.updatedAt;
@@ -883,6 +929,12 @@ function deny(reason) {
 
 function owns(state, tabId) {
   return Object.hasOwn(state.tabs, String(tabId));
+}
+
+/** Whether tabId is the group's anchor while the session owns another tab. */
+function isAnchorWithOthers(state, tabId) {
+  const id = String(tabId);
+  return state.anchor === id && Object.keys(state.tabs).some((other) => other !== id);
 }
 
 /**
@@ -966,6 +1018,15 @@ function decide({ tool, input, config, state }) {
       ? urlNavigationVerdict(args.url, urls)
       : navigationVerdict(args.url, origins);
     return v.ok ? allow(v.reason) : deny(v.reason);
+  }
+
+  if (name === "tabs_close_mcp" && isAnchorWithOthers(st, tabId)) {
+    return deny(
+      `tab ${tabId} anchors this session's tab group, and closing it while other tabs are open ` +
+        `leaves them outside the group, still open in Chrome; close the other tabs first, ` +
+        `newest first, and this one last, or, if it has left the allowed origin, navigate it ` +
+        `back to ${(readOnly ? urls : origins).join(" or ")}`,
+    );
   }
 
   const current = st.tabs[String(tabId)];
@@ -1284,8 +1345,10 @@ export function defaultTmpRoots() {
 
 /**
  * Fold one PostToolUse call into the session state. Pure: returns a new
- * state and the events the CLI acts on (`{copy: path}` for a screenshot) or
- * logs. Unknown and failed shapes always move toward less access.
+ * state and the events the CLI acts on (`{copy: path}` for a screenshot,
+ * `{front: tabId}` after a resize) or logs. Unknown and failed shapes always
+ * move toward less access; resize_window's missing Tab Context is the one
+ * exception (header comment, ADR-0122).
  */
 export function applyPost({
   tool,
@@ -1297,7 +1360,12 @@ export function applyPost({
   tmpRoots,
 }) {
   const prev = validateState(state ?? emptyState());
-  const next = { selected: prev.selected, tabs: { ...prev.tabs }, updatedAt: now };
+  const next = {
+    selected: prev.selected,
+    tabs: { ...prev.tabs },
+    ...(prev.anchor === undefined ? {} : { anchor: prev.anchor }),
+    updatedAt: now,
+  };
   const events = [];
   if (typeof tool !== "string" || !tool.startsWith(CHROME_PREFIX)) return { state: next, events };
   const name = tool.slice(CHROME_PREFIX.length);
@@ -1340,22 +1408,46 @@ export function applyPost({
         events.push({ gone: Number(id) });
       }
     }
+    const adopted = [];
     for (const [id, url] of observed) {
       if (Object.hasOwn(next.tabs, id)) {
         next.tabs[id] = url;
       } else if (ADOPTING_TOOLS.has(name)) {
         next.tabs[id] = url;
+        adopted.push(Number(id));
         events.push({ adopted: Number(id) });
       }
       if (url === AMBIGUOUS_URL && Object.hasOwn(next.tabs, id)) {
         events.push({ ambiguous: Number(id) });
       }
     }
+    // The group's anchor (header comment): the first tab of the group
+    // tabs_context_mcp builds. tabs_create_mcp only adds to a group. One
+    // listing can both drop the old anchor and adopt a new group's tabs, so
+    // an anchor this listing just took out of the session counts as none.
+    if (
+      name === "tabs_context_mcp" &&
+      (next.anchor === undefined || !owns(next, next.anchor)) &&
+      adopted.length > 0
+    ) {
+      next.anchor = String(Math.min(...adopted));
+    }
   } else if (TAB_TOOLS.has(name) && isTabId(args.tabId) && owns(next, args.tabId)) {
-    // A successful tab tool always reports the tab's page. When it did not,
-    // the guard no longer knows where the tab is.
-    next.tabs[String(args.tabId)] = UNKNOWN_URL;
-    events.push({ unknown: args.tabId });
+    if (name === "resize_window") {
+      // resize_window acts on the window, not the page, and its response
+      // never has a Tab Context, so the tab keeps the page it was last
+      // confirmed on (ADR-0122). The call reads nothing from the page, so the
+      // residual risk in the header comment stays at one call: a navigation
+      // that a click or the page's own resize handler started shows up in the
+      // next call's Tab Context. pre still refuses a resize on a quarantined
+      // tab.
+      events.push({ resized: args.tabId });
+    } else {
+      // Every other successful tab tool reports the tab's page. When it did
+      // not, the guard no longer knows where the tab is.
+      next.tabs[String(args.tabId)] = UNKNOWN_URL;
+      events.push({ unknown: args.tabId });
+    }
   }
 
   if (name === "tabs_close_mcp" && isTabId(args.tabId)) {
@@ -1395,6 +1487,23 @@ export function applyPost({
     if (!quarantinedBefore.has(id) && isQuarantinedFor(next.tabs[id], config)) {
       events.push({ quarantined: Number(id) });
     }
+  }
+
+  // An anchor whose tab was closed or left the group anchors nothing.
+  if (next.anchor !== undefined && !owns(next, next.anchor)) delete next.anchor;
+
+  // Chrome resizes only the tab in front of its window, so after a resize the
+  // post hook brings the tab there (header comment, ADR-0122). Only a tab this
+  // session owns that is on the allowed origin: never a quarantined or
+  // neutral one, and never in a read-only run, which has no allowed origin.
+  if (
+    name === "resize_window" &&
+    !isReadOnly(config) &&
+    isTabId(args.tabId) &&
+    owns(next, args.tabId) &&
+    isAllowedNavigation(next.tabs[String(args.tabId)], normaliseAllowList(config?.allowOrigins))
+  ) {
+    events.push({ front: args.tabId });
   }
   return { state: next, events };
 }
@@ -1687,15 +1796,46 @@ export function runSessionStartHook({ configPath, stdin, now = new Date().toISOS
   }
 }
 
+const FRONT_SKIPPED = new Set(["not-found", "chrome-not-running"]);
+const FRONT_FAILED = new Set(["automation-denied", "timeout", "osascript-failed"]);
+
+/**
+ * Carry out one {front: tabId} event and return its log record: {fronted},
+ * {frontSkipped, tabId} or {frontFailed, tabId}. Never throws: a helper that
+ * throws or answers in an unexpected shape counts as osascript-failed.
+ */
+function frontTab(bringTabToFront, tabId) {
+  let r;
+  try {
+    r = bringTabToFront(tabId);
+  } catch {
+    r = null;
+  }
+  if (r?.ok === true && r.result === "fronted") return { fronted: tabId };
+  if (r?.ok === true && FRONT_SKIPPED.has(r.result)) return { frontSkipped: r.result, tabId };
+  const reason = r?.ok === false && FRONT_FAILED.has(r.reason) ? r.reason : "osascript-failed";
+  return { frontFailed: reason, tabId };
+}
+
 /**
  * PostToolUse: update the session state under its lock, then copy any
- * screenshot into the evidence dir. Always exit 0 — the call already ran.
- * If the state could not be updated, the session is poisoned so every later
- * pre denies: a quarantine the guard failed to record must not be lost. The
- * in-flight marker covers the case where this process never gets to the
- * catch at all (killed by its timeout): it is left behind, and pre denies.
+ * screenshot into the evidence dir and bring a resized tab to the front of
+ * its window (bringTabToFront is injectable so tests never run osascript).
+ * Always exit 0 — the call already ran. If the state could not be updated,
+ * the session is poisoned so every later pre denies: a quarantine the guard
+ * failed to record must not be lost. The in-flight marker covers the case
+ * where this process never gets to the catch at all (killed by its timeout):
+ * it is left behind, and pre denies. Copies and fronting run only once the
+ * state is written and the marker removed, so neither holds pre's in-flight
+ * gate, and neither one's failure touches the state or the session.
  */
-export function runPostHook({ configPath, stdin, now = new Date().toISOString(), tmpRoots }) {
+export function runPostHook({
+  configPath,
+  stdin,
+  now = new Date().toISOString(),
+  tmpRoots,
+  bringTabToFront = defaultBringTabToFront,
+}) {
   let config;
   let payload;
   let paths;
@@ -1743,6 +1883,10 @@ export function runPostHook({ configPath, stdin, now = new Date().toISOString(),
   }
   const logged = [];
   for (const e of events) {
+    if (Object.hasOwn(e, "front")) {
+      logged.push(frontTab(bringTabToFront, e.front));
+      continue;
+    }
     if (!e.copy) {
       logged.push(e);
       continue;
@@ -1765,17 +1909,56 @@ export function runPostHook({ configPath, stdin, now = new Date().toISOString(),
   return { code: 0, stderr };
 }
 
-/** Counts from a session's decision log. sessionStart false = hooks never loaded. */
+/**
+ * The tab ids the session's state file still owns; none when there is no
+ * file or it can't be read. Lenient on purpose: it only feeds a warning, and
+ * a poisoned session's state may not validate.
+ */
+function ownedTabIds(file) {
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    return isPlainObject(raw?.tabs) ? Object.keys(raw.tabs) : [];
+  } catch {
+    return [];
+  }
+}
+
+const FRONT_REASON_RE = /^[a-z][a-z-]{0,39}$/;
+
+/**
+ * Counts from a session's decision log and state file. sessionStart false =
+ * hooks never loaded. openTabs: tabs the session still owns at the end.
+ * droppedTabs: tabs that left the group other than by their own
+ * tabs_close_mcp (a `gone` in any other call's record), not counting one the
+ * session got back or closed later. Both counts are tabs the run didn't
+ * close, and neither is checked against Chrome: a `gone` means closed or
+ * moved out (applyPost), and the runner has no way to close a tab but
+ * tabs_close_mcp, so a dropped tab is still open unless something outside the
+ * run (a person, a page's own window.close(), a crash) closed it. The
+ * warning they feed says "may have left" for that reason. frontFailed: the
+ * times bringTabToFront failed, and frontFailedReason the first failure's
+ * reason (null when none failed).
+ */
 export function verifySession({ configPath, session }) {
   const config = loadConfig(configPath);
-  const file = sessionPaths(config, session).log;
+  const paths = sessionPaths(config, session);
   let text = "";
   try {
-    text = readFileSync(file, "utf8");
+    text = readFileSync(paths.log, "utf8");
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
-  const counts = { sessionStart: false, pre: 0, denied: 0, post: 0 };
+  const counts = {
+    sessionStart: false,
+    pre: 0,
+    denied: 0,
+    post: 0,
+    openTabs: 0,
+    droppedTabs: 0,
+    frontFailed: 0,
+    frontFailedReason: null,
+  };
+  const dropped = new Set();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let r;
@@ -1788,8 +1971,32 @@ export function verifySession({ configPath, session }) {
     else if (r?.event === "pre") {
       counts.pre += 1;
       if (r.allow === false) counts.denied += 1;
-    } else if (r?.event === "post") counts.post += 1;
+    } else if (r?.event === "post") {
+      counts.post += 1;
+      const closing =
+        r.tool === fullToolName("tabs_close_mcp") && isTabId(r.tabId) ? r.tabId : null;
+      for (const e of Array.isArray(r.events) ? r.events : []) {
+        if (!isPlainObject(e)) continue;
+        if (isTabId(e.gone)) {
+          if (e.gone === closing) dropped.delete(e.gone);
+          else dropped.add(e.gone);
+        }
+        if (isTabId(e.closed)) dropped.delete(e.closed);
+        if (Object.hasOwn(e, "frontFailed")) {
+          counts.frontFailed += 1;
+          if (counts.frontFailedReason === null) {
+            const why = e.frontFailed;
+            counts.frontFailedReason =
+              typeof why === "string" && FRONT_REASON_RE.test(why) ? why : "unknown";
+          }
+        }
+      }
+    }
   }
+  const open = ownedTabIds(paths.state);
+  counts.openTabs = open.length;
+  for (const id of open) dropped.delete(Number(id));
+  counts.droppedTabs = dropped.size;
   return counts;
 }
 

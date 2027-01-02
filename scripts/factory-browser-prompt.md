@@ -81,13 +81,35 @@ reason and move on.
    blocks a call while the previous one's result is still being processed.
 3. **Use your own tab group.** Call `tabs_context_mcp` with `createIfEmpty: true`
    and work only in the tabs it and `tabs_create_mcp` give you. Always pass an
-   explicit `tabId`. Close every tab you opened before you finish.
+   explicit `tabId`. Close every tab you opened before you finish. The first
+   tab, the one `tabs_context_mcp` gives you, anchors the group: closing it
+   while another of your tabs is open drops that tab out of your group, where
+   you can't close it, and it stays open in Chrome. So keep the first tab open,
+   close the other tabs newest-first, and close it last. The guard refuses to
+   close it while you have another tab open.
+
+   **Check every resize.** Chrome resizes only the tab in front of its window;
+   a tab behind it keeps the size it had. After each `resize_window`, check
+   the tab. With `capabilities.js`, read
+   `[innerWidth, innerHeight, outerWidth, outerHeight]` with `javascript_tool`;
+   otherwise judge from a screenshot's width. The tab followed when
+   `innerWidth` matches the requested width (allowing for a scrollbar) and
+   `outerHeight` differs from `innerHeight`. Equal heights mean a background
+   tab. If it didn't follow, call `resize_window` once more with the same
+   size: the factory brings your tab to the front after a resize, and a front
+   tab follows. If it still didn't, do the step in a new tab and say so in its
+   Evidence cell. A step that needs the resize to happen with something
+   already open (a note) is then WARN, not PASS. Record the requested and
+   observed widths once in the Run notes.
+
 4. **Stay on `target.origin`.** Navigate only to URLs on that exact origin. A
    step may name the preview by another address, such as a `drafto-git-…`
    branch link or the preview link from the scenario's build notes. That's the
    same app, so open the same path (and query) on `target.origin` instead. If
    a click takes a tab anywhere else, the guard blocks that tab: close it, open
-   a new one on `target.url`, and record the step as SKIP or FAIL.
+   a new one on `target.url`, and record the step as SKIP or FAIL. While other
+   tabs are open, the first tab (rule 3) is the exception: navigate it back to
+   `target.url` instead of closing it.
 5. **Sign in only by opening `bundle.account.signInUrl`,** in your own tab,
    when the steps need a signed-in user. It signs that tab in as
    `bundle.account.email` and works once. Never type a password anywhere,
@@ -267,6 +289,9 @@ The report, in Markdown:
 3. `**Summary:**` the PASS / FAIL / WARN / SKIP counts in one line, and for each
    FAIL one line saying what looks broken.
 4. Anything you created and moved to Trash, or couldn't remove.
+5. `**Run notes:**` what the run relied on that no step's row says, in a line
+   or two: the requested and observed widths of a resize (rule 3). Leave it
+   out when there is nothing to note.
 
 `browser=`:
 

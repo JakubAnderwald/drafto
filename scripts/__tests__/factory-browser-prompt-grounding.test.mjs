@@ -41,6 +41,88 @@ describe("browser runner prompt — browser rules", () => {
     assert.match(flat, /Close every tab you opened before you finish/);
   });
 
+  it("keeps the group's first tab open until the others are closed, newest-first", () => {
+    // #1002: in #986's first verify run, each tab that dropped out of the
+    // group did so right after the runner closed the group's first tab while
+    // a newer one was open, and three tabs stayed open in Chrome. The second
+    // run kept its first tab, closed the others newest-first and left nothing
+    // open. The guard refuses to close the anchor while another owned tab is
+    // open; the prompt gives the order that never meets that refusal.
+    assert.match(flat, /The first tab, the one `tabs_context_mcp` gives you, anchors the group/);
+    assert.match(
+      flat,
+      /keep the first tab open, close the other tabs newest-first, and close it last/,
+    );
+    assert.match(flat, /The guard refuses to close it while you have another tab open/);
+    // Rule 4: a drifted anchor goes back to the origin, since closing it would
+    // drop the other tabs out of the group.
+    assert.match(
+      flat,
+      /While other tabs are open, the first tab \(rule 3\) is the exception: navigate it back to `target\.url` instead of closing it/,
+    );
+  });
+
+  it("checks every resize, retries it once, then falls back to a new tab and WARN", async () => {
+    // #1002: Chrome resizes only a window's front tab, and a background tab
+    // reports outerHeight === innerHeight (measured on the Mac mini). The
+    // guard brings the runner's tab to the front after resize_window, so a
+    // second resize reaches it; a new tab is the fallback.
+    const G = await import("../lib/browser-guard.mjs");
+    assert.ok(G.RUNNER_TOOLS.includes("resize_window"));
+    const read = flat.match(/read `\[([^\]`]+)\]` with `javascript_tool`/);
+    assert.ok(read, "the four sizes, read with javascript_tool");
+    assert.deepEqual(read[1].split(/,\s*/), [
+      "innerWidth",
+      "innerHeight",
+      "outerWidth",
+      "outerHeight",
+    ]);
+    // The read the prompt asks for is one rule 11's guard lets through.
+    assert.equal(G.jsVerdict(`[${read[1]}]`).ok, true);
+    assert.match(flat, /With `capabilities\.js`, read/);
+    assert.match(flat, /otherwise judge from a screenshot's width/);
+    assert.match(
+      flat,
+      /The tab followed when `innerWidth` matches the requested width \(allowing for a scrollbar\) and `outerHeight` differs from `innerHeight`\. Equal heights mean a background tab\./,
+    );
+    assert.match(
+      flat,
+      /If it didn't follow, call `resize_window` once more with the same size: the factory brings your tab to the front after a resize/,
+    );
+    assert.equal((flat.match(/once more with the same size/g) || []).length, 1, "one retry");
+    assert.match(
+      flat,
+      /If it still didn't, do the step in a new tab and say so in its Evidence cell/,
+    );
+    assert.match(
+      flat,
+      /A step that needs the resize to happen with something already open \(a note\) is then WARN, not PASS/,
+    );
+    assert.match(flat, /Record the requested and observed widths once in the Run notes/);
+    // The report has a place for them.
+    assert.match(flat, /`\*\*Run notes:\*\*` .*widths of a resize \(rule 3\)/);
+  });
+
+  it("keeps the rule numbers the rest of the prompt refers to", () => {
+    // The bundle, the tools list and the Output section cite rules by number
+    // (rules 10 to 13, rule 14), so a rule added in the middle would point
+    // them at the wrong one.
+    const start = prompt.indexOf("\n## Browser rules (every run)\n");
+    const end = prompt.indexOf("\n## ", start + 1);
+    const rules = [...prompt.slice(start, end).matchAll(/^(\d+)\. \*\*([^*]+)\*\*/gm)];
+    assert.deepEqual(
+      rules.map((m) => Number(m[1])),
+      Array.from({ length: 14 }, (_, i) => i + 1),
+    );
+    const title = (n) => rules[n - 1][2];
+    assert.match(title(3), /Use your own tab group/);
+    assert.match(title(10), /^Uploads/);
+    assert.match(title(11), /^Page JavaScript/);
+    assert.match(title(12), /^Data checks/);
+    assert.match(title(13), /^Admin steps/);
+    assert.match(title(14), /^The browser must draw/);
+  });
+
   it("stays on the target origin and signs in only as the test account", () => {
     assert.match(flat, /Navigate only to URLs on that exact origin/);
     assert.match(flat, /Sign in only by opening `bundle\.account\.signInUrl`/);
