@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import * as Sentry from "@sentry/nextjs";
 import { env } from "@/env";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { secureCompare } from "@/lib/api/secure-compare";
 import { listAdminEmails } from "@/lib/auth/list-admin-emails";
 import { sendEmail } from "@/lib/email/client";
 import { newSignupAdminEmail } from "@/lib/email/templates";
@@ -29,8 +30,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Webhook not configured" }, { status: 500 });
   }
 
-  const providedSecret = request.headers.get("x-webhook-secret");
-  if (providedSecret !== env.WEBHOOK_SECRET) {
+  // Constant-time: /api/webhooks is a public route, so anyone can try secrets against it.
+  if (!secureCompare(request.headers.get("x-webhook-secret"), env.WEBHOOK_SECRET)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

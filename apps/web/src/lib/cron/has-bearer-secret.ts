@@ -1,5 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
+import { secureCompare } from "@/lib/api/secure-compare";
 
 /**
  * True when the request carries exactly `Authorization: Bearer <secret>`. Constant-time:
@@ -8,7 +8,5 @@ import type { NextRequest } from "next/server";
  */
 export function hasBearerSecret(request: NextRequest, secret: string): boolean {
   if (!secret) return false;
-  const actual = Buffer.from(request.headers.get("authorization") ?? "");
-  const expected = Buffer.from(`Bearer ${secret}`);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+  return secureCompare(request.headers.get("authorization"), `Bearer ${secret}`);
 }
