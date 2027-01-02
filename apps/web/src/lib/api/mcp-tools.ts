@@ -1,11 +1,12 @@
 import {
   blockNoteToMarkdown,
+  blocksToJson,
   markdownToBlockNote,
   contentToBlocknote,
   duplicateNotebookNameMessage,
 } from "@drafto/shared";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, Json } from "@/lib/supabase/database.types";
+import type { Database } from "@/lib/supabase/database.types";
 import { contentQuotaMessageFor } from "@/lib/api/content-quota";
 import { findNotebookNameConflict } from "@/lib/api/notebook-name-conflict";
 
@@ -182,9 +183,7 @@ export async function createNote(
 
   if (nbError || !notebook) return err("Error: Notebook not found");
 
-  const content = contentMarkdown
-    ? (markdownToBlockNote(contentMarkdown) as unknown as Json)
-    : null;
+  const content = contentMarkdown ? blocksToJson(markdownToBlockNote(contentMarkdown)) : null;
 
   const { data: note, error } = await supabase
     .from("notes")
@@ -206,7 +205,7 @@ export async function updateNote(
   const update: Record<string, unknown> = {};
   if (title !== undefined) update.title = title.trim();
   if (contentMarkdown !== undefined)
-    update.content = markdownToBlockNote(contentMarkdown) as unknown as Json;
+    update.content = blocksToJson(markdownToBlockNote(contentMarkdown));
 
   if (Object.keys(update).length === 0) return err("Error: No fields to update");
 

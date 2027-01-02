@@ -3,8 +3,7 @@ import { getAuthenticatedNoteOwner, errorResponse, successResponse } from "@/lib
 import { contentQuotaResponseFor } from "@/lib/api/content-quota";
 import { convertEnmlToBlocks } from "@/lib/import/enml-to-blocknote";
 import type { ImportFinalizeRequest } from "@/lib/import/types";
-import type { Json } from "@/lib/supabase/database.types";
-import { ATTACHMENT_URL_PREFIX } from "@drafto/shared";
+import { ATTACHMENT_URL_PREFIX, blocksToJson } from "@drafto/shared";
 
 /**
  * Second phase of an Evernote import: convert the note's ENML to BlockNote
@@ -77,7 +76,7 @@ export async function POST(request: NextRequest) {
 
   const { error: updateError } = await supabase
     .from("notes")
-    .update({ content: blocks as unknown as Json[] })
+    .update({ content: blocksToJson(blocks) })
     .eq("id", noteId)
     .eq("user_id", user.id);
 

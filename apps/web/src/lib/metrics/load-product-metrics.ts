@@ -62,8 +62,8 @@ export type MetricsClient = Pick<SupabaseClient<Database>, "rpc">;
 /**
  * The one untyped call. The shared `Database` type doesn't list the metric
  * functions (adding them would make this web-only reader a change to the package
- * every platform imports), so the function name and arguments are cast here (as in
- * `api/notes/search/route.ts`), and every caller parses the `unknown` result with zod.
+ * every platform imports), so the function name and arguments are cast here, and every
+ * caller parses the `unknown` result with zod.
  *
  * `get: true` sends `GET /rest/v1/rpc/<fn>`, which PostgREST runs in a read-only
  * transaction. `count: "exact"` lets the caller notice PostgREST's silent

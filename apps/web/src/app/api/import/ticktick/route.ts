@@ -8,7 +8,8 @@ import type {
   TickTickItem,
 } from "@/lib/import/ticktick-types";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, Json } from "@/lib/supabase/database.types";
+import type { Database } from "@/lib/supabase/database.types";
+import { blocksToJson } from "@drafto/shared";
 
 const MAX_BATCH_SIZE = 20;
 
@@ -90,7 +91,7 @@ async function importItem(
 
   const { error: insertError } = await supabase.from("notes").insert({
     title: item.title.slice(0, 500),
-    content: blocks as unknown as Json[],
+    content: blocksToJson(blocks),
     notebook_id: notebookId,
     user_id: userId,
     created_at: item.created,

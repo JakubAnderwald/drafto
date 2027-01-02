@@ -1,4 +1,9 @@
-import { UNTITLED_STORED_TITLES, extractTextFromContent, type Json } from "@drafto/shared";
+import {
+  UNTITLED_STORED_TITLES,
+  extractTextFromContent,
+  type Database,
+  type Json,
+} from "@drafto/shared";
 
 /** Most results a search returns: the `limit 50` of the `search_notes` database function. */
 export const SEARCH_RESULT_LIMIT = 50;
@@ -7,15 +12,7 @@ export const SEARCH_RESULT_LIMIT = 50;
 const SNIPPET_LENGTH = 100;
 
 /** A row of `search_notes`, and a result of `GET /api/notes/search`. */
-export interface SearchNoteResult {
-  id: string;
-  title: string;
-  notebook_id: string;
-  is_trashed: boolean;
-  trashed_at: string | null;
-  updated_at: string;
-  content_snippet: string;
-}
+export type SearchNoteResult = Database["public"]["Functions"]["search_notes"]["Returns"][number];
 
 /** The columns of a note that `untitledNoteResult` reads. */
 export const UNTITLED_NOTE_COLUMNS =

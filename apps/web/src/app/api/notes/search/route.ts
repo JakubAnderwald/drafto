@@ -12,7 +12,6 @@ import {
   UNTITLED_NOTE_COLUMNS,
   mergeUntitledNotes,
   untitledNoteResult,
-  type SearchNoteResult,
 } from "@/lib/search-results";
 
 export async function GET(request: NextRequest) {
@@ -33,16 +32,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // search_notes RPC not in generated types — Database.Functions is Record<string, never>
-  const search = supabase.rpc(
-    "search_notes" as never,
-    {
-      search_query: q,
-    } as never,
-  ) as unknown as PromiseLike<{
-    data: SearchNoteResult[] | null;
-    error: { message: string } | null;
-  }>;
+  const search = supabase.rpc("search_notes", { search_query: q });
 
   // `search_notes` compares the stored title, so a query for the title an untitled note is shown
   // with in another language needs those notes added.
