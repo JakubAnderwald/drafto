@@ -133,6 +133,7 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     backslash: "",
     windowsPath: "",
     quoted: "",
+    endsInBackslash: "",
   };
   const bNoteIds: string[] = [];
 
@@ -246,6 +247,7 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
       "Logs live in C:\\tmp\\logs today",
     );
     a.quoted = await createNote(userA.id, general, "Quoted", 'She said "hi" and left');
+    a.endsInBackslash = await createNote(userA.id, general, "Folder", "Saved in C:\\dir\\");
 
     // User B matches every token query A runs; none of it may reach A's results.
     const bNotebook = await createNotebook(userB.id, `Projects ${notebookWord}`);
@@ -321,6 +323,11 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     expect(ids).toContain(a.windowsPath);
     expect(ids).not.toContain(a.quoted);
     expect(idsOf(await searchAsA('"hi"'))).toEqual([a.quoted]);
+  }, 30_000);
+
+  it("doesn't match a quote in a body that only ends in a backslash", async () => {
+    expect(idsOf(await searchAsA('"'))).toEqual([a.quoted]);
+    expect(idsOf(await searchAsA("dir\\"))).toEqual([a.endsInBackslash]);
   }, 30_000);
 
   it("never returns another user's notes", async () => {

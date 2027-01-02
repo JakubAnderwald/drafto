@@ -103,6 +103,7 @@ describe("search_notes_for_user (PGlite)", () => {
     ]);
     ids.winPath = await note(USER_A, NB_A_PATHS, "Windows", "open C:\\tmp\\logs now", "2025-06-01");
     ids.quoted = await note(USER_A, NB_A_PATHS, "Quote", 'she said "hi" there', "2025-06-02");
+    ids.endSlash = await note(USER_A, NB_A_PATHS, "Folder", "saved in C:\\dir\\", "2025-05-01");
   });
 
   after(async () => {
@@ -179,7 +180,7 @@ describe("search_notes_for_user (PGlite)", () => {
     // "trail\\" matches by title; the quoted body's JSON form is `\"hi\"`.
     assert.deepEqual(
       (await search(USER_A, "\\")).map((r) => r.id),
-      [ids.trail, ids.winPath],
+      [ids.trail, ids.winPath, ids.endSlash],
     );
     assert.deepEqual(
       (await search(USER_A, '"hi"')).map((r) => r.id),
@@ -187,6 +188,23 @@ describe("search_notes_for_user (PGlite)", () => {
     );
     // The JSON quotes that open and close each text node aren't the note's own.
     assert.deepEqual(await search(USER_A, 'now"'), []);
+  });
+
+  it("doesn't start a match halfway through a doubled backslash", async () => {
+    // A body ending in `\` reads `\\"` in JSON form, which contains the `\"` a `"` query becomes.
+    assert.deepEqual(
+      (await search(USER_A, '"')).map((r) => r.id),
+      [ids.quoted],
+    );
+    // `C:\tmp` reads `C:\\tmp`, which contains the `\t` a tab becomes.
+    assert.deepEqual(await search(USER_A, "\tmp"), []);
+    // The body still matches its own trailing backslash, and the snippet keeps the JSON form.
+    const rows = await search(USER_A, "dir\\");
+    assert.deepEqual(
+      rows.map((r) => r.id),
+      [ids.endSlash],
+    );
+    assert.equal(rows[0].content_snippet, '"saved in C:\\\\dir\\\\"');
   });
 
   it("never returns another user's notes", async () => {

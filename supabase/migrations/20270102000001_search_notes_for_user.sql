@@ -23,9 +23,14 @@
 -- content match looks for the query in that same form: it un-escapes the
 -- fragment, JSON-encodes it without the enclosing quotes and LIKE-escapes the
 -- result again. A body-only `C:\tmp` then finds its note, and a `\` query
--- doesn't match a note whose only backslashes are JSON's own. The snippet's
--- position() is a plain substring search for that JSON-form query, so it
--- centres the snippet on the match.
+-- doesn't match a note whose only backslashes are JSON's own.
+--
+-- Both sides of the content match hold each `\\` pair as one chr(1), which JSON
+-- text never contains raw (it is written `\u0001`). Every `\` left then starts
+-- an escape, so a match can't begin halfway through a pair: a `"` query (`\"`)
+-- doesn't match a body that ends in a backslash (`\\"`). The snippet's
+-- position() is a plain substring search for that same form, so it centres the
+-- snippet on the match, and the snippet gets its `\\` pairs back.
 --
 -- `security definer` with a caller-supplied user id would let any caller read
 -- any user's notes, so only service_role may execute it. Postgres grants
@@ -56,21 +61,24 @@ as $$
       n.trashed_at,
       n.updated_at,
       nb.name as notebook_name,
-      public.extract_text_from_jsonb(n.content) as extracted_text
+      replace(public.extract_text_from_jsonb(n.content), '\\', chr(1)) as marked_text
     from public.notes n
     join public.notebooks nb on nb.id = n.notebook_id
     where n.user_id = target_user_id
   ),
   content_query as (
     select
-      left(right(to_jsonb(regexp_replace(search_query, '\\(.)', '\1', 'g'))::text, -1), -1)
-        as json_literal
+      replace(
+        left(right(to_jsonb(regexp_replace(search_query, '\\(.)', '\1', 'g'))::text, -1), -1),
+        '\\',
+        chr(1)
+      ) as marked_literal
   ),
   terms as (
     select
       '%' || search_query || '%' as pattern,
-      cq.json_literal,
-      '%' || replace(replace(replace(cq.json_literal, '\', '\\'), '%', '\%'), '_', '\_') || '%'
+      cq.marked_literal,
+      '%' || replace(replace(replace(cq.marked_literal, '\', '\\'), '%', '\%'), '_', '\_') || '%'
         as content_pattern
     from content_query cq
   )
@@ -81,17 +89,21 @@ as $$
     nt.is_trashed,
     nt.trashed_at,
     nt.updated_at,
-    substring(
-      nt.extracted_text,
-      greatest(1, position(lower(q.json_literal) in lower(nt.extracted_text)) - 40),
-      100
+    replace(
+      substring(
+        nt.marked_text,
+        greatest(1, position(lower(q.marked_literal) in lower(nt.marked_text)) - 40),
+        100
+      ),
+      chr(1),
+      '\\'
     ) as content_snippet
   from note_text nt
   cross join terms q
   where
     nt.title ilike q.pattern escape '\'
     or nt.notebook_name ilike q.pattern escape '\'
-    or nt.extracted_text ilike q.content_pattern escape '\'
+    or nt.marked_text ilike q.content_pattern escape '\'
   order by
     case
       when nt.title ilike q.pattern escape '\' then 0
