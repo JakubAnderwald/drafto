@@ -14,23 +14,17 @@
 -- search_query is a LIKE-escaped fragment: the caller (searchNotes in
 -- apps/web/src/lib/api/mcp-tools.ts, via escapeLikePattern) backslash-escapes
 -- `\`, `%` and `_`, so wildcard characters in a query match only themselves.
--- Every ILIKE names `escape '\'` to pin that contract.
+-- Every ILIKE names `escape '\'` to pin that contract. The snippet's position()
+-- is a plain substring search, so it un-escapes the fragment first.
 --
--- Titles and notebook names are plain text and match the fragment as given.
--- Content is matched against extract_text_from_jsonb, the extractor
--- search_notes uses, which joins each text node's JSON form (value::text): a
--- note's `C:\tmp` reads `"C:\\tmp"` there and its `"` reads `\"`. So the
--- content match looks for the query in that same form: it un-escapes the
--- fragment, JSON-encodes it without the enclosing quotes and LIKE-escapes the
--- result again. A body-only `C:\tmp` then finds its note, and a `\` query
--- doesn't match a note whose only backslashes are JSON's own.
---
--- Both sides of the content match hold each `\\` pair as one chr(1), which JSON
--- text never contains raw (it is written `\u0001`). Every `\` left then starts
--- an escape, so a match can't begin halfway through a pair: a `"` query (`\"`)
--- doesn't match a body that ends in a backslash (`\\"`). The snippet's
--- position() is a plain substring search for that same form, so it centres the
--- snippet on the match, and the snippet gets its `\\` pairs back.
+-- The content text is where the two bodies differ on purpose. Both read the
+-- values extract_text_from_jsonb reads (`strict $.**.text`, joined by a space),
+-- but that function returns each value's JSON form (value::text), where a line
+-- break reads `\n`, a backslash `\\` and a quote `\"`. Matched there, `noodle`
+-- finds a line that starts with "oodle", and `C:\tmp` doesn't find itself.
+-- `#>> '{}'` returns the value's own characters instead, so a query matches
+-- only text the note holds, and the snippet shows it unescaped. The shared
+-- extractTextFromContent, which native search matches, builds the same text.
 --
 -- `security definer` with a caller-supplied user id would let any caller read
 -- any user's notes, so only service_role may execute it. Postgres grants
@@ -61,26 +55,21 @@ as $$
       n.trashed_at,
       n.updated_at,
       nb.name as notebook_name,
-      replace(public.extract_text_from_jsonb(n.content), '\\', chr(1)) as marked_text
+      coalesce(
+        (
+          select string_agg(t.value #>> '{}', ' ')
+          from jsonb_path_query(n.content, 'strict $.**.text') as t(value)
+        ),
+        ''
+      ) as extracted_text
     from public.notes n
     join public.notebooks nb on nb.id = n.notebook_id
     where n.user_id = target_user_id
   ),
-  content_query as (
-    select
-      replace(
-        left(right(to_jsonb(regexp_replace(search_query, '\\(.)', '\1', 'g'))::text, -1), -1),
-        '\\',
-        chr(1)
-      ) as marked_literal
-  ),
   terms as (
     select
       '%' || search_query || '%' as pattern,
-      cq.marked_literal,
-      '%' || replace(replace(replace(cq.marked_literal, '\', '\\'), '%', '\%'), '_', '\_') || '%'
-        as content_pattern
-    from content_query cq
+      regexp_replace(search_query, '\\(.)', '\1', 'g') as literal
   )
   select
     nt.id,
@@ -89,21 +78,17 @@ as $$
     nt.is_trashed,
     nt.trashed_at,
     nt.updated_at,
-    replace(
-      substring(
-        nt.marked_text,
-        greatest(1, position(lower(q.marked_literal) in lower(nt.marked_text)) - 40),
-        100
-      ),
-      chr(1),
-      '\\'
+    substring(
+      nt.extracted_text,
+      greatest(1, position(lower(q.literal) in lower(nt.extracted_text)) - 40),
+      100
     ) as content_snippet
   from note_text nt
   cross join terms q
   where
     nt.title ilike q.pattern escape '\'
     or nt.notebook_name ilike q.pattern escape '\'
-    or nt.marked_text ilike q.content_pattern escape '\'
+    or nt.extracted_text ilike q.pattern escape '\'
   order by
     case
       when nt.title ilike q.pattern escape '\' then 0

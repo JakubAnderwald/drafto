@@ -17,6 +17,7 @@ import type { Database, Json } from "@/lib/supabase/database.types";
  *   - rank a title match above a content match;
  *   - treat `%`, `_` and `\` in the query as literal characters, a trailing
  *     `\` and one that only a note's body holds included;
+ *   - match a body's own characters, never the letters of a JSON escape;
  *   - never return user B's notes.
  * The RPC takes a user id and is `security definer`, so it must refuse the
  * anon key and a signed-in user with permission denied (42501).
@@ -134,6 +135,7 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     windowsPath: "",
     quoted: "",
     endsInBackslash: "",
+    lineBreak: "",
   };
   const bNoteIds: string[] = [];
 
@@ -238,8 +240,8 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     a.underscore = await createNote(userA.id, general, "Underscore", "The a_b variable");
     a.lookalike = await createNote(userA.id, general, "Lookalike", "The axb variable");
     a.backslash = await createNote(userA.id, general, "Backslash", "A path ending trail\\ here");
-    // extract_text_from_jsonb returns each text node's JSON form, which doubles
-    // a backslash and escapes a quote; the search must match the note's own text.
+    // A text node's JSON form doubles a backslash and escapes a quote or a line
+    // break; the search must match the note's own text.
     a.windowsPath = await createNote(
       userA.id,
       general,
@@ -248,6 +250,7 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     );
     a.quoted = await createNote(userA.id, general, "Quoted", 'She said "hi" and left');
     a.endsInBackslash = await createNote(userA.id, general, "Folder", "Saved in C:\\dir\\");
+    a.lineBreak = await createNote(userA.id, general, "Line break", "First line\nozzle second");
 
     // User B matches every token query A runs; none of it may reach A's results.
     const bNotebook = await createNotebook(userB.id, `Projects ${notebookWord}`);
@@ -317,7 +320,7 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
     expect(idsOf(rows)).toEqual([a.windowsPath]);
   }, 30_000);
 
-  it("doesn't match a backslash that only the body's JSON form holds", async () => {
+  it("matches a backslash or quote only where the body itself has one", async () => {
     const ids = idsOf(await searchAsA("\\"));
     expect(ids).toContain(a.backslash);
     expect(ids).toContain(a.windowsPath);
@@ -328,6 +331,13 @@ describe.skipIf(!canRun)("searchNotes (live, dev project)", () => {
   it("doesn't match a quote in a body that only ends in a backslash", async () => {
     expect(idsOf(await searchAsA('"'))).toEqual([a.quoted]);
     expect(idsOf(await searchAsA("dir\\"))).toEqual([a.endsInBackslash]);
+  }, 30_000);
+
+  it("matches a line break, and not the letters of its JSON escape", async () => {
+    expect(idsOf(await searchAsA("nozzle"))).toEqual([]);
+    const rows = await searchAsA("line\nozzle");
+    expect(idsOf(rows)).toEqual([a.lineBreak]);
+    expect(rows[0].content_snippet).toBe("First line\nozzle second");
   }, 30_000);
 
   it("never returns another user's notes", async () => {

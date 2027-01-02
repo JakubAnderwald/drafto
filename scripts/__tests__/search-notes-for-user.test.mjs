@@ -18,7 +18,6 @@ import { PGlite } from "@electric-sql/pglite";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MIGRATIONS = path.join(REPO_ROOT, "supabase", "migrations");
 const MIGRATION = path.join(MIGRATIONS, "20270102000001_search_notes_for_user.sql");
-const EXTRACTOR = path.join(MIGRATIONS, "20260314000001_search_function.sql");
 
 const USER_A = "00000000-0000-4000-8000-00000000000a";
 const USER_B = "00000000-0000-4000-8000-00000000000b";
@@ -75,8 +74,6 @@ describe("search_notes_for_user (PGlite)", () => {
         updated_at timestamptz not null default now()
       );
     `);
-    // extract_text_from_jsonb only; that migration's search_notes calls auth.uid().
-    await db.exec(readFileSync(EXTRACTOR, "utf8").split("-- RPC: search notes")[0]);
     await db.exec(readFileSync(MIGRATION, "utf8"));
 
     await db.query(
@@ -96,7 +93,7 @@ describe("search_notes_for_user (PGlite)", () => {
     ids.trail = await note(USER_A, NB_A, "path trail\\", "nothing", "2026-01-01");
     ids.other = await note(USER_B, NB_B, "Butter for B", "butter 100% a_b", "2026-02-01");
 
-    // Bodies whose JSON form, which extract_text_from_jsonb returns, escapes them.
+    // Bodies with characters that JSON escapes: a match must see the characters, not the escapes.
     await db.query("insert into public.notebooks (id, user_id, name) values ($1, $2, 'Paths')", [
       NB_A_PATHS,
       USER_A,
@@ -104,6 +101,7 @@ describe("search_notes_for_user (PGlite)", () => {
     ids.winPath = await note(USER_A, NB_A_PATHS, "Windows", "open C:\\tmp\\logs now", "2025-06-01");
     ids.quoted = await note(USER_A, NB_A_PATHS, "Quote", 'she said "hi" there', "2025-06-02");
     ids.endSlash = await note(USER_A, NB_A_PATHS, "Folder", "saved in C:\\dir\\", "2025-05-01");
+    ids.breaks = await note(USER_A, NB_A_PATHS, "Breaks", "one\nozzle\tarp\u000bend", "2025-04-01");
   });
 
   after(async () => {
@@ -117,8 +115,8 @@ describe("search_notes_for_user (PGlite)", () => {
       [ids.pancakes],
     );
     assert.match(rows[0].content_snippet, /mix flour and 100% butter/);
-    // The snippet starts 40 characters before the match, not at the text's opening quote.
-    assert.ok(!rows[0].content_snippet.startsWith('"'));
+    // The snippet starts 40 characters before the match, not at the start of the text.
+    assert.equal(rows[0].content_snippet.indexOf("flour"), 40);
   });
 
   it("ranks a title match above a newer content match", async () => {
@@ -172,12 +170,12 @@ describe("search_notes_for_user (PGlite)", () => {
       rows.map((r) => r.id),
       [ids.winPath],
     );
-    // The snippet is the extractor's JSON form, where the backslash is doubled.
-    assert.ok(rows[0].content_snippet.includes("C:\\\\tmp\\\\logs"), rows[0].content_snippet);
+    // The snippet shows the note's own text, not its JSON form.
+    assert.equal(rows[0].content_snippet, "open C:\\tmp\\logs now");
   });
 
-  it("doesn't match a backslash or quote that only the body's JSON form holds", async () => {
-    // "trail\\" matches by title; the quoted body's JSON form is `\"hi\"`.
+  it("matches a backslash or quote only where the body itself has one", async () => {
+    // "trail\\" matches by title.
     assert.deepEqual(
       (await search(USER_A, "\\")).map((r) => r.id),
       [ids.trail, ids.winPath, ids.endSlash],
@@ -186,25 +184,52 @@ describe("search_notes_for_user (PGlite)", () => {
       (await search(USER_A, '"hi"')).map((r) => r.id),
       [ids.quoted],
     );
-    // The JSON quotes that open and close each text node aren't the note's own.
-    assert.deepEqual(await search(USER_A, 'now"'), []);
-  });
-
-  it("doesn't start a match halfway through a doubled backslash", async () => {
-    // A body ending in `\` reads `\\"` in JSON form, which contains the `\"` a `"` query becomes.
+    // A body ending in `\` holds no quote, and nor do the ends of a text node.
     assert.deepEqual(
       (await search(USER_A, '"')).map((r) => r.id),
       [ids.quoted],
     );
-    // `C:\tmp` reads `C:\\tmp`, which contains the `\t` a tab becomes.
-    assert.deepEqual(await search(USER_A, "\tmp"), []);
-    // The body still matches its own trailing backslash, and the snippet keeps the JSON form.
+    assert.deepEqual(await search(USER_A, 'now"'), []);
     const rows = await search(USER_A, "dir\\");
     assert.deepEqual(
       rows.map((r) => r.id),
       [ids.endSlash],
     );
-    assert.equal(rows[0].content_snippet, '"saved in C:\\\\dir\\\\"');
+    assert.equal(rows[0].content_snippet, "saved in C:\\dir\\");
+  });
+
+  it("doesn't match the letters of a JSON escape", async () => {
+    // The body's JSON form reads `one\nozzle\tarp\u000bend`, which contains all of these.
+    for (const q of ["nozzle", "tarp", "u000b", "000bend", "\\n"]) {
+      assert.deepEqual(await search(USER_A, q), [], `query ${JSON.stringify(q)}`);
+    }
+    // `C:\tmp` holds a backslash and a "t", not a tab.
+    assert.deepEqual(await search(USER_A, "\tmp"), []);
+  });
+
+  it("matches a line break, tab or other control character in the query", async () => {
+    for (const q of ["one\nozzle", "\n", "ozzle\tarp", "\u000bend"]) {
+      const rows = await search(USER_A, q);
+      assert.deepEqual(
+        rows.map((r) => r.id),
+        [ids.breaks],
+        `query ${JSON.stringify(q)}`,
+      );
+      assert.equal(rows[0].content_snippet, "one\nozzle\tarp\u000bend");
+    }
+  });
+
+  it("finds no content in a note without any, and still matches its title", async () => {
+    await db.query(
+      `insert into public.notes (id, user_id, notebook_id, title, content)
+       values ('30000000-0000-4000-8000-000000000001', $1, $2, 'Blank sheet', null)`,
+      [USER_A, NB_A_PATHS],
+    );
+    const rows = await search(USER_A, "blank sheet");
+    assert.deepEqual(
+      rows.map((r) => r.content_snippet),
+      [""],
+    );
   });
 
   it("never returns another user's notes", async () => {
