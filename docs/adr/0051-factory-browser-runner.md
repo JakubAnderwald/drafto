@@ -50,7 +50,7 @@ The code-writing stages (`--implement`, `--watch`) run with `--dangerously-skip-
    - **Select gate.** Every tool except listing and selecting browsers is denied until a successful `select_browser` on the pinned device has been recorded. Otherwise a lone connected MacBook would be used automatically.
    - **Own tabs only.** A tool may act only on a tab seen in this session's own group.
    - **Exact-origin navigation.** `navigate` accepts only the run's target origin.
-   - **Quarantine.** A tab whose reported URL has drifted off that origin can only be closed or navigated back.
+   - **Quarantine.** A tab whose reported URL has drifted off that origin can only be closed or navigated back. A tab tool whose response doesn't report the tab's URL makes the tab unknown, which quarantines it too. The exception is `resize_window`: it changes the window, loads no page and reports none, so it keeps the tab's last recorded URL.
    - **Keyboard and modifiers.** `computer` key presses must be on a short allowlist: Enter, Tab, Escape, arrows, editing keys, single characters, and select-all. No other chord and no function key gets through, so nothing like `cmd+L` or `F6` can reach the omnibox. Any action with `modifiers` is denied, because a modified click opens tabs the guard doesn't track.
    - **Evidence.** Screenshots are copied into the run's evidence directory.
    - **Logging.** Every decision goes to `logs/factory/browser-guard/<session>.jsonl`.
@@ -80,7 +80,7 @@ The code-writing stages (`--implement`, `--watch`) run with `--dangerously-skip-
   - Making `--no-chrome` explicit removes any dependence on the CLI default and on `claudeInChromeDefaultEnabled`, which is on on this machine.
   - The factory's issue-reading, code-writing sessions no longer carry the operator's personal connectors. Before this they could, in principle, send mail as the operator.
 - **Negative:**
-  - The runner acts inside the operator's real Chrome profile. A click on an in-page link can still take a tab off-origin for one action before the next tool response reveals it and the guard quarantines the tab. The extension's site permissions don't catch it. This is the accepted residual risk of the personal-profile choice.
+  - The runner acts inside the operator's real Chrome profile. A click on an in-page link can still take a tab off-origin for one action before the next tool response reveals it and the guard quarantines the tab. A `resize_window` in between reports no page, so it doesn't reveal it either; the resize itself acts on no page. The extension's site permissions don't catch it. This is the accepted residual risk of the personal-profile choice.
   - The runner depends on the Mac mini's Chrome running, the extension staying signed in, and the profile's Vercel session staying valid. Each failure degrades to "no report" plus one email.
   - Tabs from a runner killed mid-run stay open in an orphaned tab group.
   - Untested: whether Tab past a page's last focusable element moves focus into Chrome's own toolbar. Tab is allowed, because forms need it. It would only matter if the extension's synthetic keys reach browser UI at all, which the keyboard rule already assumes the worst about.
