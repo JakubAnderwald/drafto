@@ -1,4 +1,4 @@
-// Runs supabase/migrations/20261218000001_search_notes_for_user.sql, verbatim,
+// Runs supabase/migrations/20270102000001_search_notes_for_user.sql, verbatim,
 // in PGlite (Postgres compiled to WASM, in process) over stand-in notes and
 // notebooks tables, and checks what public.search_notes_for_user matches. The
 // MCP search_notes tool (apps/web/src/lib/api/mcp-tools.ts) calls it with a
@@ -17,7 +17,7 @@ import { PGlite } from "@electric-sql/pglite";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MIGRATIONS = path.join(REPO_ROOT, "supabase", "migrations");
-const MIGRATION = path.join(MIGRATIONS, "20261218000001_search_notes_for_user.sql");
+const MIGRATION = path.join(MIGRATIONS, "20270102000001_search_notes_for_user.sql");
 const EXTRACTOR = path.join(MIGRATIONS, "20260314000001_search_function.sql");
 
 const USER_A = "00000000-0000-4000-8000-00000000000a";

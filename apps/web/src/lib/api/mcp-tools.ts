@@ -10,7 +10,7 @@ import { contentQuotaMessageFor } from "@/lib/api/content-quota";
 import { findNotebookNameConflict } from "@/lib/api/notebook-name-conflict";
 import { escapeLikePattern } from "@/lib/search-query";
 
-/** A row of `search_notes_for_user` (supabase/migrations/20261218000001_search_notes_for_user.sql). */
+/** A row of `search_notes_for_user` (supabase/migrations/20270102000001_search_notes_for_user.sql). */
 interface SearchNoteForUserRow {
   id: string;
   title: string;

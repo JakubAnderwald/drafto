@@ -25,7 +25,7 @@ Shipped on all four platforms (web, iOS, Android, macOS).
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Search RPC + JSONB text extraction             | `supabase/migrations/20260314000001_search_function.sql`                                                  |
 | Extend search to notebook titles               | `supabase/migrations/20260320000001_search_notebook_titles.sql`                                           |
-| MCP search RPC (`search_notes_for_user`)       | `supabase/migrations/20261218000001_search_notes_for_user.sql`                                            |
+| MCP search RPC (`search_notes_for_user`)       | `supabase/migrations/20270102000001_search_notes_for_user.sql`                                            |
 | MCP `search_notes` tool + query escaping       | `apps/web/src/lib/api/mcp-tools.ts` (`searchNotes`), `apps/web/src/lib/search-query.ts`                   |
 | MCP search dev live test                       | `apps/web/__tests__/integration/mcp-search.live.test.ts` (`pnpm test:live:supabase -- --only mcp-search`) |
 | Web API route                                  | `apps/web/src/app/api/notes/search/route.ts`                                                              |

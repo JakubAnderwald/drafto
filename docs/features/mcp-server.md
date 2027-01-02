@@ -158,7 +158,7 @@ cd packages/shared && pnpm test
 pnpm lint && pnpm typecheck
 
 # search_notes against dev's search_notes_for_user (interactive sessions only;
-# needs 20261218000001_search_notes_for_user.sql applied to dev).
+# needs 20270102000001_search_notes_for_user.sql applied to dev).
 pnpm test:live:supabase -- --only mcp-search
 
 # Key-less discovery: lists the eleven tools; the same body with tools/call gets a 401.

@@ -304,7 +304,7 @@ Seven opt-in tests run against the real **dev** Supabase project (`huhzactreblzc
 - `scripts/__tests__/storage-quota.live.test.mjs` (`--only storage-quota`) checks the per-user attachment storage quota: the `attachments` trigger (including a row counted at its object's real size), the upsert retry, the bucket's upload policies and their object byte count, and who may call the usage RPCs ([editor](../features/editor.md), [ADR-0072](../adr/0072-per-user-attachment-storage-quota.md)).
 - `scripts/__tests__/usage-daily.live.test.mjs` (`--only usage-daily`) checks `record_activity`'s limits and the `usage_daily` table's RLS: a user can't write another user's row or read the table ([product metrics → Activity days](../features/product-metrics.md#activity-days-usage_daily)). It needs `20261113000003_usage_daily.sql` applied to dev.
 - `scripts/__tests__/content-quota.live.test.mjs` (`--only content-quota`) checks the note content quota: the `notes` trigger, the history cap and who may read usage ([notes and notebooks](../features/notes-and-notebooks.md), [ADR-0090](../adr/0090-per-user-note-content-quota.md)).
-- `apps/web/__tests__/integration/mcp-search.live.test.ts` (`--only mcp-search`) checks the MCP `search_notes` tool against `search_notes_for_user` ([MCP server](../features/mcp-server.md), [search](../features/search.md)). It needs `20261218000001_search_notes_for_user.sql` applied to dev.
+- `apps/web/__tests__/integration/mcp-search.live.test.ts` (`--only mcp-search`) checks the MCP `search_notes` tool against `search_notes_for_user` ([MCP server](../features/mcp-server.md), [search](../features/search.md)). It needs `20270102000001_search_notes_for_user.sql` applied to dev.
 
 ```bash
 pnpm test:live:supabase                          # all seven
