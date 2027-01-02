@@ -442,6 +442,22 @@ describe("run-dev-live-tests CLI --dry-run", () => {
     });
   });
 
+  it("--only mcp-search plans only the MCP search vitest live test, with both keys", () => {
+    withFixture((fx) => {
+      const r = runCli(fx, ["--only", "mcp-search", "--dry-run"]);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(
+        r.stdout,
+        /\[mcp-search\] pnpm --filter @drafto\/web exec vitest run __tests__\/integration\/mcp-search\.live\.test\.ts\n {6}sets NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, DRAFTO_LIVE_REQUIRED\n/,
+      );
+      const planned = [...r.stdout.matchAll(/^ {2}\[([a-z-]+)\] /gm)].map((m) => m[1]);
+      assert.deepEqual(planned, ["mcp-search"]);
+      assert.match(r.stdout, /^ {2}NEXT_PUBLIC_SUPABASE_ANON_KEY {2}\(/m);
+      assert.match(r.stdout, /^ {2}SUPABASE_SERVICE_ROLE_KEY {2}\(/m);
+      assertNoValues(r.all);
+    });
+  });
+
   it("--only usage-daily needs .env.local for the anon key", () => {
     withFixture(
       (fx) => {
@@ -620,7 +636,7 @@ describe("parseArgs", () => {
       },
     );
     assert.equal(parseArgs(["--dry-run"], defaults).dryRun, true);
-    for (const name of ["metrics", "usage-daily"]) {
+    for (const name of ["metrics", "usage-daily", "mcp-search"]) {
       assert.equal(parseArgs(["--only", name], defaults).only, name);
       assert.equal(parseArgs([`--only=${name}`], defaults).only, name);
     }
@@ -805,8 +821,8 @@ describe("live tests with DRAFTO_LIVE_REQUIRED", () => {
     return { ...r, all: `${r.stdout}\n${r.stderr}` };
   }
 
-  function runAccountDeletion(extra) {
-    const r = spawnSync("pnpm", LIVE_TESTS["account-deletion"].args, {
+  function runVitestLive(name, extra) {
+    const r = spawnSync("pnpm", LIVE_TESTS[name].args, {
       cwd: REPO_ROOT,
       encoding: "utf8",
       env: cleanEnv(extra),
@@ -890,18 +906,18 @@ describe("live tests with DRAFTO_LIVE_REQUIRED", () => {
     "account deletion (vitest): skips without the flag, fails naming the variables with it",
     { timeout: 300_000 },
     () => {
-      const skipped = runAccountDeletion({});
+      const skipped = runVitestLive("account-deletion", {});
       assert.equal(skipped.status, 0, skipped.all);
       assert.match(skipped.all, /skipped/);
 
-      const failed = runAccountDeletion({ DRAFTO_LIVE_REQUIRED: "1" });
+      const failed = runVitestLive("account-deletion", { DRAFTO_LIVE_REQUIRED: "1" });
       assert.notEqual(failed.status, 0, failed.all);
       assert.match(
         failed.all,
         /DRAFTO_LIVE_REQUIRED=1, but the live test can't run\. Missing or wrong: NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY/,
       );
 
-      const http = runAccountDeletion({
+      const http = runVitestLive("account-deletion", {
         DRAFTO_LIVE_REQUIRED: "1",
         NEXT_PUBLIC_SUPABASE_URL: `http://${DEV_REF}.supabase.co`,
         SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
@@ -912,6 +928,36 @@ describe("live tests with DRAFTO_LIVE_REQUIRED", () => {
         /Missing or wrong: NEXT_PUBLIC_SUPABASE_URL \(not https:\/\/huhzactreblzcogqkbsd\.supabase\.co\)/,
       );
       assertNoValues(http.all);
+    },
+  );
+
+  it(
+    "MCP search (vitest): skips without the flag, fails naming the variables with it",
+    { timeout: 300_000 },
+    () => {
+      const skipped = runVitestLive("mcp-search", {});
+      assert.equal(skipped.status, 0, skipped.all);
+      assert.match(skipped.all, /skipped/);
+
+      const failed = runVitestLive("mcp-search", { DRAFTO_LIVE_REQUIRED: "1" });
+      assert.notEqual(failed.status, 0, failed.all);
+      assert.match(
+        failed.all,
+        /DRAFTO_LIVE_REQUIRED=1, but the live test can't run\. Missing or wrong: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY/,
+      );
+
+      const prod = runVitestLive("mcp-search", {
+        DRAFTO_LIVE_REQUIRED: "1",
+        NEXT_PUBLIC_SUPABASE_URL: `https://${PROD_REF}.supabase.co`,
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ANON_KEY,
+        SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
+      });
+      assert.notEqual(prod.status, 0, prod.all);
+      assert.match(
+        prod.all,
+        /Missing or wrong: NEXT_PUBLIC_SUPABASE_URL \(not https:\/\/huhzactreblzcogqkbsd\.supabase\.co\)(?!, )/,
+      );
+      assertNoValues(prod.all);
     },
   );
 });

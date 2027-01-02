@@ -31,7 +31,7 @@ import type { ToolResult } from "@/lib/api/mcp-tools";
 import { removeUserOrphanedAttachments } from "@/lib/storage/remove-orphaned-attachments";
 
 /** Keep in step with `version` in the repo-root `server.json` (the MCP Registry entry). */
-const SERVER_VERSION = "1.2.1";
+const SERVER_VERSION = "1.2.2";
 
 /**
  * The MCP server for one request. <auth> is the API key's owner, or null for a key-less

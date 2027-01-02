@@ -175,44 +175,70 @@ describe("readNote", () => {
 });
 
 describe("searchNotes", () => {
-  it("returns search results on success", async () => {
-    const results = [{ id: "note-1", title: "Match" }];
-    const supabase = createMockSupabase(
-      vi.fn(() => ({
-        select: () => ({
-          eq: () => ({
-            ilike: () => ({
-              order: () => ({
-                limit: () => Promise.resolve({ data: results, error: null }),
-              }),
-            }),
-          }),
-        }),
-      })),
-    );
+  it("calls search_notes_for_user for the key's user and returns its rows", async () => {
+    const results = [
+      {
+        id: "note-1",
+        title: "Match",
+        notebook_id: "nb-1",
+        is_trashed: false,
+        trashed_at: null,
+        updated_at: "2026-12-18T00:00:00Z",
+        content_snippet: "the body text that matched",
+      },
+    ];
+    const from = vi.fn();
+    const rpc = vi.fn(() => Promise.resolve({ data: results, error: null }));
+    const supabase = createMockSupabase(from, rpc);
 
     const result = await searchNotes(supabase, "user-1", "test");
+
     expect(result.isError).toBeUndefined();
     expect(JSON.parse(result.content[0].text)).toEqual(results);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("search_notes_for_user", {
+      target_user_id: "user-1",
+      search_query: "test",
+    });
+    expect(from).not.toHaveBeenCalled();
   });
 
-  it("returns error on query failure", async () => {
-    const supabase = createMockSupabase(
-      vi.fn(() => ({
-        select: () => ({
-          eq: () => ({
-            ilike: () => ({
-              order: () => ({
-                limit: () => Promise.resolve({ data: null, error: { message: "Query error" } }),
-              }),
-            }),
-          }),
-        }),
-      })),
-    );
+  it("returns an empty list when the RPC returns no data", async () => {
+    const rpc = vi.fn(() => Promise.resolve({ data: null, error: null }));
+    const supabase = createMockSupabase(vi.fn(), rpc);
+
+    const result = await searchNotes(supabase, "user-1", "nothing");
+
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(result.content[0].text)).toEqual([]);
+  });
+
+  it("returns error on RPC failure", async () => {
+    const rpc = vi.fn(() => Promise.resolve({ data: null, error: { message: "Query error" } }));
+    const supabase = createMockSupabase(vi.fn(), rpc);
 
     const result = await searchNotes(supabase, "user-1", "test");
+
     expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe("Error: Query error");
+  });
+
+  it.each([
+    ["100%", "100\\%"],
+    ["snake_case", "snake\\_case"],
+    ["C:\\tmp", "C:\\\\tmp"],
+    ["trail\\", "trail\\\\"],
+    ["%_\\", "\\%\\_\\\\"],
+  ])("escapes LIKE wildcards in %j before calling the RPC", async (query, escaped) => {
+    const rpc = vi.fn(() => Promise.resolve({ data: [], error: null }));
+    const supabase = createMockSupabase(vi.fn(), rpc);
+
+    await searchNotes(supabase, "user-1", query);
+
+    expect(rpc).toHaveBeenCalledWith("search_notes_for_user", {
+      target_user_id: "user-1",
+      search_query: escaped,
+    });
   });
 });
 
