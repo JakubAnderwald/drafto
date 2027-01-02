@@ -87,6 +87,9 @@ export function emptyTrainState() {
     pendingBump: null,
     ops: [],
     history: [],
+    // Store platform → hashes of the "What's New" texts trains saved there
+    // (release-train-texts.mjs noteSavedTexts).
+    savedTexts: {},
     driftCheckedAt: null,
   };
 }
@@ -153,6 +156,18 @@ export function emptyTrain({ id = null, issue, itemId = null, openedAt, dryRun =
     // to Approved after that approves these candidates.
     armedAt: null,
     approval: null,
+    // The store texts (release-train-texts.mjs emptyTexts), null until the
+    // train's candidates are built or while FACTORY_TRAIN_TEXTS is 0.
+    texts: null,
+    // Store platform → {sha256, payload} recorded at the approval.
+    approvedTexts: {},
+    // Store platform → {reasons, refused: by its promote lane}: approved without usable texts, not submitted.
+    textsHeld: {},
+    // When the approved train first saw its issue outside Approved with a
+    // platform held: only a drag after that approves the held texts.
+    heldArmedAt: null,
+    // Comments about the store texts not posted yet: [{key, body}].
+    textNotices: [],
     stores: emptyStores(),
     markers: {},
     recuts: 0,
@@ -193,6 +208,10 @@ function normaliseTrain(value) {
   t.stores = mergeObj(base.stores, value.stores);
   t.markers = mergeObj({}, value.markers);
   t.gateLabels = mergeObj({}, value.gateLabels);
+  t.texts = isObj(value.texts) ? value.texts : null;
+  t.approvedTexts = mergeObj({}, value.approvedTexts);
+  t.textsHeld = mergeObj({}, value.textsHeld);
+  t.textNotices = Array.isArray(value.textNotices) ? value.textNotices : [];
   t.shownCoverage = mergeObj({}, value.shownCoverage);
   t.cardTitles = mergeObj({}, value.cardTitles);
   t.cardColumns = mergeObj({}, value.cardColumns);
@@ -220,6 +239,7 @@ export function normaliseTrainState(parsed) {
     webStaged: parsed.webStaged === true,
     bootstrapped: parsed.bootstrapped === true,
     lastProd: normaliseLastProd(parsed.lastProd),
+    savedTexts: mergeObj({}, parsed.savedTexts),
     train: normaliseTrain(parsed.train),
     rollouts: Array.isArray(parsed.rollouts) ? parsed.rollouts.filter(isObj) : [],
     pendingBump: isObj(parsed.pendingBump) ? parsed.pendingBump : null,

@@ -95,9 +95,16 @@ import {
   clearSignInDebug,
   signInCleanStepsIosYaml,
   signInFailureDetail,
-  signInFailureLine,
 } from "./device-sign-in.mjs";
 import { composeDeviceReport, scanLaneText } from "./verify-report.mjs";
+import {
+  LANGUAGE_CHECK_FILE,
+  LANGUAGE_CHECK_MS,
+  languageNote,
+  readDeviceLanguage,
+  setSimLanguage,
+  signInFailureLine,
+} from "./device-language.mjs";
 import {
   REPO,
   addMinutes,
@@ -1630,15 +1637,35 @@ export async function simState(ctx, udid) {
   const parsed = parseJson(r.stdout, null);
   for (const list of Object.values(parsed?.devices ?? {})) {
     for (const d of Array.isArray(list) ? list : []) {
-      if (d?.udid === udid) return { exists: true, state: d.state ?? "unknown" };
+      if (d?.udid === udid) {
+        return { exists: true, state: d.state ?? "unknown", dataPath: d.dataPath ?? null };
+      }
     }
   }
   return { exists: false, state: null };
 }
 
-/** `simctl boot`, then `bootstatus -b` until the simulator is up. */
-async function bootSimAndWait(ctx, udid) {
+/**
+ * shutdown (errors ignored) → erase → English (setSimLanguage) → boot →
+ * bootstatus -b. A language that couldn't be set is only logged: runPlatform
+ * reads it back from the booted device.
+ */
+export async function bootSim(ctx, udid) {
   const { bins, knobs } = ctx;
+  await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid]);
+  ctx.devices.simUdid = udid;
+  if (
+    (await quick(ctx, bins.xcrun, ["simctl", "erase", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
+    0
+  ) {
+    throw new PlatformError("failed:boot", "erase");
+  }
+  const why = await setSimLanguage((cmd, args) => quick(ctx, cmd, args), {
+    udid,
+    dataPath: (await simState(ctx, udid))?.dataPath,
+  });
+  if (why) ctx.log(`ios: the simulator's language wasn't set: ${why}`);
+  await ctx.checkpoint();
   if (
     (await quick(ctx, bins.xcrun, ["simctl", "boot", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
     0
@@ -1655,55 +1682,6 @@ async function bootSimAndWait(ctx, udid) {
   });
   if (ready.code !== 0)
     throw new PlatformError(ready.timedOut ? "failed:boot-timeout" : "failed:boot");
-}
-
-/**
- * The simulator's language and region, as `defaults write -g` arguments. An
- * erased simulator comes up in the Mac's language (Polish on the Mac mini) and
- * the app follows it, while the lane's sign-in and the repo's flows match
- * English texts.
- */
-const SIM_LANGUAGE_DEFAULTS = [
-  ["AppleLanguages", "-array", "en"],
-  ["AppleLocale", "en_US"],
-];
-
-/**
- * shutdown (errors ignored) → erase → boot → English → shutdown → boot. simctl
- * only. The language needs a booted simulator to be written and takes effect
- * on the next boot, so there are two. A step that fails stops the platform
- * here, rather than at every flow's sign-in.
- */
-export async function bootSim(ctx, udid) {
-  const { bins } = ctx;
-  await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid]);
-  ctx.devices.simUdid = udid;
-  if (
-    (await quick(ctx, bins.xcrun, ["simctl", "erase", udid], { timeoutMs: 2 * MINUTE_MS })).code !==
-    0
-  ) {
-    throw new PlatformError("failed:boot", "erase");
-  }
-  await ctx.checkpoint();
-  await bootSimAndWait(ctx, udid);
-  for (const args of SIM_LANGUAGE_DEFAULTS) {
-    const r = await quick(ctx, bins.xcrun, [
-      "simctl",
-      "spawn",
-      udid,
-      "defaults",
-      "write",
-      "-g",
-      ...args,
-    ]);
-    if (r.code !== 0) throw new PlatformError("failed:boot", "language");
-  }
-  const down = await quick(ctx, bins.xcrun, ["simctl", "shutdown", udid], {
-    timeoutMs: 2 * MINUTE_MS,
-  });
-  if (down.code !== 0) throw new PlatformError("failed:boot", "shutdown");
-  await ctx.checkpoint();
-  await bootSimAndWait(ctx, udid);
 }
 
 /** Never throws. */
@@ -2053,7 +2031,8 @@ export function makeMaestro(
     if (deadlineMs == null) return cap;
     return Math.max(1000, Math.min(cap, deadlineMs - ctx.deps.nowMs()));
   };
-  return async (flowPath, junit, log, epoch) => {
+  // <maxMs> cuts one call's timeout further (the language check).
+  return async (flowPath, junit, log, epoch, { maxMs = Infinity } = {}) => {
     // runStep appends to <log>, and a retry reuses it: only what this call
     // wrote is checked, so one drop is never counted twice.
     const from = platform === "android" ? fileSize(ctx.deps.fs, log) : 0;
@@ -2072,7 +2051,7 @@ export function makeMaestro(
         {
           cwd: root,
           env,
-          timeoutMs: timeoutMs(),
+          timeoutMs: Math.min(timeoutMs(), maxMs),
           stdoutFile: log,
           stderrFile: log,
         },
@@ -2204,7 +2183,8 @@ export async function runMaestro(ctx, { platform, deviceId, flows, account, root
   const runEpoch = nextRunEpoch(ctx);
   const freshEpoch = () => nextRunEpoch(ctx);
   const run = makeMaestro(ctx, { platform, deviceId, account, root });
-  const maestro = (flowPath, junit, log, epoch = runEpoch) => run(flowPath, junit, log, epoch);
+  const maestro = (flowPath, junit, log, epoch = runEpoch, opts = {}) =>
+    run(flowPath, junit, log, epoch, opts);
   await warmUp(ctx, { root, platform, maestro });
   for (const [i, flow] of flows.entries()) {
     const index = i + 1;
@@ -2250,6 +2230,7 @@ export const SIGN_IN_PRELUDE = `${E2E_DIR}/.device-lane-sign-in.yaml`;
 // The prelude's steps on iOS: written by the supervisor beside it.
 export const SIGN_IN_PRELUDE_STEPS = `${E2E_DIR}/.device-lane-sign-in-steps.yaml`;
 export const WARMUP_FLOW = `${E2E_DIR}/.device-lane-warmup.yaml`;
+export const LANGUAGE_CHECK_FLOW = `${E2E_DIR}/${LANGUAGE_CHECK_FILE}`;
 const WARMUP_ATTEMPTS = 2;
 
 /**
@@ -2266,12 +2247,14 @@ export function isAdbDrop(logText) {
   return /device offline|device '[^']*' not found/i.test(logText || "");
 }
 
-// The lane's own steps around the flows: the warm-up, the sign-in prelude, a
+// The lane's own steps around the flows: the warm-up, the sign-in prelude, the
+// language check after a failed sign-in (device-language.mjs), a
 // scenario run's .reset.yaml and its sign-in wrapper (device-scenario.mjs
 // SIGN_IN_WRAPPER). An adb drop in one of them is counted as a setup drop.
 const SETUP_FLOW_NAMES = new Set([
   path.basename(WARMUP_FLOW),
   path.basename(SIGN_IN_PRELUDE),
+  LANGUAGE_CHECK_FILE,
   ".reset.yaml",
 ]);
 
@@ -2375,7 +2358,21 @@ async function signInBefore(ctx, { flow, root, account, nn, maestro, platform })
     file: SIGN_IN_PRELUDE,
     fs,
   });
-  return signInFailureLine(detail);
+  return signInFailureLine({
+    detail,
+    fs,
+    file: path.join(root, LANGUAGE_CHECK_FLOW),
+    log: ctx.log,
+    timedOut: r.timedOut,
+    run: (file) =>
+      maestro(
+        file,
+        path.join(ctx.rawDir, `${nn}-language.junit.xml`),
+        path.join(ctx.rawDir, `${nn}-language.log`),
+        undefined,
+        { maxMs: LANGUAGE_CHECK_MS },
+      ),
+  });
 }
 
 /** Maestro's environment: the device env plus, with an account, the password. */
@@ -2475,6 +2472,14 @@ export async function runPlatform(ctx, platform, { flows, account, needsAccount,
       await bootSim(ctx, meta.iosSimUdid);
       deviceId = meta.iosSimUdid;
     }
+    const language = await readDeviceLanguage((cmd, args) => quick(ctx, cmd, args), {
+      platform,
+      bins: meta.bins,
+      deviceId,
+    });
+    ctx.log(`${platform}: device language ${language ?? "unknown"}`);
+    const foreign = languageNote(language);
+    if (foreign) addNote(res, foreign);
     ctx.stage = `${platform}:install`;
     await installApp(ctx, platform, artifact);
     // A meta.json from before the knob existed has none: seeding is on.

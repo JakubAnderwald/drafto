@@ -86,6 +86,7 @@ import {
   signInPreludeYaml,
 } from "./device-lane.mjs";
 import { E2E_DIR, flowNeedsSignIn, MOBILE_HEADING, scenarioSectionsFor } from "./device-plan.mjs";
+import { LANGUAGE_CHECK_FILE, LANGUAGE_CHECK_MS, signInFailureLine } from "./device-language.mjs";
 import { MAX_FLOW_BYTES, normaliseRef, validateFlow } from "./device-flow-validate.mjs";
 import {
   filterLaneText,
@@ -112,7 +113,6 @@ import {
   passwordCleanupYaml,
   signInCleanStepsIosYaml,
   signInFailureDetail,
-  signInFailureLine,
 } from "./device-sign-in.mjs";
 import {
   DEVICE_FLOW_FILE_RE,
@@ -665,7 +665,7 @@ export function snapshotSequence(ctx, { platform, dirs, root, name, tag }) {
 
 /**
  * One supervisor step (the reset, the sign-in) with the Android adb-drop
- * retry the flows get. true when it passed.
+ * retry the flows get: {ok, timedOut}.
  */
 async function runStepFlow(ctx, { platform, maestro, file, junit, log, epoch }) {
   let r = await maestro(file, junit, log, epoch);
@@ -679,7 +679,7 @@ async function runStepFlow(ctx, { platform, maestro, file, junit, log, epoch }) 
     rmQuiet(ctx.deps.fs, junit);
     r = await maestro(file, junit, log, epoch);
   }
-  return r.code === 0 && !r.timedOut;
+  return { ok: r.code === 0 && !r.timedOut, timedOut: Boolean(r.timedOut) };
 }
 
 /**
@@ -721,7 +721,7 @@ function scenarioKit(
     const sfx = attempt === 1 ? "" : `-${attempt}`;
     if (late()) return { failure: LATE };
     const [rj, rl] = io(`reset${sfx}`);
-    const resetOk = await runStepFlow(ctx, {
+    const { ok: resetOk } = await runStepFlow(ctx, {
       platform,
       maestro: maestroIn(`reset-${attempt}`).run,
       file: reset,
@@ -739,7 +739,7 @@ function scenarioKit(
     ctx.log(`maestro: ${platform} signing in before ${label}`);
     const [sj, sl] = io(`sign-in${sfx}`);
     const m = maestroIn(`sign-in-${attempt}`);
-    const signedIn = await runStepFlow(ctx, {
+    const signIn = await runStepFlow(ctx, {
       platform,
       maestro: m.run,
       file: path.join(dir, SIGN_IN_WRAPPER),
@@ -747,21 +747,29 @@ function scenarioKit(
       log: sl,
       epoch,
     });
-    if (signedIn) return null;
+    if (signIn.ok) return null;
     if (late()) return { failure: LATE };
     const detail = signInFailureDetail(path.join(m.dir, "debug"), {
       secrets: account ? { password: account.password } : {},
       file: path.basename(SIGN_IN_WRAPPER),
       fs,
     });
-    return { failure: signInFailureLine(detail), signInFailed: true };
+    const [lj, ll] = io(`language${sfx}`);
+    const failure = await signInFailureLine({
+      detail,
+      fs,
+      file: path.join(dir, LANGUAGE_CHECK_FILE),
+      log: ctx.log,
+      timedOut: signIn.timedOut,
+      run: (file) =>
+        maestroIn(`language-${attempt}`).run(file, lj, ll, epoch, { maxMs: LANGUAGE_CHECK_MS }),
+    });
+    return { failure, signInFailed: true };
   };
   return { maestroIn, io, late, setup };
 }
 
 const LATE = "the session's time ran out before this run finished";
-
-export { SIGN_IN_FAILED, signInFailureLine } from "./device-sign-in.mjs";
 
 /** What a failed setup puts on its result besides the failure. */
 function setupExtra(s) {

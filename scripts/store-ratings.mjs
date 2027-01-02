@@ -165,7 +165,10 @@ async function readAndroid({ config, fetchImpl, now, readFile }) {
     token: storageToken,
     fetchImpl,
   });
-  return { ...rating, ...reviews };
+  // The exports lag the live reviews API: a new review they don't show yet means
+  // there are ratings the job can't count, not 0.
+  const uncounted = rating.ratingCount === 0 && reviews.newReviewCount > 0;
+  return { ...rating, ...(uncounted ? { ratingCount: null } : {}), ...reviews };
 }
 
 /** The route's reading for a store (contract §3): only these five keys. */
@@ -213,9 +216,9 @@ export function failureEmail({ failures, posted, postedStores }) {
     "",
     ...failures.map((f) => `- ${f.source}: ${f.reason}`),
     "",
-    "Until the next good run, the Monday email and /admin/stats keep the last readings",
-    "and mark them stale after 8 days. Check App Store Connect and the Play Console",
-    "by hand in the meantime.",
+    "Until the next good run, the Monday email and /admin/stats keep the last readings,",
+    "marked stale and listed under Needs attention once they are over 7 days 6 hours old.",
+    "Check App Store Connect and the Play Console by hand in the meantime.",
     "",
     "Common causes: an expired or revoked App Store Connect key or Play service account,",
     "a wrong PLAY_EXPORT_BUCKET, or STORE_RATINGS_SECRET out of step with Vercel.",

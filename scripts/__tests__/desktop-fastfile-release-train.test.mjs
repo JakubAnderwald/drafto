@@ -105,7 +105,7 @@ describe("desktop Fastfile release-train lanes (source)", () => {
     // Nothing but the call's own arguments and the lane's `end` after it.
     assert.match(
       lane.slice(emitAt),
-      /^emit_drafto_result\(\n(?: {6}\w+: [^\n]+\n)+ {4}\)\n {2}end\n?$/,
+      /^emit_drafto_result\(\n(?: {6}\w+: [^\n]+\n)+ {6}\*\*\(texts [^\n]+\)\n {4}\)\n {2}end\n?$/,
     );
   });
 
@@ -431,6 +431,10 @@ describe(
     function makeProject(dir) {
       mkdirSync(join(dir, "fastlane"), { recursive: true });
       copyFileSync(FASTFILE, join(dir, "fastlane", "Fastfile"));
+      // The Fastfile requires it from the repo's scripts/lib, two levels up.
+      const lib = join(dir, "..", "..", "scripts", "lib");
+      mkdirSync(lib, { recursive: true });
+      copyFileSync(join(REPO, "scripts/lib/store_texts.rb"), join(lib, "store_texts.rb"));
       writeFileSync(
         join(dir, "package.json"),
         JSON.stringify({ name: "@drafto/desktop", version: VERSION }),
@@ -446,8 +450,8 @@ describe(
 
       const origin = join(tmp, "origin.git");
       git(tmp, "init", "--bare", "-q", origin);
-      project = join(tmp, "project");
-      mkdirSync(project);
+      project = join(tmp, "project", "apps", "desktop");
+      mkdirSync(project, { recursive: true });
       git(project, "init", "-q");
       makeProject(project);
       git(project, "add", ".");
@@ -470,8 +474,8 @@ describe(
       git(project, "tag", `desktop@${VERSION}+1160`);
       git(project, "push", "-q", "origin", "--tags");
 
-      broken = join(tmp, "broken");
-      mkdirSync(broken);
+      broken = join(tmp, "broken", "apps", "desktop");
+      mkdirSync(broken, { recursive: true });
       git(broken, "init", "-q");
       makeProject(broken);
       git(broken, "add", ".");
@@ -577,6 +581,33 @@ $options = { build_number: "112", require_tag: true, submit: true, automatic_rel
           submitted: true,
           phasedRelease: true,
           automaticRelease: true,
+        });
+      });
+
+      // The store texts themselves are tested in store-texts-ruby.test.mjs.
+      const withTexts = (save) => `$lane = :promote
+$options = { build_number: "112", submit: true, texts: "${"a".repeat(64)}" }
+$builds = [FakeBuild.new(version: "112", processing_state: "VALID")]
+StoreTexts.define_singleton_method(:load) { |**kw| $calls << ["load", kw[:sha256], kw[:platform], kw[:version]]; { "locales" => {} } }
+StoreTexts.define_singleton_method(:apple_save!) { |**kw| $calls << ["save", kw[:version].version_string, kw[:platform]]; ${save} }`;
+
+      it("texts: saves the approved texts to that version before the submission", () => {
+        const r = run(withTexts("[]"));
+        assert.equal(r.outcome, "returned", r.error);
+        assert.deepEqual(called(r.calls, "load")[0], ["load", "a".repeat(64), "macos", VERSION]);
+        assert.deepEqual(called(r.calls, "save")[0], ["save", VERSION, "MAC_OS"]);
+        const names = r.calls.map(([n]) => n);
+        assert.ok(names.indexOf("save") < names.indexOf("upload_to_app_store"));
+        assert.equal(drafto(r.stdout).texts, "a".repeat(64));
+      });
+
+      it("texts: a refusal submits nothing and reports why", () => {
+        const r = run(withTexts('raise StoreTexts::Refused, ["the pl subtitle was changed"]'));
+        assert.equal(r.outcome, "user_error");
+        assert.equal(called(r.calls, "upload_to_app_store").length, 0);
+        assert.deepEqual(drafto(r.stdout), {
+          platform: "macos",
+          textsRefused: ["the pl subtitle was changed"],
         });
       });
 

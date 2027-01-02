@@ -590,7 +590,7 @@ export function PolicyPl() {
             <li>
               Notatki przeniesione do kosza są automatycznie i trwale usuwane z naszych serwerów po
               30 dniach. Możesz też w każdej chwili usunąć je samodzielnie z kosza („Usuń trwale” w
-              przeglądarce, „Usuń” (Delete) w aplikacjach na iOS, Androida i macOS)
+              przeglądarce oraz w aplikacjach na iOS, Androida i macOS)
             </li>
             <li>
               Usunięcie notatnika od razu usuwa go z naszych serwerów razem z notatkami w jego koszu

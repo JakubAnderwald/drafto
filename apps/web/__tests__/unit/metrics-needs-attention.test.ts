@@ -37,6 +37,7 @@ describe("deriveNeedsAttention", () => {
       hostedLimits: [],
       readoutStaleSince: null,
       storeRatings: [],
+      storeRatingProblems: [],
       unchecked: [],
       isClear: true,
     });
@@ -161,7 +162,7 @@ describe("deriveNeedsAttention", () => {
   describe("app store ratings (ADR 0118)", () => {
     const rating = (
       store: StoreRatingRow["store"],
-      flags: Partial<Pick<StoreRatingRow, "stale" | "rating_dropped" | "low_star_review">> = {},
+      flags: Partial<StoreRatingRow> = {},
     ): StoreRatingRow => ({
       store,
       average_rating: 4.2,
@@ -201,22 +202,52 @@ describe("deriveNeedsAttention", () => {
       expect(result.isClear).toBe(false);
     });
 
-    it("leaves a stale reading out", () => {
+    it("flags a stale reading as out of date, not its old drop", () => {
       const result = deriveNeedsAttention({
         ...base,
         storeRatings: {
           status: "ok",
-          data: [rating("ios", { stale: true, rating_dropped: true, low_star_review: true })],
+          data: [
+            rating("ios", { stale: true, rating_dropped: true, low_star_review: true }),
+            rating("android"),
+            rating("macos"),
+          ],
         },
       });
       expect(result.storeRatings).toEqual([]);
-      expect(result.isClear).toBe(true);
+      expect(result.storeRatingProblems).toEqual([
+        { store: "ios", kind: "stale", since: "2026-11-15T19:00:00+00:00" },
+      ]);
+      expect(result.isClear).toBe(false);
+    });
+
+    it("flags an uncounted store and one never read, but not a store with 0 ratings", () => {
+      const result = deriveNeedsAttention({
+        ...base,
+        storeRatings: {
+          status: "ok",
+          data: [
+            rating("ios", { average_rating: null, rating_count: 0 }),
+            rating("android", { rating_count: null }),
+          ],
+        },
+      });
+      expect(result.storeRatingProblems).toEqual([
+        { store: "android", kind: "no-count" },
+        { store: "macos", kind: "missing" },
+      ]);
+      expect(result.isClear).toBe(false);
     });
 
     it("is clear with unflagged readings, and with no ratings job set up", () => {
       expect(
-        deriveNeedsAttention({ ...base, storeRatings: { status: "ok", data: [rating("ios")] } })
-          .isClear,
+        deriveNeedsAttention({
+          ...base,
+          storeRatings: { status: "ok", data: [rating("ios"), rating("android"), rating("macos")] },
+        }).isClear,
+      ).toBe(true);
+      expect(
+        deriveNeedsAttention({ ...base, storeRatings: { status: "ok", data: [] } }).isClear,
       ).toBe(true);
       const unavailable = deriveNeedsAttention({
         ...base,

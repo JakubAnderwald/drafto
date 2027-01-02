@@ -1,6 +1,6 @@
 {
   "name": "@drafto/mobile",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",
@@ -25,6 +25,8 @@
     "release:rollout:android": "bundle exec fastlane android set_rollout",
     "release:halt:android": "bundle exec fastlane android halt",
     "release:status:android": "bundle exec fastlane android release_status",
+    "release:texts:android": "bundle exec fastlane android store_texts",
+    "release:texts:ios": "bundle exec fastlane ios store_texts",
     "release:status:ios": "bundle exec fastlane ios release_status",
     "release:phased:ios": "bundle exec fastlane ios phased_release",
     "store:screenshots:ios": "bash store/screenshots/generate-ios.sh",

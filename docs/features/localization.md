@@ -77,7 +77,7 @@ The decision is in [ADR-0127](../adr/0127-polish-public-urls-and-saved-language.
 On iOS and Android:
 
 - **What the system shows:** the photo permission text is in `app.config.ts` (English) and `locales/pl.json`. `supportedLocales` declares both languages for the per-app language setting. A change to either needs a new native build.
-- **Store listings:** `store/metadata/{en-US,pl-PL}.json`. A test checks the stores' length limits.
+- **Store listings:** `apps/mobile/store/metadata/{en-US,pl-PL}.json`, and `apps/desktop/store/metadata/` for the Mac. The release train saves them to the stores ([dark-factory.md → Store texts](./dark-factory.md#store-texts)). A test checks the stores' length limits.
 
 On macOS:
 
@@ -113,7 +113,7 @@ ESLint rejects literal text in JSX and in text props (`aria-label`, `title`, `pl
 
 ## What is never translated
 
-- **Stored values.** A note without a title is stored as `Untitled` and displayed as "Bez tytułu". The default notebook is stored as `Notes`. Names and titles users wrote stay as they are. Search looks at the stored title on every platform, so searching for "Bez tytułu" finds no untitled notes.
+- **Stored values.** A note without a title is stored as `Untitled` and displayed as "Bez tytułu". The default notebook is stored as `Notes`. Names and titles users wrote stay as they are. Search matches the stored title, and adds the untitled notes when the query is part of "Bez tytułu" (`queryMatchesUntitled`, see [search](./search.md)).
 - **The confirmation word** `DELETE` when deleting an account.
 - **API and MCP responses**, and the messages that live tests or Sentry filters match on.
 

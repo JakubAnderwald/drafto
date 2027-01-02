@@ -14,8 +14,9 @@
 // which adds log ingestion) run last: they read only their own table, and
 // metrics_hosted_usage is tested near the end of this file.
 //
-// The app-store-ratings migration (20261210000001, ADR 0118) runs after them:
-// it too reads only its own table, and metrics_store_ratings is tested last.
+// The app-store-ratings migrations (20261210000001, ADR 0118, then
+// 20261228000001, which shortens the stale limit, ADR 0133) run after them:
+// they too read only their own table, and metrics_store_ratings is tested last.
 //
 // The stand-ins carry only the columns the functions read, with the grants the
 // real projects give the API roles (20261020000001_explicit_data_api_grants.sql,
@@ -44,6 +45,7 @@ const MIGRATIONS = [
   "20261121000002_hosted_usage_snapshots.sql",
   "20261122000001_hosted_usage_log_ingestion.sql",
   "20261210000001_store_rating_snapshots.sql",
+  "20261228000001_store_ratings_stale_after_missed_run.sql",
 ].map((f) => path.join(REPO_ROOT, "supabase", "migrations", f));
 
 const STUB_SQL = `
@@ -1022,7 +1024,7 @@ describe("product metrics: metrics_hosted_usage (PGlite)", () => {
 
 describe("product metrics: metrics_store_ratings (PGlite)", () => {
   let db;
-  // Fresh: a day old, well inside the 8 days a weekly job allows.
+  // Fresh: a day old, well inside the 7 days 6 hours a weekly job allows.
   const base = new Date(Date.now() - DAY);
 
   before(async () => {
@@ -1203,7 +1205,7 @@ describe("product metrics: metrics_store_ratings (PGlite)", () => {
     assert.equal(typeof rows.ios.lowest, "number");
   });
 
-  it("marks a newest reading older than 8 days stale, and still sets its flags", async () => {
+  it("marks a newest reading older than 7 days 6 hours stale, and still sets its flags", async () => {
     const now = new Date();
     await read("ios", shift(now, -16), { avg: 4.6 });
     await read("ios", shift(now, -9), { avg: 4.1, reviews: 1, lowest: 1 });
@@ -1213,6 +1215,16 @@ describe("product metrics: metrics_store_ratings (PGlite)", () => {
     assert.equal(rows.ios.dropped, true);
     assert.equal(rows.ios.lowStar, true);
     assert.equal(rows.android.stale, false);
+  });
+
+  it("marks a reading stale by the Monday email after one missed Sunday run", async () => {
+    const hoursAgo = (hours) => new Date(Date.now() - hours * HOUR);
+    // Before the next run replaces it: a week, the run's 20 minutes and a clock change.
+    await read("ios", hoursAgo(7 * 24 + 1.5));
+    // Sunday 18:20 UTC, seen on the Monday 8 days later at 06:00 UTC.
+    await read("android", hoursAgo(7 * 24 + 11.5));
+    const rows = await byStore();
+    assert.deepEqual([rows.ios.stale, rows.android.stale], [false, true]);
   });
 
   it("leaves the change null, and doesn't flag, when an average or a count is null", async () => {

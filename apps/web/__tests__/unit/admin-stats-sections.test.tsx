@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { NeedsAttentionSection } from "@/app/(app)/admin/stats/needs-attention-section";
 import { PlatformLimitsSection } from "@/app/(app)/admin/stats/platform-limits-section";
 import { ActivationSection } from "@/app/(app)/admin/stats/activation-section";
@@ -26,6 +26,7 @@ const clear: NeedsAttention = {
   limits: [],
   hostedLimits: [],
   storeRatings: [],
+  storeRatingProblems: [],
   readoutStaleSince: null,
   unchecked: [],
   isClear: true,
@@ -58,6 +59,7 @@ describe("Needs attention", () => {
           ],
           hostedLimits: [],
           storeRatings: [],
+          storeRatingProblems: [],
           readoutStaleSince: null,
           unchecked: [{ check: "Emptied notes", reason: "metrics_emptied_notes failed: timeout" }],
           isClear: false,
@@ -426,5 +428,26 @@ describe("app store ratings", () => {
     expect(screen.getByTestId("attention-store-ratings")).toHaveTextContent(
       "iOS rating dropped ▼ 0.3 to 4.2; iOS got a 1★ review",
     );
+  });
+
+  it("lists stores whose ratings are out of date or uncounted under Needs attention", () => {
+    render(
+      <NeedsAttentionSection
+        emptiedNotesDays={14}
+        needsAttention={{
+          ...clear,
+          storeRatingProblems: [
+            { store: "ios", kind: "stale", since: "2026-11-08T18:20:00Z" },
+            { store: "android", kind: "no-count" },
+          ],
+          isClear: false,
+        }}
+      />,
+    );
+    const items = within(screen.getByTestId("attention-store-ratings")).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toEqual([
+      "iOS ratings not updated since 2026-11-08 18:20 UTC",
+      "Android rating count couldn't be read",
+    ]);
   });
 });

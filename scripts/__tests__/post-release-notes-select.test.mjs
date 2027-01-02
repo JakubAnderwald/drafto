@@ -571,7 +571,7 @@ describe("App Store promote lanes", () => {
 
       assert.match(
         lane,
-        /if submit\r?\n\s+apply_appstore_release_settings\(/,
+        /if submit\r?\n\s+version = apply_appstore_release_settings\(/,
         "promote must apply the release settings itself, only on a submitting run",
       );
 
