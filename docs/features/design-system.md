@@ -88,7 +88,7 @@ Within `className` string and template literals, the web rule blocks:
 Within `src/`, `app/`, and `components/` trees, the native rules block:
 
 - **Hardcoded `fontSize` numbers** — `fontSize: 14`, `fontSize: 20`. Use `fontSizes.sm` / `fontSizes.md` / … from `@/theme/tokens`.
-- **Hex color string literals assigned to color-bearing props** — `color: "#111"`, `backgroundColor: "#3525CD"`, `borderColor: "#fff"`, plus the `borderTopColor`/`borderBottomColor`/`borderLeftColor`/`borderRightColor`/`tintColor` variants. Use `semantic.fg` / `colors.primary[500]` / … from `@/theme/tokens`.
+- **Hex color string literals assigned to color-bearing props** — `color: "#111"`, `backgroundColor: "#3525CD"`, `borderColor: "#fff"`, plus the `borderTopColor`/`borderBottomColor`/`borderLeftColor`/`borderRightColor`/`tintColor` variants and the custom color keys `bg` / `bgPressed` / `text` that components such as the mobile `Button` build their styles from. Use `semantic.fg` / `colors.primary[500]` / … from `@/theme/tokens`.
 - **Note:** `shadowColor` is intentionally **not** flagged. React Native's native shadow API expects a bare color (typically `"#000"`) and controls intensity via `shadowOpacity` + `shadowRadius`, so there is no semantic swap.
 
 Tests, jest setup, and build configs are deliberately out of scope — the rule only applies to UI source trees.

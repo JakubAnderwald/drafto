@@ -61,7 +61,7 @@ function getVariantColors(variant: ButtonVariant, semantic: SemanticColors): Var
     case "danger":
       return {
         bg: colors.error,
-        bgPressed: "#9A1414",
+        bgPressed: semantic.errorHover,
         text: colors.white,
       };
   }
