@@ -74,6 +74,7 @@ import {
   takePidLock,
   PGIDS_FILE,
   SIGN_IN_PRELUDE,
+  SIGN_IN_PRELUDE_STEPS,
   WARMUP_FLOW,
   LANGUAGE_CHECK_FLOW,
   flowDependsOnEarlier,
@@ -96,6 +97,7 @@ import {
   MEDIA_FIXTURE,
   Interrupt,
 } from "../lib/device-lane.mjs";
+import { signInCleanStepsIosYaml } from "../lib/device-sign-in.mjs";
 import { parseAllDocuments } from "yaml";
 
 import {
@@ -233,6 +235,8 @@ function makeHarness() {
     repairFixes: false,
     javaHomeFound: null,
     clock: Date.now(),
+    // What the language check after a failed sign-in finds on the screen.
+    appInPolish: false,
   };
   const ok = (stdout = "") => ({ code: 0, stdout, timedOut: false });
   // The dev device account, behind the clean-up's injected fetch. `at` is how
@@ -376,6 +380,9 @@ function makeHarness() {
           );
         }
         return ok();
+      }
+      if (base === "maestro" && args[3].endsWith(LANGUAGE_CHECK_FILE) && !state.appInPolish) {
+        return { code: 1, stdout: "", timedOut: false };
       }
       if (base === "maestro") {
         writeFileSync(args[args.indexOf("--output") + 1], state.junit);
@@ -2069,9 +2076,16 @@ describe("review fixes", () => {
         path.join(deviceRootFor(h.knobs, "ios"), SIGN_IN_PRELUDE),
         "utf8",
       );
-      assert.ok(prelude.includes("file: helpers/sign-in-clean.yaml"));
+      // On iOS the prelude runs the supervisor's steps, written beside it.
+      assert.ok(prelude.includes("file: .device-lane-sign-in-steps.yaml"));
       assert.ok(prelude.includes("MAESTRO_E2E_TEST_PASSWORD"));
       assert.ok(!prelude.includes(PASSWORD));
+      const steps = readFileSync(
+        path.join(deviceRootFor(h.knobs, "ios"), SIGN_IN_PRELUDE_STEPS),
+        "utf8",
+      );
+      assert.equal(steps, signInCleanStepsIosYaml());
+      assert.ok(!steps.includes(PASSWORD));
       assert.deepEqual(
         output.platforms.ios.flows.map((f) => f.name),
         ["ios-all.yaml", "02-create-notebook.yaml", "06-forgot-password.yaml"],
@@ -2090,6 +2104,48 @@ describe("review fixes", () => {
       assert.match(row.failure, /sign-in before this flow failed/);
       assert.ok(!callsOf("maestro").some((c) => c.args[3].endsWith("02-create-notebook.yaml")));
       assert.equal(output.platforms.ios.verdict, "ERROR");
+    });
+
+    it("a failed sign-in's row names the step it stopped at; an earlier run's output isn't read", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+      const debugOf = (args) => args[args.indexOf("--debug-output") + 1];
+      const commands = (dir, label) => {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          path.join(dir, "commands-(.device-lane-sign-in.yaml).json"),
+          JSON.stringify([
+            {
+              command: { tapOnElement: { selector: { idRegex: "email-input" }, label } },
+              metadata: {
+                status: "FAILED",
+                evaluatedCommand: { inputTextCommand: { text: PASSWORD } },
+              },
+            },
+          ]),
+        );
+      };
+      h.onRun = (cmd, args) => {
+        if (path.basename(cmd) !== "maestro") return null;
+        // The smoke flow leaves a stale sign-in output behind: it must be cleared.
+        if (args[3].endsWith("ios-all.yaml")) commands(debugOf(args), "stale step");
+        if (args[3].endsWith(SIGN_IN_PRELUDE)) {
+          assert.equal(
+            existsSync(path.join(debugOf(args), "commands-(.device-lane-sign-in.yaml).json")),
+            false,
+          );
+          commands(debugOf(args), "tap the email field");
+          return { code: 1, stdout: "", timedOut: false };
+        }
+        return null;
+      };
+      const { output } = await startAndSupervise({ platforms: "ios" });
+      const row = output.platforms.ios.flows[1];
+      assert.equal(row.status, "ERROR");
+      assert.equal(
+        row.failure,
+        'the lane\'s sign-in before this flow failed: stopped at "tap the email field"',
+      );
+      assert.ok(!JSON.stringify(output).includes(PASSWORD));
     });
 
     it("warms Maestro up before the first flow, and a failed warm-up only logs", async () => {
@@ -2991,10 +3047,15 @@ describe("scenario sessions", () => {
     assert.match(input, /"galleryPhoto": true/);
     // The directory: examples and helpers copied, the wrapper written.
     assert.ok(existsSync(path.join(cwd, "examples", "02-create-notebook.yaml")));
-    assert.ok(existsSync(path.join(cwd, "helpers", "sign-in-clean.yaml")));
+    // iOS: the supervisor's clean sign-in steps, not the PR head's helper.
+    assert.ok(!existsSync(path.join(cwd, "helpers", "sign-in-clean.yaml")));
+    assert.equal(
+      readFileSync(path.join(cwd, "helpers", "sign-in-clean-steps.yaml"), "utf8"),
+      signInCleanStepsIosYaml(),
+    );
     assert.match(
       readFileSync(path.join(cwd, "helpers", "sign-in.yaml"), "utf8"),
-      /sign-in-clean\.yaml/,
+      /file: sign-in-clean-steps\.yaml/,
     );
     assert.match(
       readFileSync(path.join(cwd, "bin", "device-run"), "utf8"),
@@ -3423,6 +3484,280 @@ describe("scenario sessions", () => {
     assert.match(h.results[1].text, /request 2 \(flows\/01-nb\.yaml\): PASS/);
   });
 
+  // A failed lane sign-in, with Maestro's debug output naming the step.
+  const failSignIn = (args, label = "wait for Notebooks") => {
+    const dir = args[args.indexOf("--debug-output") + 1];
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "commands-(sign-in.yaml).json"),
+      JSON.stringify([
+        {
+          command: { runFlowCommand: { commands: [] } },
+          metadata: { status: "FAILED" },
+        },
+        {
+          command: {
+            assertConditionCommand: {
+              condition: { visible: { textRegex: "Notebooks" } },
+              label,
+            },
+          },
+          metadata: { status: "FAILED" },
+        },
+      ]),
+    );
+    return { code: 1, timedOut: false, stdout: "" };
+  };
+  const isSignIn = (cmd, args) =>
+    path.basename(cmd) === "maestro" && String(args[3]).endsWith("/helpers/sign-in.yaml");
+
+  it("a failed lane sign-in names its step and gives the run back twice, then counts", async () => {
+    h.env.FACTORY_DEVICE_SCENARIO_RUNS = "2";
+    fakeSession({
+      flows: { "01-nb.yaml": GOOD_FLOW },
+      requests: ["flows/01-nb.yaml", "flows/01-nb.yaml", "flows/01-nb.yaml", "flows/01-nb.yaml"],
+    });
+    const session = h.onRun;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        if (signIns <= 3) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const failed =
+      /ERROR\nfailure: the lane's sign-in before this flow failed: stopped at "wait for Notebooks"/;
+    assert.match(h.results[0].text, failed);
+    assert.match(h.results[0].text, /runs left: 2/);
+    assert.match(h.results[1].text, failed);
+    assert.match(h.results[1].text, /runs left: 2/);
+    // The third failure counts.
+    assert.match(h.results[2].text, failed);
+    assert.match(h.results[2].text, /runs left: 1/);
+    assert.match(h.results[3].text, /request 4 \(flows\/01-nb\.yaml\): PASS[\s\S]*runs left: 0/);
+    const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 01-nb.yaml");
+    assert.equal(row.status, "PASS");
+  });
+
+  it("the final pass signs in once more when its first sign-in fails, and the flow runs", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        if (signIns === 1) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    assert.equal(signIns, 2);
+    const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 01-nb.yaml");
+    assert.equal(row.status, "PASS");
+    assert.ok(callsOf("maestro").some((c) => String(c.args[3]).endsWith(`${path.sep}01-nb.yaml`)));
+  });
+
+  it("a final-pass row whose sign-in fails twice is an ERROR that names the step", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        return failSignIn(args, signIns === 1 ? "tap Log in" : "the password field shows dots");
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    assert.equal(signIns, 2);
+    const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 01-nb.yaml");
+    assert.equal(row.status, "ERROR");
+    assert.equal(
+      row.failure,
+      'the lane\'s sign-in before this flow failed: stopped at "the password field shows dots"',
+    );
+    assert.ok(!callsOf("maestro").some((c) => String(c.args[3]).endsWith(`${path.sep}01-nb.yaml`)));
+  });
+
+  it("once a final-pass row's sign-in retry fails too, later rows sign in once", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW, "02-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    // 01-nb: its sign-in and the retry; 02-nb: one sign-in, no retry.
+    assert.equal(signIns, 3);
+    for (const name of ["01-nb.yaml", "02-nb.yaml"]) {
+      const row = output.platforms.ios.flows.find((f) => f.name === `scenario: ${name}`);
+      assert.equal(row.status, "ERROR");
+      assert.equal(
+        row.failure,
+        'the lane\'s sign-in before this flow failed: stopped at "wait for Notebooks"',
+      );
+    }
+  });
+
+  it("a final-pass retry that signs in keeps the retry for later rows", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW, "02-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        // Each row's first sign-in fails, and its retry passes.
+        if (signIns % 2 === 1) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    assert.equal(signIns, 4);
+    for (const name of ["01-nb.yaml", "02-nb.yaml"]) {
+      const row = output.platforms.ios.flows.find((f) => f.name === `scenario: ${name}`);
+      assert.equal(row.status, "PASS");
+    }
+  });
+
+  it("a final-pass retry whose reset fails keeps the sign-in retry for later rows", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW, "02-nb.yaml": GOOD_FLOW }, requests: [] });
+    const session = h.onRun;
+    let signIns = 0;
+    let retryResets = 0;
+    h.onRun = async (cmd, args, opts) => {
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        // Each row's first sign-in fails; 02-nb's retry signs in.
+        if (signIns <= 2) return failSignIn(args);
+      }
+      // The retry's reset works in out/reset-retry/.
+      const out = String(args[args.indexOf("--test-output-dir") + 1]);
+      if (path.basename(cmd) === "maestro" && out.includes(`${path.sep}reset-retry${path.sep}`)) {
+        retryResets += 1;
+        // 01-nb's retry stops at its reset, so it never signs in again.
+        if (retryResets === 1) return { code: 1, timedOut: false, stdout: "" };
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    // 01-nb: one sign-in; 02-nb: its sign-in and the retry's.
+    assert.equal(signIns, 3);
+    const first = output.platforms.ios.flows.find((f) => f.name === "scenario: 01-nb.yaml");
+    assert.equal(first.status, "ERROR");
+    assert.equal(first.failure, "the lane's reset before this flow failed");
+    const second = output.platforms.ios.flows.find((f) => f.name === "scenario: 02-nb.yaml");
+    assert.equal(second.status, "PASS");
+  });
+
+  it("a sign-in that fails before an adb-drop retry gives the run back", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    h.env.FACTORY_DEVICE_SCENARIO_RUNS = "1";
+    fakeSession({
+      flows: { "01-nb.yaml": GOOD_FLOW },
+      requests: ["flows/01-nb.yaml", "flows/01-nb.yaml"],
+    });
+    const session = h.onRun;
+    let flowRuns = 0;
+    let signIns = 0;
+    h.onRun = async (cmd, args, opts) => {
+      const flow = String(args[3]);
+      if (path.basename(cmd) === "maestro" && flow.endsWith(`${path.sep}01-nb.yaml`)) {
+        flowRuns += 1;
+        if (flowRuns === 1) {
+          writeFileSync(opts.stdoutFile, "device offline\n");
+          return { code: 1, timedOut: false, stdout: "" };
+        }
+      }
+      if (isSignIn(cmd, args)) {
+        signIns += 1;
+        // The sign-in before the adb-drop retry fails.
+        if (signIns === 2) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    await startAndSupervise({ scenarioSections: [{ heading: "Android", text: "1. step" }] });
+    assert.match(
+      h.results[0].text,
+      /ERROR\nfailure: the lane's sign-in before this flow failed: stopped at "wait for Notebooks" \(before its retry for an adb drop\)[\s\S]*runs left: 1/,
+    );
+    assert.match(h.results[1].text, /request 2 \(flows\/01-nb\.yaml\): PASS[\s\S]*runs left: 0/);
+  });
+
+  // An Android final pass where each named flow loses adb on its first run.
+  // <failsOn>: the sign-ins (counted over the pass) that fail.
+  const finalPassWithDrops = async (names, failsOn) => {
+    h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+    fakeSession({ flows: Object.fromEntries(names.map((n) => [n, GOOD_FLOW])), requests: [] });
+    const session = h.onRun;
+    const seen = { signIns: 0, dirs: [], flowRuns: {} };
+    h.onRun = async (cmd, args, opts) => {
+      const flow = path.basename(String(args[3]));
+      if (path.basename(cmd) === "maestro" && names.includes(flow)) {
+        seen.flowRuns[flow] = (seen.flowRuns[flow] ?? 0) + 1;
+        if (seen.flowRuns[flow] === 1) {
+          writeFileSync(opts.stdoutFile, "device offline\n");
+          return { code: 1, timedOut: false, stdout: "" };
+        }
+      }
+      if (isSignIn(cmd, args)) {
+        seen.signIns += 1;
+        const out = String(args[args.indexOf("--debug-output") + 1]);
+        seen.dirs.push(path.basename(path.dirname(out)));
+        if (failsOn.includes(seen.signIns)) return failSignIn(args);
+      }
+      return session(cmd, args, opts);
+    };
+    const { output } = await startAndSupervise({
+      scenarioSections: [{ heading: "Android", text: "1. step" }],
+    });
+    const row = (n) => output.platforms.android.flows.find((f) => f.name === `scenario: ${n}`);
+    return { ...seen, row };
+  };
+
+  it("the final pass signs in once more when the sign-in before an adb-drop retry fails", async () => {
+    const r = await finalPassWithDrops(["01-nb.yaml"], [2]);
+    assert.deepEqual(r.dirs, ["sign-in-1", "sign-in-2", "sign-in-retry"]);
+    assert.equal(r.flowRuns["01-nb.yaml"], 2);
+    assert.equal(r.row("01-nb.yaml").status, "PASS");
+  });
+
+  it("a final-pass adb-drop retry whose sign-in fails twice is an ERROR, and later rows sign in once", async () => {
+    const r = await finalPassWithDrops(["01-nb.yaml", "02-nb.yaml"], [2, 3, 5]);
+    // 02-nb: its first sign-in, then the one before its adb-drop retry only.
+    assert.deepEqual(r.dirs, ["sign-in-1", "sign-in-2", "sign-in-retry", "sign-in-1", "sign-in-2"]);
+    for (const name of ["01-nb.yaml", "02-nb.yaml"]) {
+      assert.equal(r.flowRuns[name], 1);
+      assert.equal(r.row(name).status, "ERROR");
+      assert.equal(
+        r.row(name).failure,
+        'the lane\'s sign-in before this flow failed: stopped at "wait for Notebooks" (before its retry for an adb drop)',
+      );
+    }
+  });
+
+  it("a final-pass row signs in again once, whichever of its sign-ins failed", async () => {
+    // 01-nb's first sign-in fails and its retry passes; then the sign-in
+    // before its adb-drop retry fails, with no retry left for the row.
+    const r = await finalPassWithDrops(["01-nb.yaml", "02-nb.yaml"], [1, 3, 5]);
+    assert.deepEqual(r.dirs, [
+      "sign-in-1",
+      "sign-in-retry",
+      "sign-in-2",
+      "sign-in-1",
+      "sign-in-2",
+      "sign-in-retry",
+    ]);
+    assert.equal(r.row("01-nb.yaml").status, "ERROR");
+    // No retry failed, so 02-nb still has its own.
+    assert.equal(r.row("02-nb.yaml").status, "PASS");
+  });
+
   it("only the answering attempt's screenshots reach the session", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
@@ -3780,6 +4115,104 @@ describe("scenario sessions", () => {
       );
     });
 
+    it("a sequence whose lane sign-in fails names the step, runs none of its steps, and gives the run back", async () => {
+      h.env.FACTORY_DEVICE_SCENARIO_RUNS = "2";
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+        requests: ["flows/03-s.seq.yaml", "flows/03-s.seq.yaml"],
+      });
+      withContainer();
+      const session = h.onRun;
+      let signIns = 0;
+      h.onRun = async (cmd, args, opts) => {
+        if (isSignIn(cmd, args)) {
+          signIns += 1;
+          if (signIns === 1) return failSignIn(args, "tap Log in");
+        }
+        return session(cmd, args, opts);
+      };
+      await startAndSupervise({ scenarioSections: SECTIONS });
+      const r = h.results[0];
+      assert.match(r.text, /request 1 \(flows\/03-s\.seq\.yaml\): ERROR/);
+      assert.match(
+        r.text,
+        /failure: the lane's sign-in before this flow failed: stopped at "tap Log in"/,
+      );
+      assert.match(r.text, /1\. NOT RUN flow flows\/01-a\.yaml/);
+      assert.ok(!callsOf("maestro").some((c) => /req-1-step-\d/.test(String(c.args[3]))));
+      // The run is given back: the next request is the session's first that counts.
+      assert.match(r.text, /runs left: 2/);
+      assert.match(
+        h.results[1].text,
+        /request 2 \(flows\/03-s\.seq\.yaml\): PASS[\s\S]*runs left: 1/,
+      );
+    });
+
+    it("the final pass signs a sequence in once more when its first sign-in fails, and its steps run", async () => {
+      fakeSession({
+        flows: {
+          "01-a.yaml": `${SKIP}${GOOD_FLOW}`,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+      });
+      withContainer();
+      const session = h.onRun;
+      const debugDirs = [];
+      h.onRun = async (cmd, args, opts) => {
+        if (isSignIn(cmd, args)) {
+          debugDirs.push(args[args.indexOf("--debug-output") + 1]);
+          if (debugDirs.length === 1) return failSignIn(args);
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.equal(debugDirs.length, 2);
+      // The second sign-in writes its own output, not over the first's.
+      assert.notEqual(debugDirs[0], debugDirs[1]);
+      const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
+      assert.equal(row.status, "PASS");
+      assert.equal(row.failure, null);
+      assert.deepEqual(
+        row.steps.map((x) => x.status),
+        ["PASS", "PASS", "PASS"],
+      );
+    });
+
+    it("after a final-pass row's sign-in retry fails too, a sequence signs in once", async () => {
+      fakeSession({
+        flows: {
+          "01-a.yaml": GOOD_FLOW,
+          "02-b.yaml": `${SKIP}${GOOD_FLOW}`,
+          "03-s.seq.yaml": SEQ,
+        },
+      });
+      withContainer();
+      const session = h.onRun;
+      let signIns = 0;
+      h.onRun = async (cmd, args, opts) => {
+        if (isSignIn(cmd, args)) {
+          signIns += 1;
+          return failSignIn(args);
+        }
+        return session(cmd, args, opts);
+      };
+      const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+      // 01-a: its sign-in and the retry; the sequence: one sign-in.
+      assert.equal(signIns, 3);
+      const row = output.platforms.ios.flows.find((f) => f.name === "scenario: 03-s.seq.yaml");
+      assert.equal(row.status, "ERROR");
+      assert.match(row.failure, /^the lane's sign-in before this flow failed/);
+      assert.deepEqual(
+        row.steps.map((x) => x.status),
+        ["NOT RUN", "NOT RUN", "NOT RUN"],
+      );
+    });
+
     it("Android: backup-restore reinstalls the lane's own APK without launching it", async () => {
       h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
       const seq = [
@@ -4056,10 +4489,53 @@ describe("scenario sessions", () => {
       assert.deepEqual(body[1].runFlow.commands.at(-1), { assertVisible: "Notebooks" });
     });
 
-    it("a PR head without sign-in-clean.yaml: sign-in.yaml isn't a runFlow target, sign-in-keep still is", async () => {
+    it("iOS: a PR head without sign-in-clean.yaml still gets sign-in.yaml; the raw steps aren't a runFlow target", async () => {
       rmSync(
         path.join(
           deviceRootFor(h.knobs, "ios"),
+          "apps",
+          "mobile",
+          "e2e",
+          "helpers",
+          "sign-in-clean.yaml",
+        ),
+      );
+      const plain = GOOD_FLOW.replace('- tapOn: "Notebooks"', "- runFlow: ../helpers/sign-in.yaml");
+      const keep = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-keep.yaml",
+      );
+      const raw = GOOD_FLOW.replace(
+        '- tapOn: "Notebooks"',
+        "- runFlow: ../helpers/sign-in-clean-steps.yaml",
+      );
+      fakeSession({
+        flows: {
+          "01-plain.yaml": `# device-lane: no-sign-in\n${plain}`,
+          "02-keep.yaml": `# device-lane: no-sign-in\n${keep}`,
+          "03-raw.yaml": `# device-lane: no-sign-in\n${raw}`,
+        },
+        requests: ["flows/01-plain.yaml", "flows/02-keep.yaml", "flows/03-raw.yaml"],
+      });
+      const { runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      assert.match(h.results[0].text, /PASS/);
+      assert.match(h.results[1].text, /PASS/);
+      assert.match(h.results[2].text, /REJECTED/);
+      assert.match(
+        h.results[2].text,
+        /sign-in-clean-steps\.yaml.*isn't one of the files runFlow may use/,
+      );
+      const helpers = path.join(runDir, "scenario-ios", "helpers");
+      assert.ok(existsSync(path.join(helpers, "sign-in.yaml")));
+      assert.ok(existsSync(path.join(helpers, "sign-in-clean-steps.yaml")));
+      assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
+    });
+
+    it("Android: a PR head without sign-in-clean.yaml: sign-in.yaml isn't a runFlow target, sign-in-keep still is", async () => {
+      h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
+      rmSync(
+        path.join(
+          deviceRootFor(h.knobs, "android"),
           "apps",
           "mobile",
           "e2e",
@@ -4079,12 +4555,16 @@ describe("scenario sessions", () => {
         },
         requests: ["flows/01-plain.yaml", "flows/02-keep.yaml"],
       });
-      const { runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+      const { runDir } = await startAndSupervise({
+        scenarioSections: [{ heading: "Android", text: "1. step" }],
+      });
       assert.match(h.results[0].text, /REJECTED/);
       assert.match(h.results[0].text, /sign-in\.yaml.*isn't one of the files runFlow may use/);
       assert.match(h.results[1].text, /PASS/);
-      const helpers = path.join(runDir, "scenario-ios", "helpers");
+      const helpers = path.join(runDir, "scenario-android", "helpers");
       assert.ok(!existsSync(path.join(helpers, "sign-in.yaml")));
+      // Android never gets the supervisor's iOS steps.
+      assert.ok(!existsSync(path.join(helpers, "sign-in-clean-steps.yaml")));
       assert.ok(existsSync(path.join(helpers, "sign-in-keep.yaml")));
       assert.match(h.session.input, /"signIn": null/);
     });
@@ -4349,6 +4829,7 @@ describe("scenario sessions", () => {
   });
 
   it("a session's failed sign-in says when the app is in Polish", async () => {
+    h.appInPolish = true;
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
     const inner = h.onRun;
     h.onRun = async (cmd, args, opts) => {
@@ -4373,7 +4854,8 @@ describe("scenario sessions", () => {
       if (path.basename(cmd) !== "maestro") return r;
       if (!args[3].endsWith(`helpers${path.sep}sign-in.yaml`)) return r;
       // A directory in the check file's place: the write throws EISDIR.
-      mkdirSync(path.join(path.dirname(args[3]), "..", LANGUAGE_CHECK_FILE));
+      // The final pass's second sign-in finds it there already.
+      mkdirSync(path.join(path.dirname(args[3]), "..", LANGUAGE_CHECK_FILE), { recursive: true });
       return { code: 1, stdout: "", timedOut: false };
     };
     const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
@@ -4660,11 +5142,10 @@ describe("device language", () => {
   it("a failed sign-in says when the app is in Polish, and only then", async () => {
     for (const polish of [true, false]) {
       h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
-      withSim((base, args) => {
-        if (base !== "maestro") return null;
-        if (args[3].endsWith(SIGN_IN_PRELUDE)) return failed;
-        return !polish && args[3].endsWith(LANGUAGE_CHECK_FLOW) ? failed : null;
-      });
+      h.appInPolish = polish;
+      withSim((base, args) =>
+        base === "maestro" && args[3].endsWith(SIGN_IN_PRELUDE) ? failed : null,
+      );
       const { output } = await startAndSupervise({ platforms: "ios" });
       assert.equal(
         output.platforms.ios.flows[1].failure,
@@ -4677,6 +5158,26 @@ describe("device language", () => {
       rmSync(tmp, { recursive: true, force: true });
       h = makeHarness();
     }
+  });
+
+  it("the failure line has the step a sign-in stopped at, then the language", async () => {
+    const line = (detail, code, timedOut = false) =>
+      signInFailureLine({
+        detail,
+        fs: { writeFileSync: () => {} },
+        file: "/x/check.yaml",
+        run: async () => ({ code, timedOut: false }),
+        log: () => {},
+        timedOut,
+      });
+    const step = 'stopped at "wait for Log In"';
+    assert.equal(
+      await line(step, 0),
+      `${SIGN_IN_FAILED}: ${step}; the app is in Polish, not English`,
+    );
+    assert.equal(await line(step, 1), `${SIGN_IN_FAILED}: ${step}`);
+    assert.equal(await line(step, 0, true), `${SIGN_IN_FAILED}: ${step}`);
+    assert.equal(await line(null, 1), SIGN_IN_FAILED);
   });
 
   it("a check that can't be written costs only the check: the row and the later flows stay", async () => {

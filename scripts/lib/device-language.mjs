@@ -101,23 +101,27 @@ export function polishCheckYaml() {
 }
 
 /**
- * The failure line for a sign-in that failed. <run>(file) runs the check flow
- * written to <file> on the device, for at most LANGUAGE_CHECK_MS, and resolves
- * to Maestro's {code, timedOut}. After a sign-in that <timedOut> nothing runs:
- * a Maestro or a device that hangs would hang the check too. A check file that
- * can't be written is logged (<log>) and costs only the check, never the
- * failure line. What <run> throws (a stop) goes through.
+ * The failure line for a sign-in that failed, shared by the repo flows and a
+ * scenario's runs: the step it stopped at when known (<detail>,
+ * device-sign-in.mjs signInFailureDetail), then whether the app is in Polish.
+ * <run>(file) runs the check flow written to <file> on the device, for at most
+ * LANGUAGE_CHECK_MS, and resolves to Maestro's {code, timedOut}. After a
+ * sign-in that <timedOut> nothing runs: a Maestro or a device that hangs would
+ * hang the check too. A check file that can't be written is logged (<log>) and
+ * costs only the check, never the failure line. What <run> throws (a stop)
+ * goes through.
  */
-export async function signInFailureLine({ fs, file, run, log, timedOut }) {
-  if (timedOut) return SIGN_IN_FAILED;
+export async function signInFailureLine({ detail = null, fs, file, run, log, timedOut }) {
+  const line = detail ? `${SIGN_IN_FAILED}: ${detail}` : SIGN_IN_FAILED;
+  if (timedOut) return line;
   try {
     fs.writeFileSync(file, polishCheckYaml(), { mode: 0o600 });
   } catch (err) {
     log(`language check skipped: its flow couldn't be written (${err.code ?? err.message})`);
-    return SIGN_IN_FAILED;
+    return line;
   }
   const r = await run(file);
   return r.code === 0 && !r.timedOut
-    ? `${SIGN_IN_FAILED}: the app is in Polish, not English`
-    : SIGN_IN_FAILED;
+    ? `${line}${detail ? ";" : ":"} the app is in Polish, not English`
+    : line;
 }

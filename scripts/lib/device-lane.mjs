@@ -91,6 +91,11 @@ import {
   scenarioSectionsFor,
   smokeFlow,
 } from "./device-plan.mjs";
+import {
+  clearSignInDebug,
+  signInCleanStepsIosYaml,
+  signInFailureDetail,
+} from "./device-sign-in.mjs";
 import { composeDeviceReport, scanLaneText } from "./verify-report.mjs";
 import {
   LANGUAGE_CHECK_FILE,
@@ -2222,6 +2227,8 @@ export async function runMaestro(ctx, { platform, deviceId, flows, account, root
 }
 
 export const SIGN_IN_PRELUDE = `${E2E_DIR}/.device-lane-sign-in.yaml`;
+// The prelude's steps on iOS: written by the supervisor beside it.
+export const SIGN_IN_PRELUDE_STEPS = `${E2E_DIR}/.device-lane-sign-in-steps.yaml`;
 export const WARMUP_FLOW = `${E2E_DIR}/.device-lane-warmup.yaml`;
 export const LANGUAGE_CHECK_FLOW = `${E2E_DIR}/${LANGUAGE_CHECK_FILE}`;
 const WARMUP_ATTEMPTS = 2;
@@ -2298,11 +2305,16 @@ async function warmUp(ctx, { root, platform, maestro }) {
 }
 
 /**
- * The lane's sign-in before a flow that assumes a signed-in app: the repo's
- * vetted helpers/sign-in-clean.yaml (a clean start, then the account's
- * sign-in), with the password read from MAESTRO_E2E_TEST_PASSWORD.
+ * The lane's sign-in before a flow that assumes a signed-in app (a clean
+ * start, then the account's sign-in), with the password read from
+ * MAESTRO_E2E_TEST_PASSWORD. It runs the repo's vetted
+ * helpers/sign-in-clean.yaml; on iOS, the supervisor's steps
+ * (signInCleanStepsIosYaml, device-sign-in.mjs) written beside it as
+ * SIGN_IN_PRELUDE_STEPS.
  */
-export function signInPreludeYaml() {
+export function signInPreludeYaml(platform = "android") {
+  const file =
+    platform === "ios" ? path.basename(SIGN_IN_PRELUDE_STEPS) : "helpers/sign-in-clean.yaml";
   return [
     "appId: eu.drafto.mobile",
     "---",
@@ -2310,7 +2322,7 @@ export function signInPreludeYaml() {
     "# a clean start, signed in as the lane's account, before a flow that assumes",
     "# a signed-in app.",
     "- runFlow:",
-    "    file: helpers/sign-in-clean.yaml",
+    `    file: ${file}`,
     "    env:",
     "      SIGN_IN_EMAIL: ${E2E_TEST_EMAIL}",
     "      SIGN_IN_PASSWORD: \"${typeof E2E_TEST_PASSWORD !== 'undefined' ? E2E_TEST_PASSWORD : MAESTRO_E2E_TEST_PASSWORD}\"",
@@ -2327,7 +2339,13 @@ async function signInBefore(ctx, { flow, root, account, nn, maestro, platform })
   if (!flowNeedsSignIn(readText(fs, path.join(root, flow)))) return null;
   if (!account) return "needs a signed-in app, and the run has no account";
   const prelude = path.join(root, SIGN_IN_PRELUDE);
-  fs.writeFileSync(prelude, signInPreludeYaml());
+  fs.writeFileSync(prelude, signInPreludeYaml(platform));
+  if (platform === "ios") {
+    fs.writeFileSync(path.join(root, SIGN_IN_PRELUDE_STEPS), signInCleanStepsIosYaml());
+  }
+  // The debug dir is the whole run's: an earlier sign-in's output goes first.
+  const debugDir = path.join(ctx.rawDir, "debug");
+  clearSignInDebug(debugDir, { file: SIGN_IN_PRELUDE, fs });
   ctx.log(`maestro: ${platform} signing in before ${flowName(flow)}`);
   const r = await maestro(
     prelude,
@@ -2335,7 +2353,13 @@ async function signInBefore(ctx, { flow, root, account, nn, maestro, platform })
     path.join(ctx.rawDir, `${nn}-sign-in.log`),
   );
   if (r.code === 0 && !r.timedOut) return null;
+  const detail = signInFailureDetail(debugDir, {
+    secrets: account?.password ? { password: account.password } : {},
+    file: SIGN_IN_PRELUDE,
+    fs,
+  });
   return signInFailureLine({
+    detail,
     fs,
     file: path.join(root, LANGUAGE_CHECK_FLOW),
     log: ctx.log,

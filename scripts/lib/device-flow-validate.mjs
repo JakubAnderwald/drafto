@@ -11,7 +11,11 @@
 //     `onFlowComplete` hooks;
 //   - only the commands in COMMANDS, each with only the keys it lists, for this
 //     app; `runFlow` only to a file in <runFlowAllow> (the run's own flows and
-//     the supervisor-copied sign-in helper), and a `when` condition only on
+//     the supervisor's sign-in wrappers, never the steps they run: the YAML
+//     that reads the account's credentials is the supervisor's sign-in-keep-
+//     steps.yaml and, on iOS, sign-in-clean-steps.yaml, or Android's vetted
+//     sign-in-clean.yaml, each reached only through a wrapper that binds the
+//     account), and a `when` condition only on
 //     `platform` / `visible` / `notVisible`, never `true:` (JavaScript);
 //   - no `${…}` but exactly `${RUN_ID}`: no JavaScript, and no credential
 //     variable, so a session's flow can never type the account's password
