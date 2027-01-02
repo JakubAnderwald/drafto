@@ -1,5 +1,5 @@
-import { createClient } from "@supabase/supabase-js";
 import { env } from "@/env";
+import { createAdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/lib/supabase/database.types";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -18,8 +18,9 @@ export async function authenticateMcpRequest(authHeader: string | null): Promise
     throw new Error("Missing or invalid Authorization header");
   }
 
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!serviceRoleKey) {
+  // Checked here, ahead of createAdminClient, so MCP clients get this public
+  // message rather than the admin factory's internal configuration error.
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) {
     throw new Error("MCP server not configured");
   }
 
@@ -39,10 +40,7 @@ export async function authenticateMcpRequest(authHeader: string | null): Promise
   // Use service role client to look up the key (bypasses RLS).
   // Tag as web-mcp so note_content_history.archived_by distinguishes
   // MCP-driven writes from regular admin/cron paths (see ADR 0023).
-  const adminClient = createClient<Database>(env.NEXT_PUBLIC_SUPABASE_URL, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-    global: { headers: { "x-drafto-client": "web-mcp" } },
-  });
+  const adminClient = createAdminClient("web-mcp");
 
   // Look up key by hash
   const { data: keyRow, error: keyError } = await adminClient
