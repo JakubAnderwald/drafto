@@ -1105,6 +1105,10 @@ The third lane ([ADR-0106](../adr/0106-factory-device-lane.md)), off by default.
 | `FACTORY_DEVICE_SEED_MEDIA`        | `1`                                                     | `0` skips the photo the supervisor puts in the device's library before the flows (see "Seeded photo and clean-up" below).                                                                                                                                      |
 | `FACTORY_DEVICE_CLEANUP`           | `1`                                                     | `0` skips the clean-up of the dedicated device account after a run (see "Seeded photo and clean-up" below).                                                                                                                                                    |
 
+#### The device's language
+
+The flows and the sign-in helpers match English texts, and the apps follow the device. `simctl erase` gives the simulator the Mac's languages, so between the erase and the boot `bootSim` writes `en-US` into its `.GlobalPreferences.plist`. The emulator doesn't take the Mac's language, so nothing is set there. After the boot, `supervisor.log` has a line `<platform>: device language <tag>`. A tag that isn't English is also a note in the platform's row: `the device's language is pl-PL, not English; the flows match English texts`. On iOS, look for `the simulator's language wasn't set: …` in the log. On Android, save the `clean` snapshot again with steps 1, 3 and 4 of the reset under "The Android adb drop" below: pause the factory and check the lane is idle first, because every later run restores what you save. Before the save, the emulator must be in English: `getprop persist.sys.locale`, or `getprop ro.product.locale` when that is empty, prints an `en` tag. A sign-in that failed while the app showed Polish says `the lane's sign-in before this flow failed: the app is in Polish, not English`.
+
 #### Seeded photo and clean-up
 
 Both are the supervisor's own steps, on by default. The scenario session gains no tool, file or variable from them. Its run-time facts only say whether the library got its photo (`galleryPhoto`).
@@ -1207,7 +1211,7 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
    printf '{"iosSimUdid":"%s"}\n' "$UDID" > logs/factory/device-config.json
    ```
 
-   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run.
+   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run. An erase gives the simulator the Mac's languages, so the lane then sets it to English before it boots (see "The device's language" above).
 
 4. **The dedicated dev account.** Create an account on **dev** (`huhzactreblzcogqkbsd`, never prod) for the device lane alone, so a sign-out on a device never ends the browser lane's session, and approve it. Then:
 
