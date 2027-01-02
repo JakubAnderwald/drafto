@@ -12,6 +12,7 @@ jest.mock("@/lib/supabase", () => ({
   },
 }));
 
+import { englishNativeTranslator } from "@drafto/shared/i18n/native";
 import { Platform } from "react-native";
 import * as WebBrowser from "expo-web-browser";
 import { GoogleSignin } from "@react-native-google-signin/google-signin";
@@ -72,7 +73,7 @@ describe("signInWithGoogle", () => {
   });
 
   it("passes the returned id token to Supabase on the happy path", async () => {
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(mockSignInWithIdToken).toHaveBeenCalledWith({
       provider: "google",
@@ -85,7 +86,7 @@ describe("signInWithGoogle", () => {
   it("returns no error and skips Supabase when the user cancels the sheet", async () => {
     mockSignIn.mockResolvedValue({ type: "cancelled", data: null });
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result).toEqual({ error: null });
     expect(mockSignInWithIdToken).not.toHaveBeenCalled();
@@ -100,7 +101,7 @@ describe("signInWithGoogle", () => {
       ),
     );
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result.error).toContain("code 10");
     expect(result.error).toContain("not registered");
@@ -111,7 +112,7 @@ describe("signInWithGoogle", () => {
   it("logs the native code and message under a greppable prefix", async () => {
     mockSignIn.mockRejectedValue(nativeError("10", "DEVELOPER_ERROR: ..."));
 
-    await signInWithGoogle();
+    await signInWithGoogle(englishNativeTranslator);
 
     expect(warnSpy).toHaveBeenCalledWith("[oauth][google] sign-in failed", {
       code: "10",
@@ -124,7 +125,7 @@ describe("signInWithGoogle", () => {
       nativeError("PLAY_SERVICES_NOT_AVAILABLE", "Play services not available"),
     );
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result.error).toContain("PLAY_SERVICES_NOT_AVAILABLE");
     expect(result.error).toContain("Google Play services");
@@ -137,7 +138,7 @@ describe("signInWithGoogle", () => {
       error: { message: "Unable to exchange external code" },
     });
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result).toEqual({ error: "Unable to exchange external code" });
     expect(warnSpy).not.toHaveBeenCalled();
@@ -146,17 +147,17 @@ describe("signInWithGoogle", () => {
   it("keeps the original wording and appends the code for an unknown failure", async () => {
     mockSignIn.mockRejectedValue(nativeError("12500", "Something went wrong"));
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result).toEqual({ error: "Google Sign-In failed (code 12500). Please try again." });
   });
 
   it("stays silent when the native layer reports a cancellation or an in-flight request", async () => {
     mockSignIn.mockRejectedValue(nativeError("12501", "Sign in action cancelled"));
-    expect(await signInWithGoogle()).toEqual({ error: null });
+    expect(await signInWithGoogle(englishNativeTranslator)).toEqual({ error: null });
 
     mockSignIn.mockRejectedValue(nativeError("ASYNC_OP_IN_PROGRESS", "previous promise pending"));
-    expect(await signInWithGoogle()).toEqual({ error: null });
+    expect(await signInWithGoogle(englishNativeTranslator)).toEqual({ error: null });
 
     expect(warnSpy).not.toHaveBeenCalled();
   });
@@ -164,7 +165,7 @@ describe("signInWithGoogle", () => {
   it("keeps a distinct message when sign-in succeeds without an id token", async () => {
     mockSignIn.mockResolvedValue(successResponse(null));
 
-    const result = await signInWithGoogle();
+    const result = await signInWithGoogle(englishNativeTranslator);
 
     expect(result).toEqual({ error: "Google Sign-In did not return an ID token." });
     expect(mockSignInWithIdToken).not.toHaveBeenCalled();
@@ -207,14 +208,18 @@ describe("signOutOfGoogle (PrimeTestLab 11035 M-03)", () => {
 
 describe("describeGoogleSignInError", () => {
   it("matches DEVELOPER_ERROR on the message when the code is absent", () => {
-    expect(describeGoogleSignInError(new Error("DEVELOPER_ERROR: check your config"))).toContain(
-      "code 10",
-    );
+    expect(
+      describeGoogleSignInError(
+        new Error("DEVELOPER_ERROR: check your config"),
+        englishNativeTranslator,
+      ),
+    ).toContain("code 10");
   });
 
   it("recognises the unconfigured-client rejection by its message", () => {
     const message = describeGoogleSignInError(
       nativeError("RNGoogleSignin", "apiClient is null - call configure() first"),
+      englishNativeTranslator,
     );
 
     expect(message).toContain("code RNGoogleSignin");
@@ -222,9 +227,9 @@ describe("describeGoogleSignInError", () => {
   });
 
   it("falls back to the generic banner for a rejection with no code", () => {
-    expect(describeGoogleSignInError(new Error("network request failed"))).toBe(
-      "Google Sign-In failed. Please try again.",
-    );
+    expect(
+      describeGoogleSignInError(new Error("network request failed"), englishNativeTranslator),
+    ).toBe("Google Sign-In failed. Please try again.");
   });
 });
 
@@ -255,7 +260,7 @@ describe("signInWithApple on Android (browser flow)", () => {
   it("asks Supabase for the Apple URL with the app callback, and opens it in an auth session", async () => {
     mockOpenAuthSession.mockResolvedValue(closedWith("cancel"));
 
-    await signInWithApple();
+    await signInWithApple(englishNativeTranslator);
 
     expect(mockSignInWithOAuth).toHaveBeenCalledWith({
       provider: "apple",
@@ -267,7 +272,7 @@ describe("signInWithApple on Android (browser flow)", () => {
   it("exchanges the PKCE code from the callback, parsed without relying on URL", async () => {
     mockOpenAuthSession.mockResolvedValue(redirectedTo("drafto://auth/callback?code=apple-code"));
 
-    const result = await signInWithApple();
+    const result = await signInWithApple(englishNativeTranslator);
 
     expect(mockExchangeCodeForSession).toHaveBeenCalledWith("apple-code");
     expect(result).toEqual({ error: null });
@@ -278,7 +283,7 @@ describe("signInWithApple on Android (browser flow)", () => {
     mockOpenAuthSession.mockResolvedValue(redirectedTo("drafto://auth/callback?code=stale-code"));
     mockExchangeCodeForSession.mockResolvedValue({ data: {}, error: { message: "flow expired" } });
 
-    expect(await signInWithApple()).toEqual({ error: "flow expired" });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({ error: "flow expired" });
   });
 
   it("shares one exchange with the router's copy of the redirect, and owns its error", async () => {
@@ -291,7 +296,7 @@ describe("signInWithApple on Android (browser flow)", () => {
     mockExchangeCodeForSession.mockResolvedValue({ data: {}, error: { message: "flow expired" } });
     clearAuthCallbackError();
 
-    expect(await signInWithApple()).toEqual({ error: "flow expired" });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({ error: "flow expired" });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
@@ -306,7 +311,7 @@ describe("signInWithApple on Android (browser flow)", () => {
       ),
     );
 
-    const result = await signInWithApple();
+    const result = await signInWithApple(englishNativeTranslator);
 
     expect(result).toEqual({ error: "Unable to exchange external code" });
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
@@ -317,7 +322,9 @@ describe("signInWithApple on Android (browser flow)", () => {
       redirectedTo("drafto://auth/callback#error=server_error"),
     );
 
-    expect(await signInWithApple()).toEqual({ error: "Apple Sign-In failed. Please try again." });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({
+      error: "Apple Sign-In failed. Please try again.",
+    });
   });
 
   it.each([
@@ -327,7 +334,7 @@ describe("signInWithApple on Android (browser flow)", () => {
   ])("treats a cancel on Apple's own page as a cancel, not a failure: %s", async (url) => {
     mockOpenAuthSession.mockResolvedValue(redirectedTo(url));
 
-    expect(await signInWithApple()).toEqual({ error: null });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({ error: null });
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
 
@@ -338,7 +345,9 @@ describe("signInWithApple on Android (browser flow)", () => {
       ),
     );
 
-    expect(await signInWithApple()).toEqual({ error: "OAuth state expired" });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({
+      error: "OAuth state expired",
+    });
   });
 
   it("never signs in with session tokens on the callback", async () => {
@@ -346,7 +355,7 @@ describe("signInWithApple on Android (browser flow)", () => {
       redirectedTo("drafto://auth/callback#access_token=AAA&refresh_token=RRR"),
     );
 
-    const result = await signInWithApple();
+    const result = await signInWithApple(englishNativeTranslator);
 
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
     expect(result.error).toBe("Apple Sign-In failed. Please try again.");
@@ -355,7 +364,7 @@ describe("signInWithApple on Android (browser flow)", () => {
   it("stays silent when the user closes the browser", async () => {
     mockOpenAuthSession.mockResolvedValue(closedWith("dismiss"));
 
-    expect(await signInWithApple()).toEqual({ error: null });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({ error: null });
     expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
   });
 
@@ -365,13 +374,15 @@ describe("signInWithApple on Android (browser flow)", () => {
       error: { message: "provider off" },
     });
 
-    expect(await signInWithApple()).toEqual({ error: "provider off" });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({ error: "provider off" });
     expect(mockOpenAuthSession).not.toHaveBeenCalled();
   });
 
   it("turns a thrown error into the generic failure", async () => {
     mockOpenAuthSession.mockRejectedValue(new Error("no browser"));
 
-    expect(await signInWithApple()).toEqual({ error: "Apple Sign-In failed. Please try again." });
+    expect(await signInWithApple(englishNativeTranslator)).toEqual({
+      error: "Apple Sign-In failed. Please try again.",
+    });
   });
 });

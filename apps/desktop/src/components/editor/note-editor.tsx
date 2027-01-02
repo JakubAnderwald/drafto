@@ -1,13 +1,15 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { StyleSheet, View, ActivityIndicator } from "react-native";
-import { RichText, Toolbar, DEFAULT_TOOLBAR_ITEMS } from "@10play/tentap-editor";
+import { RichText, Toolbar, DEFAULT_TOOLBAR_ITEMS, HEADING_ITEMS } from "@10play/tentap-editor";
 import type { EditorBridge } from "@10play/tentap-editor";
 import type { WebViewMessageEvent } from "react-native-webview";
+import { translateToolbarItems } from "@drafto/shared/i18n/toolbar-labels";
 
 import { useTheme } from "@/providers/theme-provider";
 import { colors } from "@/theme/tokens";
 import { EDITOR_WEBVIEW_FILE_ACCESS_PROPS } from "@/lib/editor-webview";
 import { useEditorPage } from "@/hooks/use-editor-page";
+import { useTranslation } from "@/hooks/use-translation";
 
 interface NoteEditorProps {
   editor: EditorBridge;
@@ -29,6 +31,9 @@ interface NoteEditorProps {
 
 export function NoteEditor({ editor, onMessage }: NoteEditorProps) {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const items = useMemo(() => translateToolbarItems(DEFAULT_TOOLBAR_ITEMS, i18n), [i18n]);
+  const headingItems = useMemo(() => translateToolbarItems(HEADING_ITEMS, i18n), [i18n]);
 
   // Defer WebView rendering to the next frame to avoid native init crashes on macOS.
   // The WKWebView + RN bridge initialization can crash with nil dictionary values
@@ -70,7 +75,7 @@ export function NoteEditor({ editor, onMessage }: NoteEditorProps) {
       {/* Always shown (PrimeTestLab 11035 S-02). TenTap's default shows the
         toolbar only while a soft keyboard is up, which never happens on
         macOS, so the formatting buttons were never reachable. */}
-      <Toolbar editor={editor} items={DEFAULT_TOOLBAR_ITEMS} hidden={false} />
+      <Toolbar editor={editor} items={items} headingItems={headingItems} hidden={false} />
     </>
   );
 }

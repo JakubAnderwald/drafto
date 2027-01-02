@@ -9,9 +9,11 @@ import {
 } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
 
-import { DELETE_ACCOUNT_OFFLINE_NOTE } from "@/components/sidebar/delete-account-panel";
+import { AppMenuItem } from "@/components/sidebar/app-menu-item";
+import { LanguageMenu } from "@/components/sidebar/language-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { EllipsisIcon } from "@/components/ui/icons/ellipsis-icon";
+import { useTranslation } from "@/hooks/use-translation";
 import { focusView } from "@/lib/focus-view";
 import { useTheme } from "@/providers/theme-provider";
 import { fontFamily, fontSizes, radii, spacing, type SemanticColors } from "@/theme/tokens";
@@ -42,7 +44,7 @@ interface AppMenuProps {
 
 /**
  * The sidebar's ⋯ app menu. It mirrors the web `AppMenu` but lists only what macOS has:
- * Sign out and Delete account.
+ * the language, Sign out and Delete account.
  *
  * AppMenu hosts the content it floats over instead of rendering the menu beside its trigger.
  * On react-native-macos a view laid out outside its parent's bounds is not reliably
@@ -54,6 +56,7 @@ interface AppMenuProps {
  * the sidebar. Clicks in the note list or editor do not reach the backdrop, so they leave it open.
  */
 export function AppMenu({ onSignOut, onDeleteAccount, isOffline, children }: AppMenuProps) {
+  const { t } = useTranslation();
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [isOpen, setIsOpen] = useState(false);
@@ -84,7 +87,7 @@ export function AppMenu({ onSignOut, onDeleteAccount, isOffline, children }: App
   const trigger = (
     <IconButton
       onPress={() => setIsOpen((open) => !open)}
-      accessibilityLabel="App menu"
+      accessibilityLabel={t("nav.appMenu")}
       accessibilityState={{ expanded: isOpen }}
       testID="app-menu-trigger"
     >
@@ -109,19 +112,20 @@ export function AppMenu({ onSignOut, onDeleteAccount, isOffline, children }: App
             keyDownEvents={ESCAPE_KEY_EVENTS}
             enableFocusRing={false}
           >
+            <LanguageMenu onChosen={close} />
+            <View style={styles.separator} />
             <AppMenuItem
-              label="Sign out"
+              label={t("common.signOut")}
               testID="logout-button"
               onPress={() => {
                 close();
                 onSignOut();
               }}
-              styles={styles}
             />
             <View style={styles.separator} />
             <AppMenuItem
-              label="Delete account…"
-              accessibilityLabel="Delete account"
+              label={t("native.mac.deleteAccount")}
+              accessibilityLabel={t("account.deleteTitle")}
               testID="delete-account-menu-item"
               variant="danger"
               disabled={isOffline}
@@ -130,60 +134,14 @@ export function AppMenu({ onSignOut, onDeleteAccount, isOffline, children }: App
                 close();
                 onDeleteAccount();
               }}
-              styles={styles}
             />
             {isOffline ? (
-              <Text style={styles.offlineNote}>{DELETE_ACCOUNT_OFFLINE_NOTE}</Text>
+              <Text style={styles.offlineNote}>{t("native.settings.deleteOffline")}</Text>
             ) : null}
           </View>
         </>
       ) : null}
     </View>
-  );
-}
-
-interface AppMenuItemProps {
-  label: string;
-  testID: string;
-  onPress: () => void;
-  accessibilityLabel?: string;
-  variant?: "default" | "danger";
-  disabled?: boolean;
-  styles: ReturnType<typeof createStyles>;
-}
-
-function AppMenuItem({
-  label,
-  testID,
-  onPress,
-  accessibilityLabel = label,
-  variant = "default",
-  disabled = false,
-  styles,
-}: AppMenuItemProps) {
-  const [hovered, setHovered] = useState(false);
-  const isDanger = variant === "danger";
-  const highlighted = hovered && !disabled;
-
-  return (
-    <Pressable
-      testID={testID}
-      style={[styles.item, highlighted && (isDanger ? styles.itemHoverDanger : styles.itemHover)]}
-      onPress={onPress}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => setHovered(false)}
-      disabled={disabled}
-      accessibilityRole="menuitem"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
-    >
-      <Text
-        style={[styles.itemText, isDanger && styles.itemTextDanger, disabled && styles.disabled]}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
-    </Pressable>
   );
 }
 
@@ -206,29 +164,6 @@ const createStyles = (semantic: SemanticColors) =>
       shadowOffset: { width: 0, height: 4 },
       shadowOpacity: 0.15,
       shadowRadius: 12,
-    },
-    item: {
-      paddingVertical: 6,
-      paddingHorizontal: spacing.sm,
-      marginHorizontal: spacing.xs,
-      borderRadius: radii.sm,
-    },
-    itemHover: {
-      backgroundColor: semantic.bgMuted,
-    },
-    itemHoverDanger: {
-      backgroundColor: semantic.errorBg,
-    },
-    itemText: {
-      fontSize: fontSizes.base,
-      color: semantic.fg,
-      fontFamily: fontFamily.sans,
-    },
-    itemTextDanger: {
-      color: semantic.errorText,
-    },
-    disabled: {
-      opacity: 0.5,
     },
     separator: {
       height: 1,

@@ -75,6 +75,7 @@ import {
   PGIDS_FILE,
   SIGN_IN_PRELUDE,
   WARMUP_FLOW,
+  LANGUAGE_CHECK_FLOW,
   flowDependsOnEarlier,
   killLingeringGroups,
   isAdbDrop,
@@ -97,6 +98,16 @@ import {
 } from "../lib/device-lane.mjs";
 import { parseAllDocuments } from "yaml";
 
+import {
+  LANGUAGE_CHECK_FILE,
+  POLISH_TEXTS,
+  SIGN_IN_FAILED,
+  firstLanguageTag,
+  languageNote,
+  polishCheckYaml,
+  setSimLanguage,
+  signInFailureLine,
+} from "../lib/device-language.mjs";
 import { flowNeedsSignIn } from "../lib/device-plan.mjs";
 import { FAKE_USER_ID, fakeSupabase, uuidFor } from "./helpers/fake-supabase.mjs";
 
@@ -2007,6 +2018,7 @@ describe("review fixes", () => {
         "09-password-visibility.yaml",
         "10-swipe-hint.yaml",
         "12-signup-email.yaml",
+        "13-polish.yaml",
         "ios-all.yaml",
         "android-all.yaml",
         "ios-only/08-fab-above-home-indicator.yaml",
@@ -4336,6 +4348,58 @@ describe("scenario sessions", () => {
     assert.match(r2.errors[0], /time is up/);
   });
 
+  it("a session's failed sign-in says when the app is in Polish", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    const inner = h.onRun;
+    h.onRun = async (cmd, args, opts) => {
+      const r = await inner(cmd, args, opts);
+      return path.basename(cmd) === "maestro" && args[3].endsWith(`helpers${path.sep}sign-in.yaml`)
+        ? { code: 1, stdout: "", timedOut: false }
+        : r;
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const line = `${SIGN_IN_FAILED}: the app is in Polish, not English`;
+    assert.ok(h.results[0].text.includes(`failure: ${line}`), h.results[0].text);
+    const row = output.platforms.ios.flows.find((f) => f.name.startsWith("scenario:"));
+    assert.equal(row.status, "ERROR");
+    assert.equal(row.failure, line);
+  });
+
+  it("a session's failed sign-in keeps its failure line when the check can't be written", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    const inner = h.onRun;
+    h.onRun = async (cmd, args, opts) => {
+      const r = await inner(cmd, args, opts);
+      if (path.basename(cmd) !== "maestro") return r;
+      if (!args[3].endsWith(`helpers${path.sep}sign-in.yaml`)) return r;
+      // A directory in the check file's place: the write throws EISDIR.
+      mkdirSync(path.join(path.dirname(args[3]), "..", LANGUAGE_CHECK_FILE));
+      return { code: 1, stdout: "", timedOut: false };
+    };
+    const { output, runDir } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const row = output.platforms.ios.flows.find((f) => f.name.startsWith("scenario:"));
+    assert.equal(row.failure, SIGN_IN_FAILED);
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /language check skipped: its flow couldn't be written \(EISDIR\)/,
+    );
+  });
+
+  it("a session's sign-in that timed out runs no language check", async () => {
+    fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
+    const inner = h.onRun;
+    h.onRun = async (cmd, args, opts) => {
+      const r = await inner(cmd, args, opts);
+      return path.basename(cmd) === "maestro" && args[3].endsWith(`helpers${path.sep}sign-in.yaml`)
+        ? { code: 1, stdout: "", timedOut: true }
+        : r;
+    };
+    const { output } = await startAndSupervise({ scenarioSections: SECTIONS });
+    const row = output.platforms.ios.flows.find((f) => f.name.startsWith("scenario:"));
+    assert.equal(row.failure, SIGN_IN_FAILED);
+    assert.ok(!callsOf("maestro").some((c) => c.args[3].endsWith("device-lane-language.yaml")));
+  });
+
   it("an adb-drop retry repeats the reset and the sign-in before the flow", async () => {
     h.prView.files = [{ path: "apps/mobile/e2e/android-all.yaml" }];
     fakeSession({ flows: { "01-nb.yaml": GOOD_FLOW }, requests: ["flows/01-nb.yaml"] });
@@ -4472,6 +4536,232 @@ describe("scenario sessions", () => {
     );
     assert.equal(waited.exitCode, 1);
     assert.match(waited.text, /request 4 \(flows\/01-a\.yaml\): FAIL\nfailure: x\nruns left: 2/);
+  });
+});
+
+describe("device language", () => {
+  const is = (c, base, word) => path.basename(c.cmd) === base && c.args.includes(word);
+  const dataPath = () => path.join(tmp, "sims", h.udid, "data");
+  const listing = () => ({
+    code: 0,
+    stdout: JSON.stringify({
+      devices: { ios27: [{ udid: h.udid, state: "Shutdown", dataPath: dataPath() }] },
+    }),
+    timedOut: false,
+  });
+  const failed = { code: 1, stdout: "", timedOut: false };
+  const said = (stdout) => ({ code: 0, stdout, timedOut: false });
+
+  /** Every command as usual, with simctl giving a data path and <extra> on top. */
+  function withSim(extra = () => null) {
+    h.onRun = (cmd, args, opts) => {
+      const r = extra(path.basename(cmd), args, opts);
+      if (r) return r;
+      return path.basename(cmd) === "xcrun" && args.includes("list") ? listing() : null;
+    };
+  }
+
+  it("iOS: English is written between the erase and the boot, whatever the host's language", async () => {
+    withSim();
+    await startAndSupervise({ platforms: "ios" });
+    const file = path.join(dataPath(), "Library/Preferences/.GlobalPreferences.plist");
+    assert.deepEqual(
+      callsOf("plutil").map((c) => c.args),
+      [
+        ["-replace", "AppleLanguages", "-json", '["en-US"]', file],
+        ["-replace", "AppleLocale", "-string", "en_US", file],
+      ],
+    );
+    const at = (base, word) => h.calls.findIndex((c) => is(c, base, word));
+    const order = [
+      at("xcrun", "erase"),
+      at("plutil", "AppleLanguages"),
+      at("plutil", "AppleLocale"),
+      at("xcrun", "boot"),
+      at("xcrun", "install"),
+    ];
+    assert.ok(!order.includes(-1), String(order));
+    assert.deepEqual(
+      order,
+      [...order].sort((a, b) => a - b),
+    );
+  });
+
+  it("writes nothing without a data path that is the simulator's own", async () => {
+    const exec = async () => assert.fail("nothing may run");
+    for (const bad of [undefined, null, "", "relative/U/data", "/x/other/data", "/x/U"]) {
+      assert.equal(
+        await setSimLanguage(exec, { udid: "U", dataPath: bad }),
+        "simctl gave no data path",
+      );
+    }
+  });
+
+  it("a language that can't be set is logged, and the run goes on", async () => {
+    withSim((base) => (base === "plutil" ? failed : null));
+    const { output, runDir } = await startAndSupervise({ platforms: "ios" });
+    assert.equal(output.platforms.ios.verdict, "PASS");
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /language wasn't set: plutil couldn't set AppleLanguages/,
+    );
+  });
+
+  it("a booted device that isn't in English is a note on its platform, never a failure", async () => {
+    h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
+    withSim((base, args) => {
+      if (base === "xcrun" && args.includes("AppleLanguages"))
+        return said('(\n    "pl-PL",\n    "sv-PL"\n)\n');
+      if (base === "adb" && args.includes("persist.sys.locale")) return said("pl-PL\n");
+      return null;
+    });
+    const { output, runDir } = await startAndSupervise();
+    for (const p of ["ios", "android"]) {
+      assert.equal(output.platforms[p].verdict, "PASS", p);
+      assert.deepEqual(
+        output.platforms[p].notes,
+        ["the device's language is pl-PL, not English; the flows match English texts"],
+        p,
+      );
+    }
+    assert.match(
+      renderOutput(output, { runDir, secrets: { devicePassword: PASSWORD } }),
+      /language is pl-PL, not English/,
+    );
+  });
+
+  it("an English or unreadable device gets no note; Android falls back to its build's language", async () => {
+    h.prView.files = [{ path: "apps/mobile/src/app.tsx" }];
+    withSim((base, args) => {
+      if (base === "xcrun" && args.includes("AppleLanguages")) return failed;
+      if (base === "adb" && args.includes("persist.sys.locale")) return said("\n");
+      if (base === "adb" && args.includes("ro.product.locale")) return said("en-US\n");
+      return null;
+    });
+    const { output, runDir } = await startAndSupervise();
+    assert.equal(output.platforms.ios.notes, undefined);
+    assert.equal(output.platforms.android.notes, undefined);
+    const log = readFileSync(path.join(runDir, "supervisor.log"), "utf8");
+    assert.match(log, /ios: device language unknown/);
+    assert.match(log, /android: device language en-US/);
+  });
+
+  it("reads the first tag of either tool's output", () => {
+    assert.equal(firstLanguageTag('(\n    "pl-PL",\n    "en-US"\n)'), "pl-PL");
+    assert.equal(firstLanguageTag("(\n    en\n)\n"), "en");
+    assert.equal(firstLanguageTag("zh-Hans-CN,en-US"), "zh-Hans-CN");
+    for (const none of ["", "\n", "1\n", null, undefined]) {
+      assert.equal(firstLanguageTag(none), null);
+    }
+    for (const ok of ["en", "en-GB", "en_US", null]) assert.equal(languageNote(ok), null);
+    assert.match(languageNote("pl"), /language is pl, not English/);
+  });
+
+  it("a failed sign-in says when the app is in Polish, and only then", async () => {
+    for (const polish of [true, false]) {
+      h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+      withSim((base, args) => {
+        if (base !== "maestro") return null;
+        if (args[3].endsWith(SIGN_IN_PRELUDE)) return failed;
+        return !polish && args[3].endsWith(LANGUAGE_CHECK_FLOW) ? failed : null;
+      });
+      const { output } = await startAndSupervise({ platforms: "ios" });
+      assert.equal(
+        output.platforms.ios.flows[1].failure,
+        polish ? `${SIGN_IN_FAILED}: the app is in Polish, not English` : SIGN_IN_FAILED,
+      );
+      assert.equal(
+        callsOf("maestro").filter((c) => c.args[3].endsWith(LANGUAGE_CHECK_FLOW)).length,
+        1,
+      );
+      rmSync(tmp, { recursive: true, force: true });
+      h = makeHarness();
+    }
+  });
+
+  it("a check that can't be written costs only the check: the row and the later flows stay", async () => {
+    h.prView.files = ["02-create-notebook", "03-create-edit-note"].map((f) => ({
+      path: `apps/mobile/e2e/${f}.yaml`,
+    }));
+    withSim((base, args) => {
+      if (base !== "maestro" || !args[3].endsWith(SIGN_IN_PRELUDE)) return null;
+      // A directory in the check file's place: the write throws EISDIR.
+      mkdirSync(path.join(path.dirname(args[3]), LANGUAGE_CHECK_FILE), { recursive: true });
+      return failed;
+    });
+    const { output, runDir } = await startAndSupervise({ platforms: "ios" });
+    assert.equal(output.platforms.ios.state, "done");
+    assert.deepEqual(
+      output.platforms.ios.flows.slice(1).map((f) => [f.name, f.failure]),
+      [
+        ["02-create-notebook.yaml", SIGN_IN_FAILED],
+        ["03-create-edit-note.yaml", SIGN_IN_FAILED],
+      ],
+    );
+    assert.ok(!callsOf("maestro").some((c) => c.args[3].endsWith(LANGUAGE_CHECK_FLOW)));
+    assert.match(
+      readFileSync(path.join(runDir, "supervisor.log"), "utf8"),
+      /language check skipped: its flow couldn't be written \(EISDIR\)/,
+    );
+  });
+
+  it("a stop during the check still ends the run", async () => {
+    await assert.rejects(
+      signInFailureLine({
+        fs: { writeFileSync: () => {} },
+        file: "/x/check.yaml",
+        run: async () => {
+          throw new Interrupt("stopped");
+        },
+        log: () => assert.fail("a stop is not a skipped check"),
+        timedOut: false,
+      }),
+      Interrupt,
+    );
+  });
+
+  it("a hung Maestro costs one flow timeout: no check after a timed-out sign-in, a short cap on the check", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+    let timedOut = true;
+    let checkMs = null;
+    withSim((base, args, opts) => {
+      if (base !== "maestro") return null;
+      if (args[3].endsWith(SIGN_IN_PRELUDE)) return { ...failed, timedOut };
+      if (args[3].endsWith(LANGUAGE_CHECK_FLOW)) checkMs = opts.timeoutMs;
+      return null;
+    });
+    const first = await startAndSupervise({ platforms: "ios" });
+    assert.equal(first.output.platforms.ios.flows[1].failure, SIGN_IN_FAILED);
+    assert.equal(checkMs, null);
+    timedOut = false;
+    const inner = h.onRun;
+    rmSync(tmp, { recursive: true, force: true });
+    h = makeHarness();
+    h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+    h.onRun = inner;
+    await startAndSupervise({ platforms: "ios" });
+    assert.equal(checkMs, 2 * 60_000);
+  });
+
+  it("a sign-in that works runs no language check", async () => {
+    h.prView.files = [{ path: "apps/mobile/e2e/02-create-notebook.yaml" }];
+    withSim();
+    await startAndSupervise({ platforms: "ios" });
+    assert.ok(!callsOf("maestro").some((c) => c.args[3].endsWith(LANGUAGE_CHECK_FLOW)));
+  });
+
+  it("the check only reads the screen, for texts the Polish catalogue has", () => {
+    const [head, steps] = parseAllDocuments(polishCheckYaml()).map((d) => d.toJS());
+    assert.deepEqual(head, { appId: "eu.drafto.mobile" });
+    assert.deepEqual(steps, [
+      { extendedWaitUntil: { visible: "(Logowanie|Notatniki).*", timeout: 5000 } },
+    ]);
+    assert.equal(isSetupFlow(`/root/${LANGUAGE_CHECK_FLOW}`), true);
+    const messages = (file) =>
+      readFileSync(path.join(REPO, "packages/shared/src/i18n/messages/pl", file), "utf8");
+    const [title, notebooks] = POLISH_TEXTS;
+    assert.ok(messages("auth.ts").includes(`"auth.loginTitle": "${title}"`));
+    assert.ok(messages("notes.ts").includes(`"notebooks.title": "${notebooks}"`));
   });
 });
 

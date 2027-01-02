@@ -62,3 +62,31 @@ describe("env validation", () => {
     expect(env.NEXT_PUBLIC_SUPABASE_URL).toBeUndefined();
   });
 });
+
+// Mirrors the `shared` section of src/env.ts: NODE_ENV is readable on server and client.
+function createSharedTestEnv(nodeEnv: string | undefined) {
+  return createEnv({
+    server: {},
+    client: {},
+    shared: {
+      NODE_ENV: z.enum(["development", "test", "production"]),
+    },
+    runtimeEnv: {
+      NODE_ENV: nodeEnv,
+    },
+  });
+}
+
+describe("shared NODE_ENV validation", () => {
+  it.each(["development", "test", "production"])("accepts NODE_ENV=%s", (nodeEnv) => {
+    expect(createSharedTestEnv(nodeEnv).NODE_ENV).toBe(nodeEnv);
+  });
+
+  it.each(["staging", "", "Production"])("rejects NODE_ENV=%j", (nodeEnv) => {
+    expect(() => createSharedTestEnv(nodeEnv)).toThrow();
+  });
+
+  it("rejects an unset NODE_ENV", () => {
+    expect(() => createSharedTestEnv(undefined)).toThrow();
+  });
+});

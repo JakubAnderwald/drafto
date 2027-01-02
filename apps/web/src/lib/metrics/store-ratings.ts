@@ -2,6 +2,7 @@ import {
   formatNumber,
   formatRating,
   formatRatingChange,
+  formatUtcTimestamp,
   NOT_AVAILABLE,
 } from "@/lib/metrics/format";
 import type { StoreRatingRow } from "@/lib/metrics/rpc-schemas";
@@ -35,7 +36,7 @@ export interface StoreRatingView {
   attention: boolean;
 }
 
-/** The Play Console's start page: the public listing isn't live while `GOOGLE_PLAY_PUBLIC` is false. */
+/** The Play Console's start page, linked while `GOOGLE_PLAY_PUBLIC` is false and there is no listing. */
 export const PLAY_CONSOLE_URL = "https://play.google.com/console";
 
 interface StoreSource {
@@ -110,4 +111,43 @@ export function storeRatingAttentionLine(view: StoreRatingView, row: StoreRating
     parts.push(`${view.label} got a ${row.lowest_new_review_star}★ review`);
   }
   return parts.join("; ");
+}
+
+/**
+ * A store whose figures can't be relied on (ADR 0133): its newest reading is stale, it has
+ * none while another store does, or the newest one has no rating count.
+ */
+export type StoreRatingProblem =
+  | { store: StoreRatingStore; kind: "stale"; since: string }
+  | { store: StoreRatingStore; kind: "missing" }
+  | { store: StoreRatingStore; kind: "no-count" };
+
+/**
+ * The stores with a problem, in `STORE_RATING_STORES` order, at most one problem each. No
+ * reading for any store means the job was never set up, which isn't a problem.
+ */
+export function storeRatingProblems(rows: StoreRatingRow[]): StoreRatingProblem[] {
+  if (rows.length === 0) return [];
+  return (Object.keys(STORE_RATING_STORES) as StoreRatingStore[]).flatMap(
+    (store): StoreRatingProblem[] => {
+      const row = rows.find((r) => r.store === store);
+      if (!row) return [{ store, kind: "missing" }];
+      if (row.stale) return [{ store, kind: "stale", since: row.captured_at }];
+      if (row.rating_count === null) return [{ store, kind: "no-count" }];
+      return [];
+    },
+  );
+}
+
+/** "Android ratings not updated since 2026-12-20 18:20 UTC": what Needs attention says. */
+export function storeRatingProblemLine(problem: StoreRatingProblem): string {
+  const { label } = STORE_RATING_STORES[problem.store];
+  switch (problem.kind) {
+    case "stale":
+      return `${label} ratings not updated since ${formatUtcTimestamp(problem.since)}`;
+    case "missing":
+      return `${label} ratings have never been read`;
+    case "no-count":
+      return `${label} rating count couldn't be read`;
+  }
 }

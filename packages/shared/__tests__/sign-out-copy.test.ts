@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  SIGN_OUT_ANYWAY_LABEL,
-  SIGN_OUT_CONFIRM_LABEL,
-  SIGN_OUT_SYNCED_MESSAGE,
-  SIGN_OUT_UNKNOWN_MESSAGE,
-  describeSignOut,
-  describeUnsyncedLoss,
-} from "../src/index";
+import { describeSignOut, describeUnsyncedLoss, englishTranslator } from "../src/index";
 
 describe("sign-out confirmation copy", () => {
   it("describes the loss in the singular and the plural", () => {
@@ -25,22 +18,22 @@ describe("sign-out confirmation copy", () => {
 
   it("reassures and confirms with Sign out when nothing is pending", () => {
     expect(describeSignOut(0)).toEqual({
-      message: SIGN_OUT_SYNCED_MESSAGE,
-      confirmLabel: SIGN_OUT_CONFIRM_LABEL,
+      message: englishTranslator.t("common.signOutSynced"),
+      confirmLabel: englishTranslator.t("common.signOut"),
     });
   });
 
   it("counts the loss and confirms with Sign out anyway when changes are pending", () => {
     expect(describeSignOut(2)).toEqual({
       message: "2 changes haven't synced and will be lost.",
-      confirmLabel: SIGN_OUT_ANYWAY_LABEL,
+      confirmLabel: englishTranslator.t("common.signOutAnyway"),
     });
   });
 
   it("warns generically when the count could not be read", () => {
     expect(describeSignOut(null)).toEqual({
-      message: SIGN_OUT_UNKNOWN_MESSAGE,
-      confirmLabel: SIGN_OUT_CONFIRM_LABEL,
+      message: englishTranslator.t("common.signOutUnknown"),
+      confirmLabel: englishTranslator.t("common.signOut"),
     });
   });
 });

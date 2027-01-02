@@ -1,6 +1,8 @@
 import { Linking } from "react-native";
 
 import { isAppleRevocationDeepLink, oauthQueryParams } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
+import { userMessageText } from "@drafto/shared/i18n/user-message";
 
 import { isRecoveryUrl } from "@/lib/auth-recovery";
 import { apiUrl } from "@/lib/config";
@@ -17,8 +19,10 @@ export const OAUTH_REDIRECT_URL = `${apiUrl}/auth/desktop/callback`;
 
 type OAuthProvider = "google" | "apple";
 
+/** `error` is ready to show, in the translator's language. */
 export async function signInWithOAuthBrowser(
   provider: OAuthProvider,
+  i18n: NativeTranslator,
 ): Promise<{ error: string | null }> {
   try {
     // A click right after launch would otherwise get a plain PKCE challenge.
@@ -37,13 +41,18 @@ export async function signInWithOAuthBrowser(
     });
 
     if (oauthError || !data.url) {
-      return { error: oauthError?.message ?? "Failed to start sign-in." };
+      return {
+        error: userMessageText(
+          { key: "native.mac.signInStartFailed", detail: oauthError?.message },
+          i18n,
+        ),
+      };
     }
 
     await Linking.openURL(data.url);
     return { error: null };
   } catch {
-    return { error: "Failed to open sign-in. Please try again." };
+    return { error: i18n.t("native.mac.signInOpenFailed") };
   }
 }
 

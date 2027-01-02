@@ -1,21 +1,21 @@
+import { englishNativeTranslator, nativeTranslator } from "@drafto/shared/i18n/native";
 import { ActivityIndicator, Alert, ScrollView, StyleSheet } from "react-native";
 import type { StyleProp, ViewStyle } from "react-native";
 import { Q } from "@nozbe/watermelondb";
 import {
   DEFAULT_STORAGE_QUOTA_BYTES,
-  SIGN_OUT_SYNCED_MESSAGE,
   describeAccountDeletionFailure,
   formatStorageUsage,
   type AccountDeletionResult,
+  englishTranslator,
+  duplicateNotebookNameMessage,
 } from "@drafto/shared";
 
-import { render, waitFor, fireEvent, act } from "../helpers/test-utils";
+import { render, waitFor, fireEvent, act, setMacLanguages } from "../helpers/test-utils";
 import { NotebooksSidebar } from "@/components/sidebar/notebooks-sidebar";
-import {
-  DELETE_ACCOUNT_OFFLINE_NOTE,
-  DELETE_ACCOUNT_WARNING,
-} from "@/components/sidebar/delete-account-panel";
 import { spacing } from "@/theme/tokens";
+
+const { t } = englishNativeTranslator;
 
 // SyncStatus pulls in useDatabase/useNetworkStatus providers we don't render here. The stub
 // renders a host view so the "nothing below the user section" check can see where it sits.
@@ -33,6 +33,11 @@ jest.mock("@/components/sync-status", () => {
 
 const mockSignOut = jest.fn();
 const mockDeleteAccount = jest.fn();
+jest.mock("@/lib/save-language", () => ({
+  markLanguagePending: jest.fn(),
+  saveAccountLanguage: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock("@/providers/auth-provider", () => ({
   useAuth: () => ({
     user: { id: "user-1", email: "user@example.com" },
@@ -321,7 +326,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     expect(Alert.alert).toHaveBeenCalledTimes(1);
     expect(Alert.alert).toHaveBeenCalledWith(
       "Sign out?",
-      SIGN_OUT_SYNCED_MESSAGE,
+      englishTranslator.t("common.signOutSynced"),
       expect.any(Array),
       expect.anything(),
     );
@@ -388,7 +393,9 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     });
     // The last sync pushed everything, so the one confirmation says so.
     expect(Alert.alert).toHaveBeenCalledTimes(1);
-    expect((Alert.alert as jest.Mock).mock.calls[0][1]).toBe(SIGN_OUT_SYNCED_MESSAGE);
+    expect((Alert.alert as jest.Mock).mock.calls[0][1]).toBe(
+      englishTranslator.t("common.signOutSynced"),
+    );
   });
 
   it("keeps an open delete panel mounted but unconfirmable while a sign-out runs", async () => {
@@ -414,7 +421,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     // device is being signed out and wiped.
     expect(utils.getByTestId("delete-account-input")).toBeTruthy();
     expect(isDisabled(utils.getByTestId("delete-account-confirm"))).toBe(true);
-    expect(utils.queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(utils.queryByText(t("native.settings.deleteOffline"))).toBeNull();
 
     await act(async () => {
       finishSync();
@@ -586,7 +593,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
 
     chooseDeleteAccount(utils);
 
-    expect(utils.getByText(DELETE_ACCOUNT_WARNING)).toBeTruthy();
+    expect(utils.getByText(t("account.deleteWarning"))).toBeTruthy();
     expect(utils.getByTestId("delete-account-input")).toBeTruthy();
     expect(utils.queryByTestId("app-menu")).toBeNull();
     expect(mockDeleteAccount).not.toHaveBeenCalled();
@@ -634,12 +641,12 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     const utils = render(<NotebooksSidebar {...defaultProps} />);
 
     // The offline note lives inside the menu now, not in the sidebar.
-    expect(utils.queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(utils.queryByText(t("native.settings.deleteOffline"))).toBeNull();
     openAppMenu(utils);
 
     const item = utils.getByTestId("delete-account-menu-item");
     expect(isDisabled(item)).toBe(true);
-    expect(utils.getByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeTruthy();
+    expect(utils.getByText(t("native.settings.deleteOffline"))).toBeTruthy();
 
     fireEvent.press(item);
     expect(utils.queryByTestId("delete-account-input")).toBeNull();
@@ -652,7 +659,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     openAppMenu(utils);
 
     expect(isDisabled(utils.getByTestId("delete-account-menu-item"))).toBe(true);
-    expect(utils.getByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeTruthy();
+    expect(utils.getByText(t("native.settings.deleteOffline"))).toBeTruthy();
   });
 
   it("keeps Delete account… enabled while internet reachability is still unknown", () => {
@@ -662,7 +669,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     openAppMenu(utils);
 
     expect(isDisabled(utils.getByTestId("delete-account-menu-item"))).toBe(false);
-    expect(utils.queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(utils.queryByText(t("native.settings.deleteOffline"))).toBeNull();
   });
 
   it("does not show the offline note while online", () => {
@@ -670,7 +677,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
 
     openAppMenu(utils);
 
-    expect(utils.queryByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeNull();
+    expect(utils.queryByText(t("native.settings.deleteOffline"))).toBeNull();
   });
 
   it("passes the offline state to an already open panel", () => {
@@ -684,7 +691,7 @@ describe("NotebooksSidebar — app menu and delete account", () => {
     utils.rerender(<NotebooksSidebar {...defaultProps} />);
 
     expect(isDisabled(utils.getByTestId("delete-account-confirm"))).toBe(true);
-    expect(utils.getByText(DELETE_ACCOUNT_OFFLINE_NOTE)).toBeTruthy();
+    expect(utils.getByText(t("native.settings.deleteOffline"))).toBeTruthy();
   });
 
   it("confirms through useAuth().deleteAccount once DELETE is typed", async () => {
@@ -1074,6 +1081,22 @@ describe("NotebooksSidebar — duplicate names (PrimeTestLab 11035 M-01)", () =>
     return input;
   }
 
+  it("words a taken name in Polish", async () => {
+    setMacLanguages("pl-PL");
+    const utils = render(<NotebooksSidebar {...defaultProps} />);
+    fireEvent.press(utils.getByLabelText("Nowy notatnik"));
+    const input = utils.getByTestId("notebook-name-input");
+    fireEvent.changeText(input, "recipes");
+    await act(async () => {
+      fireEvent(input, "submitEditing");
+    });
+
+    expect(utils.getByTestId("notebook-name-error").props.children).toBe(
+      duplicateNotebookNameMessage("Recipes", nativeTranslator("pl")),
+    );
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("refuses a taken name, ignoring case and spacing, and keeps the field open", async () => {
     const utils = render(<NotebooksSidebar {...defaultProps} />);
 
@@ -1104,7 +1127,7 @@ describe("NotebooksSidebar — duplicate names (PrimeTestLab 11035 M-01)", () =>
     const utils = render(<NotebooksSidebar {...defaultProps} />);
     const input = await submitNewName(utils, "Project Ideas");
 
-    fireEvent(input, "keyDown", { nativeEvent: { key: "Escape" } });
+    fireEvent(input, "keyPress", { nativeEvent: { key: "Escape" } });
     expect(utils.queryByTestId("notebook-name-input")).toBeNull();
 
     fireEvent.press(utils.getByLabelText("New notebook"));

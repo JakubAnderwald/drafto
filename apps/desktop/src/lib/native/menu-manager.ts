@@ -1,5 +1,7 @@
 import { NativeModules, NativeEventEmitter } from "react-native";
 
+import type { MenuTitles } from "@/lib/native/menu-titles";
+
 const { DraftoMenuManager } = NativeModules;
 const menuEmitter = new NativeEventEmitter(DraftoMenuManager);
 
@@ -17,8 +19,9 @@ export type MenuAction =
   | "themeSystem"
   | "openHelp";
 
-export function setupMenus(): void {
-  DraftoMenuManager.setupMenus();
+/** Builds the menu bar on the first call. A later one renames its items, e.g. in a new language. */
+export function setupMenus(titles: MenuTitles): void {
+  DraftoMenuManager.setupMenus(titles);
 }
 
 /**

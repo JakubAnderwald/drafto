@@ -1,5 +1,6 @@
+{{- $pl := eq (printf "%v" .Data.drafto_lang) "pl" -}}
 <!doctype html>
-<html lang="en">
+<html lang="{{ if $pl }}pl{{ else }}en{{ end }}">
   <body style="margin: 0; padding: 0; background: #fff8f5">
     <div
       style="
@@ -14,11 +15,13 @@
       "
     >
       <h1 style="margin: 0 0 16px; font-size: 20px; font-weight: 700; color: #1f1b17">
-        Reset your Drafto password
+        {{ if $pl }}Zresetuj hasło do Drafto{{ else }}Reset your Drafto password{{ end }}
       </h1>
       <p style="margin: 0 0 16px">
-        We received a request to reset the password for your Drafto account. If this was you, tap
-        the button below to choose a new one.
+        {{ if $pl }}Otrzymaliśmy prośbę o zresetowanie hasła do Twojego konta Drafto. Jeśli pochodzi
+        od Ciebie, kliknij przycisk poniżej i ustaw nowe hasło.{{ else }}We received a request to
+        reset the password for your Drafto account. If this was you, tap the button below to choose
+        a new one.{{ end }}
       </p>
       <p style="margin: 24px 0">
         <a
@@ -33,12 +36,13 @@
             font-weight: 600;
             font-size: 16px;
           "
-          >Reset password</a
+          >{{ if $pl }}Ustaw nowe hasło{{ else }}Reset password{{ end }}</a
         >
       </p>
       <p style="margin: 0 0 8px; color: #6b6360; font-size: 14px">
-        If you didn't request a reset, you can safely ignore this email — your password will not
-        change.
+        {{ if $pl }}Jeśli ta prośba nie pochodzi od Ciebie, zignoruj tę wiadomość — hasło się nie
+        zmieni.{{ else }}If you didn't request a reset, you can safely ignore this email — your
+        password will not change.{{ end }}
       </p>
       <hr style="margin: 32px 0 16px; border: 0; border-top: 1px solid #eae1da" />
       <p style="margin: 0; font-size: 12px; color: #9c9590">

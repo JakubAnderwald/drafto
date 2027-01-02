@@ -1,3 +1,4 @@
+import { englishNativeTranslator } from "@drafto/shared/i18n/native";
 import React from "react";
 import * as fs from "fs";
 import * as path from "path";
@@ -42,7 +43,7 @@ describe("OAuthButtons", () => {
     fireEvent.press(getByLabelText("Sign in with Google"));
 
     await waitFor(() => {
-      expect(mockSignInWithOAuthBrowser).toHaveBeenCalledWith("google");
+      expect(mockSignInWithOAuthBrowser).toHaveBeenCalledWith("google", englishNativeTranslator);
     });
   });
 
@@ -52,7 +53,7 @@ describe("OAuthButtons", () => {
     fireEvent.press(getByLabelText("Sign in with Apple"));
 
     await waitFor(() => {
-      expect(mockSignInWithOAuthBrowser).toHaveBeenCalledWith("apple");
+      expect(mockSignInWithOAuthBrowser).toHaveBeenCalledWith("apple", englishNativeTranslator);
     });
   });
 

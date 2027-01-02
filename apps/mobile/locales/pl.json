@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSPhotoLibraryUsageDescription": "Drafto korzysta z Twojej biblioteki zdjęć, aby można było dodawać obrazy do notatek."
+  }
+}

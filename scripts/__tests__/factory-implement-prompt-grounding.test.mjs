@@ -73,7 +73,7 @@ describe("implementer prompt — privacy policy check (#648)", () => {
   it("requires the privacy page update in the same PR and records an unplanned one as drift", () => {
     assert.match(
       flat,
-      /update `apps\/web\/src\/app\/privacy\/page\.tsx` and its "Last updated" date in this same PR/,
+      /update `apps\/web\/src\/app\/privacy\/policy-\{en,pl\}\.tsx` and `LAST_UPDATED` in `policy-dates\.ts` beside them in this same PR/,
     );
     assert.match(flat, /record it under "Drift vs\. approved plan"/);
   });
@@ -83,7 +83,7 @@ describe("implementer prompt — privacy check fits the other rules (#648)", () 
   it("lets the privacy page through the 'only the files the plan lists' rule", () => {
     assert.match(
       flat,
-      /Edit \/ create only the files the plan lists \(plus the privacy policy page when the Privacy check below requires it\)/,
+      /Edit \/ create only the files the plan lists \(plus the privacy policy files when the Privacy check below requires them\)/,
     );
   });
 

@@ -142,6 +142,7 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0109](./0109-production-release-train.md)                                     | Production Release Train                                                        | Accepted           | 2026-11-28 |
 | [0110](./0110-native-search-derived-content-text.md)                           | Native Search Matches a Derived Plain-Text Column, Not Raw Note JSON            | Accepted           | 2026-11-30 |
 | [0111](./0111-factory-noop-red-ci-updates-stale-base.md)                       | No-op Red on a Stale PR Gets Main Merged In; a New Failing Step a New Fix Pass  | Accepted           | 2026-11-30 |
+| [0112](./0112-ci-skips-web-e2e-for-non-web-prs.md)                             | CI Skips Web E2E for PRs That Can't Affect the Web App                          | Accepted           | 2026-12-01 |
 | [0113](./0113-factory-device-lane-holds-testing.md)                            | The Device Lane Holds a Testing Card Until Its Run Ends                         | Accepted           | 2026-12-01 |
 | [0114](./0114-factory-follow-up-issues.md)                                     | Every Factory Stage Can Propose a Follow-up Issue; the Factory Files It         | Accepted           | 2026-12-01 |
 | [0115](./0115-unattended-claude-stable-path.md)                                | Unattended Jobs Run Claude Code From One Stable, Signature-Checked Path         | Accepted           | 2026-12-05 |
@@ -151,3 +152,14 @@ Every ADR follows the template in [0000-adr-template.md](./0000-adr-template.md)
 | [0119](./0119-mobile-wide-window-layout-and-ios-sdk-floor.md)                  | Mobile Wide-Window Layout and the iOS 27.1 SDK Floor for iPhone Duo             | Accepted           | 2026-12-12 |
 | [0120](./0120-released-is-the-last-board-column.md)                            | Released Is the Last Board Column (Done Retired)                                | Accepted           | 2026-12-13 |
 | [0121](./0121-approved-train-cards-move-to-releasing.md)                       | An Approved Release Train's Cards Move to Releasing                             | Accepted           | 2026-12-13 |
+| [0123](./0123-signed-out-unknown-paths-get-a-404-from-middleware.md)           | Signed-Out Requests for Unknown Paths Get a 404 from the Middleware             | Accepted           | 2026-12-21 |
+| [0124](./0124-stable-claude-copy-is-a-whole-app-bundle.md)                     | The Stable Claude Copy Is a Whole App Bundle                                    | Accepted           | 2026-12-22 |
+| [0125](./0125-shared-i18n-catalogue.md)                                        | One Shared, Typed Message Catalogue for English and Polish                      | Accepted           | 2026-12-22 |
+| [0126](./0126-reply-to-close-support-escalations.md)                           | Close Support Escalations by Replying, and Self-Updating Support Agent          | Accepted           | 2026-12-23 |
+| [0127](./0127-polish-public-urls-and-saved-language.md)                        | Polish Public Pages Have Their Own URLs, and Accounts Remember Their Language   | Accepted           | 2026-12-23 |
+| [0128](./0128-train-accepts-pr-hosted-config-label.md)                         | The Release Train Accepts the PRs' Own Hosted-Config Label                      | Accepted           | 2026-12-25 |
+| [0129](./0129-watchdog-alerts-sooner-on-a-dialog.md)                           | The Tick Watchdog Alerts Sooner When a macOS Dialog Is Up                       | Accepted           | 2026-12-25 |
+| [0130](./0130-native-app-language-choice.md)                                   | iOS and Android Follow the Device's Language, and Send a Choice to the Account  | Accepted           | 2026-12-26 |
+| [0131](./0131-macos-app-language.md)                                           | macOS Follows the Mac's Language, and Its Menu Bar Is Titled from the Catalogue | Accepted           | 2026-12-26 |
+| [0132](./0132-release-train-writes-the-store-texts.md)                         | The Release Train Writes the Store Texts                                        | Accepted           | 2026-12-27 |
+| [0133](./0133-flag-store-ratings-that-could-not-be-read.md)                    | Flag Store Ratings That Could Not Be Read                                       | Accepted           | 2026-12-28 |

@@ -153,7 +153,7 @@ describe("/admin/stats against faked metric functions", () => {
     expect(ios).toHaveTextContent("▲ 0.1");
     expect(ios).toHaveTextContent("1 (lowest 5★)");
     expect(android).toHaveTextContent("No ratings yet");
-    expect(macos).toHaveTextContent("No reading yet");
+    expect(macos).toHaveTextContent("No ratings yet");
     expect(ratings.getByRole("link", { name: "App Store listing" })).toHaveAttribute(
       "href",
       expect.stringMatching(/^https:\/\/apps\.apple\.com\//),
@@ -192,7 +192,11 @@ describe("/admin/stats against faked metric functions", () => {
       within(screen.getByTestId("metrics-section-needs-attention")).getByTestId(
         "attention-store-ratings",
       ),
-    ).toHaveTextContent("Android rating dropped ▼ 0.3 to 4.1; Android got a 1★ review");
+    ).toHaveTextContent(
+      "Android rating dropped ▼ 0.3 to 4.1; Android got a 1★ review" +
+        "iOS ratings have never been read" +
+        "macOS ratings have never been read",
+    );
 
     adminClient.current = fakeMetricsClient({
       metrics_store_ratings: { data: null, error: { code: "42501", message: "permission denied" } },

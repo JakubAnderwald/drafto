@@ -3,6 +3,13 @@ jest.mock("expo-secure-store", () => ({
   getItemAsync: jest.fn().mockResolvedValue(null),
   setItemAsync: jest.fn().mockResolvedValue(undefined),
   deleteItemAsync: jest.fn().mockResolvedValue(undefined),
+  getItem: jest.fn(() => null),
+  setItem: jest.fn(),
+}));
+
+// Mock expo-localization: an English device. A test sets another with mockReturnValue.
+jest.mock("expo-localization", () => ({
+  useLocales: jest.fn(() => [{ languageTag: "en-US" }]),
 }));
 
 // Mock expo-haptics

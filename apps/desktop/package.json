@@ -1,6 +1,6 @@
 {
   "name": "@drafto/desktop",
-  "version": "0.6.3",
+  "version": "0.8.0",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -14,6 +14,7 @@
     "release:beta": "bundle exec fastlane mac beta",
     "release:production": "bundle exec fastlane mac production",
     "release:promote": "bundle exec fastlane mac promote",
+    "release:texts": "bundle exec fastlane mac store_texts",
     "release:status": "bundle exec fastlane mac release_status",
     "release:phased": "bundle exec fastlane mac phased_release",
     "store:screenshots": "bash store/screenshots/generate-macos.sh",

@@ -1033,6 +1033,25 @@ describe("assertTrainStoreLane (the release train's exact allowlist)", () => {
     assert.throws(() => ok(cwd, line), re, `${cwd}: ${line}`);
   const APPLE = "require_tag:true submit:true automatic_release:true phased_release:true";
 
+  it("pins the store texts to one sha256, once and in order", () => {
+    const sha = "a".repeat(64);
+    const android = "release:promote:android version_code:95 rollout:0.2 require_tag:true";
+    for (const [cwd, line] of [
+      ["apps/mobile", `${android} texts:${"a".repeat(63)}`],
+      ["apps/mobile", `${android} texts:${"A".repeat(64)}`],
+      ["apps/mobile", `${android} texts:../../x`],
+      ["apps/mobile", `${android} dry_run:true texts:${sha}`],
+      ["apps/mobile", `${android} texts:${sha} texts:${sha}`],
+      ["apps/mobile", `release:texts:ios texts:${sha}`],
+      ["apps/mobile", "release:texts:android version_code:95"],
+      ["apps/mobile", "release:texts"],
+      ["apps/desktop", "release:texts:ios"],
+      ["apps/desktop", `release:status version:0.6.0 texts:${sha}`],
+    ]) {
+      refused(cwd, line);
+    }
+  });
+
   it("allows exactly the train's lanes", () => {
     const allowed = [
       ["apps/mobile", `release:promote:ios build_number:92 ${APPLE}`],
@@ -1046,6 +1065,19 @@ describe("assertTrainStoreLane (the release train's exact allowlist)", () => {
       ["apps/mobile", "release:rollout:android version_code:95 rollout:1.0"],
       ["apps/mobile", "release:rollout:android version_code:95 rollout:0.05"],
       ["apps/mobile", "release:halt:android version_code:95"],
+      ["apps/mobile", `release:promote:ios build_number:92 ${APPLE} texts:${"a".repeat(64)}`],
+      [
+        "apps/mobile",
+        `release:promote:android version_code:95 rollout:0.2 require_tag:true texts:${"a".repeat(64)}`,
+      ],
+      [
+        "apps/mobile",
+        `release:promote:android version_code:95 rollout:0.2 require_tag:true texts:${"a".repeat(64)} dry_run:true`,
+      ],
+      ["apps/desktop", `release:promote build_number:112 ${APPLE} texts:${"a".repeat(64)}`],
+      ["apps/mobile", "release:texts:ios"],
+      ["apps/mobile", "release:texts:android"],
+      ["apps/desktop", "release:texts"],
       ["apps/mobile", "release:status:android"],
       ["apps/mobile", "release:status:ios version:1.8.0"],
       ["apps/mobile", "release:phased:ios action:pause version:1.8.0"],

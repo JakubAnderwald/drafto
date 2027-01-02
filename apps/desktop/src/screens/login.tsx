@@ -1,7 +1,6 @@
 import { useState, useMemo } from "react";
 import { Text, View, Pressable, StyleSheet } from "react-native";
 import {
-  ACCOUNT_DELETED_MESSAGE,
   describeAuthError,
   hasFieldErrors,
   validateCredentials,
@@ -10,6 +9,7 @@ import {
 
 import { clearAccountDeletedNotice, useAccountDeletedNotice } from "@/lib/account-deleted-notice";
 import { useAccessibilityAnnouncement } from "@/hooks/use-accessibility-announcement";
+import { useTranslation } from "@/hooks/use-translation";
 import { supabase } from "@/lib/supabase";
 import { useTheme } from "@/providers/theme-provider";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
@@ -25,6 +25,8 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: LoginScreenProps) {
+  const i18n = useTranslation();
+  const { t } = i18n;
   const { semantic } = useTheme();
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   const [email, setEmail] = useState("");
@@ -57,7 +59,7 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
     setSubmitAttempt((attempt) => attempt + 1);
     clearAccountDeletedNotice();
     // A malformed address is refused here, before any request (PrimeTestLab 11035 M-02).
-    const validation = validateCredentials({ email, password }, "login");
+    const validation = validateCredentials({ email, password }, "login", i18n);
     setFieldErrors(validation);
     if (hasFieldErrors(validation)) {
       setError(null);
@@ -74,7 +76,7 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
       });
 
       if (signInError) {
-        const copy = describeAuthError(signInError);
+        const copy = describeAuthError(signInError, i18n);
         if (copy.field) setFieldErrors({ [copy.field]: copy.message });
         else setError(copy.message);
       }
@@ -86,8 +88,8 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Log In</Text>
-      <Text style={styles.subtitle}>Sign in to your Drafto account</Text>
+      <Text style={styles.title}>{t("auth.loginTitle")}</Text>
+      <Text style={styles.subtitle}>{t("native.auth.loginSubtitle")}</Text>
 
       {accountDeleted && (
         <View
@@ -95,7 +97,7 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
           accessibilityRole="alert"
           testID="account-deleted-notice"
         >
-          <Text style={styles.successText}>{ACCOUNT_DELETED_MESSAGE}</Text>
+          <Text style={styles.successText}>{t("auth.accountDeleted")}</Text>
         </View>
       )}
 
@@ -109,8 +111,8 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
         <View style={styles.field}>
           <Input
             testID="email-input"
-            label="Email"
-            placeholder="you@example.com"
+            label={t("auth.email")}
+            placeholder={t("auth.emailPlaceholder")}
             value={email}
             onChangeText={handleEmailChange}
             errorText={fieldErrors.email}
@@ -126,8 +128,8 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
         <View style={styles.field}>
           <PasswordInput
             testID="password-input"
-            label="Password"
-            placeholder="Your password"
+            label={t("auth.password")}
+            placeholder={t("native.auth.passwordPlaceholder")}
             value={password}
             onChangeText={handlePasswordChange}
             errorText={fieldErrors.password}
@@ -141,7 +143,13 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
           />
         </View>
 
-        <Button title="Log in" onPress={handleLogin} loading={loading} fullWidth size="lg" />
+        <Button
+          title={t("auth.login")}
+          onPress={handleLogin}
+          loading={loading}
+          fullWidth
+          size="lg"
+        />
       </View>
 
       <OAuthButtons onError={handleOAuthError} />
@@ -149,7 +157,7 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
       <View style={styles.footer}>
         <Pressable onPress={onNavigateToSignup} disabled={!onNavigateToSignup}>
           <Text style={styles.footerText}>
-            Don&apos;t have an account? <Text style={styles.link}>Sign up</Text>
+            {t("auth.noAccount")} <Text style={styles.link}>{t("auth.signup")}</Text>
           </Text>
         </Pressable>
         <Pressable
@@ -158,7 +166,7 @@ export function LoginScreen({ onNavigateToSignup, onNavigateToForgotPassword }: 
           style={styles.forgotPassword}
           testID="forgot-password-link"
         >
-          <Text style={styles.link}>Forgot your password?</Text>
+          <Text style={styles.link}>{t("auth.forgotLink")}</Text>
         </Pressable>
       </View>
     </View>

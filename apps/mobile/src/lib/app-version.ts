@@ -2,13 +2,13 @@ import Constants from "expo-constants";
 
 /**
  * "1.7.0 (82)": the marketing version, plus the build number when there is one.
- * "Unknown" when the version can't be read.
+ * Null when the version can't be read.
  */
 export function formatAppVersion(
   version: string | null | undefined,
   buildNumber: string | null | undefined,
-): string {
-  if (!version) return "Unknown";
+): string | null {
+  if (!version) return null;
   return buildNumber ? `${version} (${buildNumber})` : version;
 }
 
@@ -18,6 +18,6 @@ export function formatAppVersion(
  * `CFBundleVersion`, which expo-constants reads only on iOS; on Android it exposes no
  * `versionCode`, so Android shows the version alone.
  */
-export function getAppVersionLabel(): string {
+export function getAppVersionLabel(): string | null {
   return formatAppVersion(Constants.expoConfig?.version, Constants.platform?.ios?.buildNumber);
 }

@@ -5,6 +5,8 @@
 
 # shellcheck source=../../lib/testflight-notes.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../../lib/testflight-notes.sh"
+# shellcheck source=../../lib/app-language.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../../lib/app-language.sh"
 
 # preflight_testflight_pages — a preflight step (uses the caller's pf). A new build's first
 # launch stops at TestFlight's pages ("What to Test", then "Share feedback"): Drafto has no
@@ -17,6 +19,11 @@ preflight_testflight_pages() {
   else
     pf fail "TestFlight's first-launch pages were dismissed, but Drafto still has no window"
   fi
+}
+
+# preflight_english — a preflight step (uses the caller's pf). The lookups below use English labels.
+preflight_english() {
+  drafto_is_english || pf fail "$DRAFTO_ENGLISH_HINT"
 }
 
 on_login_screen() { ax_has desc "Log in"; }
@@ -127,8 +134,8 @@ cancel_sign_out() {
 # sign_out_confirm_copy — which message the open confirmation shows: synced,
 # unsynced ("N changes haven't synced and will be lost."), unknown (the count
 # failed) or unread. The texts come from describeSignOut in
-# packages/shared/src/account/sign-out-copy.ts (the unsynced wording there, the
-# others from the SIGN_OUT_* constants in packages/shared/src/constants.ts);
+# packages/shared/src/account/sign-out-copy.ts, in the wording of the common.signOut*
+# keys of packages/shared/src/i18n/messages/en/common.ts;
 # packages/shared/__tests__/sign-out-copy.test.ts pins the unsynced pattern.
 # Only text inside the confirmation counts: the AX dump covers every window, so
 # the texts are those under the confirm button's nearest sheet or dialog-window
@@ -188,7 +195,7 @@ confirm_sign_out() {
   fi
   SIGN_OUT_COPY=$(sign_out_confirm_copy)
   el=$(sign_out_confirm_button)
-  # "Sign out anyway" (SIGN_OUT_ANYWAY_LABEL) is the confirm label only of the unsynced copy
+  # "Sign out anyway" (common.signOutAnyway) is the confirm label only of the unsynced copy
   # (describeSignOut), so it decides over the copy read above: the OCR fallback reads the whole
   # window and could take a note's "Everything is synced" for the dialog's copy.
   if jq -e '.title == "Sign out anyway" or .desc == "Sign out anyway"' <<< "$el" > /dev/null 2>&1; then

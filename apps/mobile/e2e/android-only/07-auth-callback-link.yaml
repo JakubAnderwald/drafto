@@ -31,7 +31,7 @@ appId: eu.drafto.mobile
     visible: "Apple Sign-In failed. Please try again."
     timeout: 15000
 - assertNotVisible: "Callback E2E text"
-- assertNotVisible: "Unmatched Route"
+- assertNotVisible: "Unmatched Route|Page not found"
 - assertVisible: "Sign in to your Drafto account"
 
 # --- Test: tokens on the link sign no one in ---
@@ -40,7 +40,7 @@ appId: eu.drafto.mobile
 - extendedWaitUntil:
     visible: "Apple Sign-In failed. Please try again."
     timeout: 15000
-- assertNotVisible: "Unmatched Route"
+- assertNotVisible: "Unmatched Route|Page not found"
 - assertNotVisible: "Notebooks"
 
 # --- Test: a cold start from the link lands on login, with the error ---
@@ -52,7 +52,7 @@ appId: eu.drafto.mobile
 - extendedWaitUntil:
     visible: "Apple Sign-In failed. Please try again."
     timeout: 60000
-- assertNotVisible: "Unmatched Route"
+- assertNotVisible: "Unmatched Route|Page not found"
 - assertVisible: "Sign in to your Drafto account"
 
 # --- Test: a cancel on Apple's page stays silent ---
@@ -61,5 +61,5 @@ appId: eu.drafto.mobile
 - extendedWaitUntil:
     visible: "Sign in to your Drafto account"
     timeout: 60000
-- assertNotVisible: "Unmatched Route"
+- assertNotVisible: "Unmatched Route|Page not found"
 - assertNotVisible: "Apple Sign-In failed. Please try again."

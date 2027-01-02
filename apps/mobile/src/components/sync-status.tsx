@@ -2,29 +2,31 @@ import { useEffect, useMemo, useState } from "react";
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 
+import { dateLocale } from "@drafto/shared";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
+
+import { useTranslation } from "@/hooks/use-translation";
 import { useDatabase } from "@/providers/database-provider";
 import { useTheme } from "@/providers/theme-provider";
 import { useNetworkStatus } from "@/hooks/use-network-status";
 import { colors, fontSizes, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-function formatLastSynced(date: Date | null): string {
-  if (!date) return "Never";
+function formatLastSynced(date: Date | null, i18n: NativeTranslator): string {
+  if (!date) return i18n.t("native.sync.never");
 
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffSec = Math.floor(diffMs / 1000);
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
 
-  if (diffSec < 10) return "Just now";
-  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 10) return i18n.t("native.sync.justNow");
+  if (diffSec < 60) return i18n.t("native.sync.secondsAgo", { count: diffSec });
 
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 60) return i18n.t("time.minutesAgo", { count: diffMin });
 
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}h ago`;
+  if (diffHour < 24) return i18n.t("time.hoursAgo", { count: diffHour });
 
-  return date.toLocaleDateString();
+  return date.toLocaleDateString(dateLocale(i18n.locale));
 }
 
 /** How often "Last synced: …" is recomputed while the status is on screen. */
@@ -51,6 +53,8 @@ export function SyncStatus() {
   } = useDatabase();
   const { isConnected } = useNetworkStatus();
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   useTick(LAST_SYNCED_TICK_MS);
 
@@ -74,16 +78,16 @@ export function SyncStatus() {
         : colors.success;
 
   const statusText = isSyncing
-    ? "Syncing..."
+    ? t("native.sync.syncing")
     : !isConnected
-      ? "Offline"
+      ? t("native.sync.offline")
       : hasSyncError
         ? isContentFull
-          ? "Notes full"
-          : "Sync failed"
+          ? t("native.sync.notesFull")
+          : t("native.sync.failed")
         : hasPendingChanges
-          ? `${pendingChangesCount} pending ${pendingChangesCount === 1 ? "change" : "changes"}`
-          : "All synced";
+          ? t("native.sync.pending", { count: pendingChangesCount })
+          : t("native.sync.done");
 
   return (
     <Pressable
@@ -96,8 +100,8 @@ export function SyncStatus() {
       accessibilityRole="button"
       // The label replaces the row's text for VoiceOver, so it has to carry the
       // state itself (as desktop's hint does); "Sync status" alone hid it.
-      accessibilityLabel={`Sync status: ${statusText}`}
-      accessibilityHint={isConnected && !isSyncing ? "Double tap to sync now" : undefined}
+      accessibilityLabel={t("native.sync.statusLabel", { status: statusText })}
+      accessibilityHint={isConnected && !isSyncing ? t("native.sync.hint") : undefined}
     >
       <View style={[styles.indicator, { backgroundColor: statusColor }]}>
         {isSyncing ? (
@@ -114,7 +118,9 @@ export function SyncStatus() {
       </View>
       <View style={styles.details}>
         <Text style={styles.statusText}>{statusText}</Text>
-        <Text style={styles.lastSynced}>Last synced: {formatLastSynced(lastSyncedAt)}</Text>
+        <Text style={styles.lastSynced}>
+          {t("native.sync.last", { time: formatLastSynced(lastSyncedAt, i18n) })}
+        </Text>
       </View>
       {isConnected && !isSyncing && (
         <Ionicons name="refresh-outline" size={18} color={semantic.fgSubtle} />

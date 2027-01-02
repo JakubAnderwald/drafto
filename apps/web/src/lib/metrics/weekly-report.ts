@@ -16,7 +16,11 @@ import type {
   PlatformLimitRow,
   StoreRatingRow,
 } from "@/lib/metrics/rpc-schemas";
-import { storeRatingAttentionLine, storeRatingViews } from "@/lib/metrics/store-ratings";
+import {
+  storeRatingAttentionLine,
+  storeRatingProblemLine,
+  storeRatingViews,
+} from "@/lib/metrics/store-ratings";
 import type { MetricResult, ProductMetrics } from "@/lib/metrics/types";
 
 /**
@@ -108,7 +112,10 @@ export interface WeeklyReport {
     /** Emptied notes in the window beyond those listed. */
     moreEmptiedNotes: number;
     limits: LimitLine[];
-    /** "iOS rating dropped ▼ 0.3 to 4.2", "iOS got a 1★ review" (ADR 0118). */
+    /**
+     * "iOS rating dropped ▼ 0.3 to 4.2", "iOS got a 1★ review" (ADR 0118), then "Android
+     * ratings not updated since 2026-12-20 18:20 UTC" (ADR 0133).
+     */
     storeRatings: string[];
     /** A stale readout, and every check that couldn't run. */
     notes: string[];
@@ -313,7 +320,10 @@ export function buildWeeklyReport(
       })),
       moreEmptiedNotes: Math.max(0, attention.emptiedNotes.length - MAX_EMPTIED_NOTES_LISTED),
       limits: flagged,
-      storeRatings: storeRatingAttentionLines(attention.storeRatings),
+      storeRatings: [
+        ...storeRatingAttentionLines(attention.storeRatings),
+        ...attention.storeRatingProblems.map(storeRatingProblemLine),
+      ],
       notes: attentionNotes,
     },
     headlines: [

@@ -363,6 +363,54 @@ describe("send always sets sender to OAuth user", () => {
   });
 });
 
+describe("send: escalation emails", () => {
+  const sendHandler = {
+    match: (url, init) => url.endsWith("/messages") && init.method === "POST",
+    response: () => jsonResponse(200, { data: { messageId: "M-1" } }),
+  };
+  const sentPayload = () =>
+    JSON.parse(calls.find((c) => sendHandler.match(c.url, c.init)).init.body);
+
+  it("adds the runner's code and full message only to an escalation subject", async () => {
+    const messageFile = path.join(TMP_DIR, "message.txt");
+    await fs.writeFile(messageFile, "the whole message");
+    process.env.DRAFTO_ESCALATION_CODE = "0123456789abcdef";
+    process.env.DRAFTO_ESCALATION_MESSAGE_FILE = messageFile;
+    process.env.DRAFTO_ESCALATION_TO = "admin@example.com";
+    try {
+      cli._setFetchForTests(makeFetch([tokenHandler, sendHandler]));
+      const to = "admin@example.com";
+      await cli.sendFresh({
+        to,
+        subject: "[Drafto Support] NeedsHuman: Hi",
+        bodyFile: BODY_FILE,
+      });
+      assert.equal(sentPayload().subject, "[Drafto Support] NeedsHuman: Hi [ref:0123456789abcdef]");
+      assert.match(sentPayload().content, /hello body\n\nMessage:\nthe whole message\n$/);
+
+      calls = [];
+      await cli.sendFresh({ to, subject: "Other notice", bodyFile: BODY_FILE });
+      assert.equal(sentPayload().subject, "Other notice");
+      assert.equal(sentPayload().content, "hello body");
+
+      calls = [];
+      await assert.rejects(
+        cli.sendFresh({
+          to: "customer@example.com",
+          subject: "[Drafto Support] NeedsHuman: Hi",
+          bodyFile: BODY_FILE,
+        }),
+        /only go to the configured admin/,
+      );
+      assert.equal(calls.length, 0);
+    } finally {
+      delete process.env.DRAFTO_ESCALATION_CODE;
+      delete process.env.DRAFTO_ESCALATION_MESSAGE_FILE;
+      delete process.env.DRAFTO_ESCALATION_TO;
+    }
+  });
+});
+
 describe("OAuth refresh on 401", () => {
   it("retries exactly once after invalidating the token", async () => {
     let labelGetCalls = 0;
@@ -794,6 +842,93 @@ describe("getThread", () => {
     cli._setFetchForTests(makeFetch([]));
     await assert.rejects(() => cli.getThread(""), /threadId required/);
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("getContent", () => {
+  it("fetches the folder-scoped /content path and returns wrapped plain text", async () => {
+    cli._setFetchForTests(
+      makeFetch([
+        tokenHandler,
+        {
+          match: (url) => url.includes("/folders/INBOX-1/messages/M1/content"),
+          response: jsonResponse(200, {
+            data: {
+              messageId: "M1",
+              content: "<div><p>Full body</p><p>Second line &amp; more</p></div>",
+            },
+          }),
+        },
+      ]),
+    );
+    const out = await cli.getContent("INBOX-1", "M1");
+    assert.equal(out, "<email>Full body\n\nSecond line & more</email>");
+  });
+
+  it("requires both folderId and messageId", async () => {
+    cli._setFetchForTests(makeFetch([]));
+    await assert.rejects(() => cli.getContent("", "M1"), /folderId required/);
+    await assert.rejects(() => cli.getContent("F1", ""), /messageId required/);
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("getThreadWithContent", () => {
+  function threadFetch(messages, contentFor) {
+    return makeFetch([
+      tokenHandler,
+      {
+        match: (url) => url.includes("/messages/view") && url.includes("threadId=THREAD-7"),
+        response: jsonResponse(200, { data: messages }),
+      },
+      {
+        match: (url) => url.includes("/content"),
+        response: (url) => {
+          const id = url.match(/messages\/([^/]+)\/content/u)[1];
+          const body = contentFor(id);
+          return body === null
+            ? jsonResponse(500, { data: { errorCode: "INTERNAL" } })
+            : jsonResponse(200, { data: { content: body } });
+        },
+      },
+    ]);
+  }
+
+  it("sorts oldest-first, adds full bodies, and contentError for a body it can't fetch", async () => {
+    cli._setFetchForTests(
+      threadFetch(
+        [
+          { messageId: "M2", folderId: "INBOX-1", receivedTime: "2000", summary: "reply" },
+          { messageId: "M1", folderId: "INBOX-1", receivedTime: "1000", summary: "Hi, one sm" },
+        ],
+        (id) => (id === "M1" ? "Hi, one small idea for Drafto." : null),
+      ),
+    );
+    const out = await cli.getThreadWithContent("THREAD-7");
+    assert.deepEqual(
+      out.map((m) => m.messageId),
+      ["M1", "M2"],
+    );
+    assert.equal(out[0].content, "<email>Hi, one small idea for Drafto.</email>");
+    assert.equal(out[0].summary, "Hi, one sm");
+    assert.equal(out[1].content, undefined);
+    assert.match(out[1].contentError, /500/);
+  });
+
+  it("fetches bodies for only the newest CONTENT_MESSAGE_LIMIT messages", async () => {
+    const messages = Array.from({ length: 8 }, (_, i) => ({
+      messageId: `M${i}`,
+      folderId: "INBOX-1",
+      receivedTime: String(1000 + i),
+      summary: `s${i}`,
+    })).reverse();
+    cli._setFetchForTests(threadFetch(messages, (id) => `body ${id}`));
+    const out = await cli.getThreadWithContent("THREAD-7");
+    const limit = cli.CONTENT_MESSAGE_LIMIT;
+    assert.equal(out.filter((m) => m.content).length, limit);
+    assert.equal(out[0].content, undefined);
+    assert.equal(out.at(-1).content, "<email>body M7</email>");
+    assert.equal(calls.filter((c) => c.url.includes("/content")).length, limit);
   });
 });
 

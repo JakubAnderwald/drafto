@@ -5,6 +5,8 @@ This directory contains App Store (iOS) and Google Play Store (Android) metadata
 ## Files
 
 - `en-US.json` — English (US) store listing metadata
+- `pl-PL.json` — Polish store listing metadata, with links to the Polish public pages. App Store
+  Connect calls the language "Polish" (`pl`), Play Console "Polish – pl-PL"
 - `privacy-policy.md` — Privacy policy (source of truth, also served at drafto.eu/privacy)
 
 ## App Store (iOS) — App Store Connect
@@ -23,14 +25,14 @@ This directory contains App Store (iOS) and Google Play Store (Android) metadata
 
 ## Google Play Store — Play Console
 
-| Field              | Value                     |
-| ------------------ | ------------------------- |
-| App Name           | Drafto                    |
-| Short Description  | Notes, offline & synced   |
-| Category           | Productivity              |
-| Content Rating     | Everyone                  |
-| Price              | Free                      |
-| Privacy Policy URL | https://drafto.eu/privacy |
+| Field              | Value                                                 |
+| ------------------ | ----------------------------------------------------- |
+| App Name           | Drafto                                                |
+| Short Description  | Notes, offline & synced (the `subtitle` in each file) |
+| Category           | Productivity                                          |
+| Content Rating     | Everyone                                              |
+| Price              | Free                                                  |
+| Privacy Policy URL | https://drafto.eu/privacy                             |
 
 ## Screenshots
 

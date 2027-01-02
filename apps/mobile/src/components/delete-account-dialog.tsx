@@ -7,6 +7,7 @@ import {
   type AccountDeletionResult,
 } from "@drafto/shared";
 
+import { useTranslation } from "@/hooks/use-translation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ModalOverlay } from "@/components/ui/modal-overlay";
@@ -22,8 +23,6 @@ export interface DeleteAccountDialogProps {
   onConfirm: () => Promise<AccountDeletionResult>;
 }
 
-const CONFIRM_PROMPT = `Type ${ACCOUNT_DELETE_CONFIRMATION} to confirm`;
-
 /**
  * Type-to-confirm dialog for permanent account deletion. The destructive button
  * stays disabled until the exact confirmation word is entered, and while a
@@ -31,6 +30,9 @@ const CONFIRM_PROMPT = `Type ${ACCOUNT_DELETE_CONFIRMATION} to confirm`;
  */
 export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAccountDialogProps) {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
+  const confirmPrompt = t("account.deleteTypeToConfirm", { word: ACCOUNT_DELETE_CONFIRMATION });
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // Deleting an Apple-linked account asks Apple to confirm first, so its tokens can be revoked:
   // the native sheet on iOS, Apple's page in the browser on Android.
@@ -87,7 +89,7 @@ export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAcco
 
     pendingRef.current = false;
     setPending(false);
-    setError(describeAccountDeletionFailure(result));
+    setError(describeAccountDeletionFailure(result, i18n));
   };
 
   return (
@@ -109,7 +111,7 @@ export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAcco
         <View
           style={styles.card}
           accessibilityViewIsModal
-          accessibilityLabel="Delete account confirmation"
+          accessibilityLabel={t("native.deleteAccount.label")}
         >
           {/* The text scrolls and the buttons stay pinned, so both actions remain reachable on a
               small screen, with large text, or with the keyboard open. */}
@@ -120,21 +122,18 @@ export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAcco
             testID="delete-account-scroll"
           >
             <Text ref={titleRef} style={styles.title} accessibilityRole="header">
-              Delete account?
+              {t("native.deleteAccount.title")}
             </Text>
-            <Text style={styles.warning}>
-              This permanently deletes your Drafto account and all of your notebooks, notes and
-              attachments. This cannot be undone.
-            </Text>
+            <Text style={styles.warning}>{t("account.deleteWarning")}</Text>
             {appleConfirmation ? (
               <Text style={styles.warning} testID="delete-account-apple-notice">
-                {appleDeletionNotice(appleConfirmation)}
+                {appleDeletionNotice(appleConfirmation, i18n)}
               </Text>
             ) : null}
 
             <Input
-              label={CONFIRM_PROMPT}
-              accessibilityLabel={CONFIRM_PROMPT}
+              label={confirmPrompt}
+              accessibilityLabel={confirmPrompt}
               value={confirmation}
               onChangeText={setConfirmation}
               placeholder={ACCOUNT_DELETE_CONFIRMATION}
@@ -159,7 +158,7 @@ export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAcco
 
           <View style={styles.actions}>
             <Button
-              title="Cancel"
+              title={t("common.cancel")}
               variant="secondary"
               onPress={handleCancel}
               disabled={pending}
@@ -167,7 +166,7 @@ export function DeleteAccountDialog({ visible, onCancel, onConfirm }: DeleteAcco
               testID="delete-account-cancel"
             />
             <Button
-              title="Delete account"
+              title={t("account.deleteTitle")}
               variant="danger"
               onPress={handleConfirm}
               disabled={!canConfirm}

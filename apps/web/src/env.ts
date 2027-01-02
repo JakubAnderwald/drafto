@@ -43,7 +43,13 @@ export const env = createEnv({
     NEXT_PUBLIC_SENTRY_ENVIRONMENT: z.string().optional(),
     NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   },
+  // Readable from server and client code alike. Next.js sets NODE_ENV for `next dev`, `next
+  // build` and `next start`, and Vitest sets "test".
+  shared: {
+    NODE_ENV: z.enum(["development", "test", "production"]),
+  },
   runtimeEnv: {
+    NODE_ENV: process.env.NODE_ENV,
     CRON_SECRET: process.env.CRON_SECRET,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
     SENTRY_AUTH_TOKEN: process.env.SENTRY_AUTH_TOKEN,

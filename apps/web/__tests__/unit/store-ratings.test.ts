@@ -3,9 +3,11 @@ import type { StoreRatingRow } from "@/lib/metrics/rpc-schemas";
 import {
   PLAY_CONSOLE_URL,
   storeRatingAttentionLine,
+  storeRatingProblemLine,
+  storeRatingProblems,
   storeRatingViews,
 } from "@/lib/metrics/store-ratings";
-import { APP_STORE_URL, GOOGLE_PLAY_PUBLIC, GOOGLE_PLAY_URL } from "@/lib/store-links";
+import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/store-links";
 
 const row = (
   store: StoreRatingRow["store"],
@@ -107,24 +109,25 @@ describe("storeRatingViews (ADR 0118)", () => {
       sourceHref: APP_STORE_URL,
       sourceLabel: "Mac App Store listing",
     });
-    // While the Android app isn't public, its listing would 404: link the Play Console.
-    expect(GOOGLE_PLAY_PUBLIC).toBe(false);
-    expect(android).toMatchObject({ sourceHref: PLAY_CONSOLE_URL, sourceLabel: "Play Console" });
-    expect(PLAY_CONSOLE_URL).toBe("https://play.google.com/console");
+    expect(android).toMatchObject({
+      sourceHref: GOOGLE_PLAY_URL,
+      sourceLabel: "Google Play listing",
+    });
   });
 
-  it("links the Google Play listing once the app is public", async () => {
+  it("links the Play Console while the Android app isn't public, as its listing would 404", async () => {
     vi.resetModules();
     vi.doMock("@/lib/store-links", () => ({
       APP_STORE_URL,
       GOOGLE_PLAY_URL,
-      GOOGLE_PLAY_PUBLIC: true,
+      GOOGLE_PLAY_PUBLIC: false,
     }));
     const { storeRatingViews: views } = await import("@/lib/metrics/store-ratings");
     expect(views([])[1]).toMatchObject({
-      sourceHref: GOOGLE_PLAY_URL,
-      sourceLabel: "Google Play listing",
+      sourceHref: PLAY_CONSOLE_URL,
+      sourceLabel: "Play Console",
     });
+    expect(PLAY_CONSOLE_URL).toBe("https://play.google.com/console");
   });
 });
 
@@ -147,5 +150,27 @@ describe("storeRatingAttentionLine", () => {
     const lowOnly = { ...both, rating_dropped: false };
     expect(storeRatingAttentionLine(view, lowOnly)).toBe("iOS got a 1★ review");
     expect(storeRatingAttentionLine(view, row("ios"))).toBe("");
+  });
+});
+
+describe("storeRatingProblems (ADR 0133)", () => {
+  it("says which stores are out of date, never read or uncounted, in store order", () => {
+    const problems = storeRatingProblems([
+      row("macos", { rating_count: null }),
+      row("ios", { stale: true, rating_count: null }),
+    ]);
+    expect(problems.map(storeRatingProblemLine)).toEqual([
+      "iOS ratings not updated since 2026-11-15 19:00 UTC",
+      "Android ratings have never been read",
+      "macOS rating count couldn't be read",
+    ]);
+  });
+
+  it("finds none in fresh readings, 0 ratings included, or before the job is set up", () => {
+    const unrated = { average_rating: null, rating_count: 0 };
+    expect(
+      storeRatingProblems([row("ios"), row("android", unrated), row("macos", unrated)]),
+    ).toEqual([]);
+    expect(storeRatingProblems([])).toEqual([]);
   });
 });

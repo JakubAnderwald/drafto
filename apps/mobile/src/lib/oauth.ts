@@ -7,14 +7,21 @@ import {
   statusCodes,
 } from "@react-native-google-signin/google-signin";
 import Constants from "expo-constants";
+import type { NativeTranslator } from "@drafto/shared/i18n/native";
 
 import {
-  APPLE_SIGN_IN_FAILED_MESSAGE,
+  APPLE_SIGN_IN_FAILED,
   AUTH_CALLBACK_URL,
   takeAuthCallback,
   withBrowserSignIn,
 } from "@/lib/auth-callback";
 import { supabase } from "@/lib/supabase";
+import { userMessageText } from "@/lib/user-message";
+
+/** `error` is ready to show, in the translator's language. Null for success and for a cancel. */
+export interface OAuthResult {
+  error: string | null;
+}
 
 const googleWebClientId = Constants.expoConfig?.extra?.googleWebClientId as string;
 
@@ -57,33 +64,36 @@ function nativeErrorDetails(err: unknown): { code: string | null; message: strin
  * can diagnose from a screenshot. Every message carries the native status code verbatim, because
  * the code is what distinguishes a device problem from a Cloud-Console misconfiguration.
  */
-export function describeGoogleSignInError(err: unknown): string {
+export function describeGoogleSignInError(err: unknown, { t }: NativeTranslator): string {
   const { code, message } = nativeErrorDetails(err);
 
   if (code === DEVELOPER_ERROR_CODE || message.includes("DEVELOPER_ERROR")) {
-    return (
-      `Google Sign-In failed (code ${code ?? DEVELOPER_ERROR_CODE}): this build is not registered ` +
-      `with Google. The Android OAuth client is missing, or its signing-certificate SHA-1 does not match.`
-    );
+    return t("native.auth.googleNotRegistered", { code: code ?? DEVELOPER_ERROR_CODE });
   }
 
   if (code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
-    return `Google Sign-In failed (code ${code}): Google Play services is unavailable or out of date on this device.`;
+    return t("native.auth.googleNoPlayServices", { code });
   }
 
   if (message === UNCONFIGURED_CLIENT_MESSAGE) {
-    const codeSuffix = code ? ` (code ${code})` : "";
-    return `Google Sign-In failed${codeSuffix}: the Google client was not configured. Restart the app and try again.`;
+    return code
+      ? t("native.auth.googleNotConfiguredCode", { code })
+      : t("native.auth.googleNotConfigured");
   }
 
-  if (code) {
-    return `Google Sign-In failed (code ${code}). Please try again.`;
-  }
-
-  return "Google Sign-In failed. Please try again.";
+  return code ? t("native.auth.googleFailedCode", { code }) : t("native.auth.googleFailed");
 }
 
-export async function signInWithGoogle(): Promise<{ error: string | null }> {
+/** Supabase's own words for a refused sign-in reach English readers only. */
+function refusedSignIn(
+  detail: string,
+  key: "native.auth.googleFailed" | "native.auth.appleFailed",
+  i18n: NativeTranslator,
+): OAuthResult {
+  return { error: userMessageText({ key, detail }, i18n) };
+}
+
+export async function signInWithGoogle(i18n: NativeTranslator): Promise<OAuthResult> {
   try {
     await GoogleSignin.hasPlayServices();
     const response = await GoogleSignin.signIn();
@@ -95,7 +105,7 @@ export async function signInWithGoogle(): Promise<{ error: string | null }> {
     }
 
     if (!response.data?.idToken) {
-      return { error: "Google Sign-In did not return an ID token." };
+      return { error: i18n.t("native.auth.googleNoToken") };
     }
 
     const { error } = await supabase.auth.signInWithIdToken({
@@ -104,7 +114,7 @@ export async function signInWithGoogle(): Promise<{ error: string | null }> {
     });
 
     if (error) {
-      return { error: error.message };
+      return refusedSignIn(error.message, "native.auth.googleFailed", i18n);
     }
 
     return { error: null };
@@ -120,7 +130,7 @@ export async function signInWithGoogle(): Promise<{ error: string | null }> {
     const { code, message } = nativeErrorDetails(err);
     console.warn("[oauth][google] sign-in failed", { code, message });
 
-    return { error: describeGoogleSignInError(err) };
+    return { error: describeGoogleSignInError(err, i18n) };
   }
 }
 
@@ -142,14 +152,14 @@ export async function signOutOfGoogle(): Promise<void> {
   }
 }
 
-export async function signInWithApple(): Promise<{ error: string | null }> {
+export async function signInWithApple(i18n: NativeTranslator): Promise<OAuthResult> {
   if (Platform.OS === "ios") {
-    return signInWithAppleNative();
+    return signInWithAppleNative(i18n);
   }
-  return signInWithAppleBrowser();
+  return signInWithAppleBrowser(i18n);
 }
 
-async function signInWithAppleNative(): Promise<{ error: string | null }> {
+async function signInWithAppleNative(i18n: NativeTranslator): Promise<OAuthResult> {
   try {
     const credential = await AppleAuthentication.signInAsync({
       requestedScopes: [
@@ -159,7 +169,7 @@ async function signInWithAppleNative(): Promise<{ error: string | null }> {
     });
 
     if (!credential.identityToken) {
-      return { error: "Apple Sign-In did not return an identity token." };
+      return { error: i18n.t("native.auth.appleNoToken") };
     }
 
     const { error } = await supabase.auth.signInWithIdToken({
@@ -168,7 +178,7 @@ async function signInWithAppleNative(): Promise<{ error: string | null }> {
     });
 
     if (error) {
-      return { error: error.message };
+      return refusedSignIn(error.message, "native.auth.appleFailed", i18n);
     }
 
     return { error: null };
@@ -176,11 +186,11 @@ async function signInWithAppleNative(): Promise<{ error: string | null }> {
     if ((err as { code?: string }).code === "ERR_REQUEST_CANCELED") {
       return { error: null };
     }
-    return { error: APPLE_SIGN_IN_FAILED_MESSAGE };
+    return { error: userMessageText(APPLE_SIGN_IN_FAILED, i18n) };
   }
 }
 
-async function signInWithAppleBrowser(): Promise<{ error: string | null }> {
+async function signInWithAppleBrowser(i18n: NativeTranslator): Promise<OAuthResult> {
   try {
     const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: "apple",
@@ -191,7 +201,12 @@ async function signInWithAppleBrowser(): Promise<{ error: string | null }> {
     });
 
     if (oauthError || !data.url) {
-      return { error: oauthError?.message ?? "Failed to start Apple Sign-In." };
+      return {
+        error: userMessageText(
+          { key: "native.auth.appleStartFailed", detail: oauthError?.message },
+          i18n,
+        ),
+      };
     }
 
     const authUrl = data.url;
@@ -208,9 +223,11 @@ async function signInWithAppleBrowser(): Promise<{ error: string | null }> {
 
       // The client runs PKCE (ADR-0045), so the callback carries a one-time `code`.
       // The router saw the same redirect; the code is exchanged once for both.
-      return (await takeAuthCallback(result.url)) ?? { error: APPLE_SIGN_IN_FAILED_MESSAGE };
+      const outcome = await takeAuthCallback(result.url);
+      const error = outcome ? outcome.error : APPLE_SIGN_IN_FAILED;
+      return { error: error && userMessageText(error, i18n) };
     });
   } catch {
-    return { error: APPLE_SIGN_IN_FAILED_MESSAGE };
+    return { error: userMessageText(APPLE_SIGN_IN_FAILED, i18n) };
   }
 }

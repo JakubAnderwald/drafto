@@ -13,7 +13,6 @@ import {
   runNext,
   createContext,
   recordDispatch,
-  recordStoreLane,
   bootstrap,
   retryTrain,
   resetTrain,
@@ -39,495 +38,31 @@ import {
 import {
   parseKnobs,
   markerFor,
-  releasedMarker,
   BODY_MARKER,
   trainFilesFromCommits,
 } from "../lib/release-train-decide.mjs";
 import { hermeticEnv } from "./helpers/hermetic-env.mjs";
+import {
+  MIN,
+  HOUR,
+  hex,
+  T0,
+  tempDir,
+  makeWorld,
+  depsFor,
+  ctxFor,
+  step,
+  settle,
+  bootState,
+  result,
+  record,
+  dispatched,
+  shippingWorld,
+  toReady,
+} from "./helpers/release-train-world.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI = resolve(HERE, "..", "lib", "release-train.mjs");
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const hex = (i) => i.toString(16).padStart(40, "0");
-const T0 = Date.parse("2026-11-28T12:00:00.000Z");
-
-// A temp dir removed when test <t> ends, passed or failed.
-function tempDir(t, prefix) {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(d, { recursive: true, force: true }));
-  return d;
-}
-
-function globRe(pattern) {
-  return new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
-}
-
-// ── The fake world ──────────────────────────────────────────────────────────
-
-function makeWorld() {
-  const w = {
-    now: T0,
-    history: [],
-    tags: new Map(),
-    tagOrder: [],
-    pushedTags: [],
-    issues: new Map(),
-    nextIssue: 900,
-    comments: new Map(),
-    nextComment: 1,
-    posted: [],
-    edits: [],
-    closed: [],
-    created: [],
-    board: new Map(),
-    columns: new Set([
-      "Backlog",
-      "Ready",
-      "Approved",
-      "On Beta",
-      "Releasing",
-      "Released",
-      "Blocked",
-    ]),
-    moves: [],
-    moveFails: new Set(),
-    labelsRemoved: [],
-    support: new Map(),
-    deployments: new Map(),
-    autoAssign: false,
-    prodSha: null,
-    promotes: [],
-    promoteResult: null,
-    ensureCalls: [],
-    vercelThrows: null,
-    bumpOpens: [],
-    bumpMerges: [],
-    bumpChecks: new Map(),
-    bumpOpenThrows: null,
-    bumpMergeThrows: null,
-    ci: "green",
-    alive: new Set(),
-    files: new Map(),
-    mtimes: new Map(),
-    killed: [],
-    fetches: 0,
-    saves: 0,
-    // Paths git reports absent at any ref (fileExists), and paths whose read
-    // fails like a git error (showFile).
-    deletedFiles: new Set(),
-    showFileThrows: new Set(),
-  };
-  w.commit = (c = {}) => {
-    const sha = c.sha ?? hex(w.history.length + 1);
-    w.history.push({
-      files: [],
-      body: "",
-      subject: "chore: something",
-      time: Math.floor((w.now - 3 * HOUR) / 1000),
-      versions: null,
-      ...c,
-      sha,
-    });
-    return sha;
-  };
-  w.base = w.commit({ versions: { mobile: "1.7.1", desktop: "0.5.1" }, subject: "base" });
-  w.head = () => w.history[w.history.length - 1].sha;
-  w.idx = (sha) => w.history.findIndex((c) => c.sha === sha);
-  w.range = (base, head) => {
-    const a = w.idx(base);
-    const b = w.idx(head);
-    if (a < 0 || b < 0) throw new Error(`unknown commit ${base} / ${head}`);
-    return w.history.slice(Math.min(a, b) + 1, Math.max(a, b) + 1);
-  };
-  w.tag = (name, sha) => {
-    w.tags.set(name, sha);
-    w.tagOrder.unshift(name);
-  };
-  w.addIssue = (n, { title = `issue ${n}`, labels = [], state = "OPEN", status = null } = {}) => {
-    w.issues.set(n, { number: n, title, body: "", state, labels: [...labels] });
-    if (status) w.board.set(n, { itemId: `I${n}`, status });
-  };
-  w.addCard = (n, title = `card ${n}`) => w.addIssue(n, { title, status: "On Beta" });
-  w.status = (n) => w.board.get(n)?.status ?? null;
-  w.drag = (n, status) => {
-    w.board.get(n).status = status;
-  };
-  w.commentsOn = (n) => w.comments.get(n) ?? [];
-  w.ownerComment = (n, body, assoc = "OWNER") => {
-    const list = w.comments.get(n) ?? [];
-    list.push({ id: w.nextComment++, body, authorAssociation: assoc });
-    w.comments.set(n, list);
-  };
-  return w;
-}
-
-function depsFor(w) {
-  const versionAt = (ref, app) => {
-    let v = null;
-    for (const c of w.history.slice(0, w.idx(ref) + 1)) if (c.versions?.[app]) v = c.versions[app];
-    return v;
-  };
-  return {
-    now: () => w.now,
-    repoRoot: "/repo",
-    repo: {
-      fetchMain: async () => {
-        w.fetches++;
-        w.onFetch?.(w.fetches);
-      },
-      fetchTags: async () => {},
-      revParse: async (ref) => (ref === "origin/main" ? w.head() : w.idx(ref) >= 0 ? ref : null),
-      commitTime: async (ref) => w.history[w.idx(ref === "origin/main" ? w.head() : ref)].time,
-      diffNames: async (base, head) =>
-        base === head ? [] : [...new Set(w.range(base, head).flatMap((c) => c.files))],
-      diffAddedNames: async (base, head, pathspec) =>
-        base === head
-          ? []
-          : [
-              ...new Set(
-                w.range(base, head).flatMap((c) => c.files.filter((f) => f.startsWith(pathspec))),
-              ),
-            ],
-      commits: async (base, head) =>
-        w
-          .range(base, head)
-          .reverse()
-          .map((c) => ({ sha: c.sha, body: `${c.subject}\n\n${c.body}`, files: c.files })),
-      revListSet: async (base, head) =>
-        new Set(base === head ? [] : w.range(base, head).map((c) => c.sha)),
-      subjects: async (base, head, paths) =>
-        base === head
-          ? []
-          : w
-              .range(base, head)
-              .filter((c) => c.files.some((f) => paths.some((p) => f.startsWith(p))))
-              .map((c) => c.subject),
-      revList: async (head, n) =>
-        w.history
-          .slice(0, w.idx(head) + 1)
-          .reverse()
-          .slice(0, n)
-          .map((c) => c.sha),
-      showFile: async (ref, file) => {
-        const at = ref === "origin/main" ? w.head() : ref;
-        if (w.showFileThrows.has(file)) throw new Error(`fatal: unable to read ${file} at ${at}`);
-        if (!file.endsWith("package.json")) {
-          // Any other file: its content as of the last commit touching it.
-          const c = w.history
-            .slice(0, w.idx(at) + 1)
-            .reverse()
-            .find((x) => x.files.includes(file));
-          if (!c) throw new Error(`fatal: path '${file}' does not exist in '${at}'`);
-          return c.contents?.[file] ?? `${file} as of ${c.sha}`;
-        }
-        const app = file.includes("mobile") ? "mobile" : "desktop";
-        return `{\n  "name": "@drafto/${app}",\n  "version": "${versionAt(at, app)}"\n}\n`;
-      },
-      fileExists: async (ref, file) => {
-        const at = ref === "origin/main" ? w.head() : ref;
-        if (w.deletedFiles.has(file)) return false;
-        return w.history.slice(0, w.idx(at) + 1).some((c) => c.files.includes(file));
-      },
-      tagsPointingAt: async (sha, pattern) =>
-        [...w.tags].filter(([t, s]) => s === sha && globRe(pattern).test(t)).map(([t]) => t),
-      tagsNewestFirst: async (pattern) => w.tagOrder.filter((t) => globRe(pattern).test(t)),
-      tagCommit: async (tag) => w.tags.get(tag) ?? null,
-      isAncestor: async (a, b) => w.idx(a) >= 0 && w.idx(a) <= w.idx(b),
-      // A linear history: the older of the two.
-      mergeBase: async (a, b) =>
-        w.idx(a) < 0 || w.idx(b) < 0 ? null : w.history[Math.min(w.idx(a), w.idx(b))].sha,
-      createTag: async (name, sha) => {
-        if (w.tags.has(name) && w.tags.get(name) !== sha) throw new Error(`tag ${name} elsewhere`);
-        w.tag(name, sha);
-        return true;
-      },
-      pushTags: async (names) => {
-        w.pushedTags.push(...names);
-      },
-    },
-    github: {
-      openIssuesWithLabel: async (label) =>
-        [...w.issues.values()]
-          .filter((i) => i.state === "OPEN" && i.labels.includes(label))
-          .map((i) => ({ number: i.number, title: i.title })),
-      createIssue: async ({ title, body, labels, project }) => {
-        const n = w.nextIssue++;
-        w.issues.set(n, { number: n, title, body, state: "OPEN", labels: [...labels] });
-        if (project) w.board.set(n, { itemId: `I${n}`, status: "Backlog" });
-        w.created.push({ n, title, labels, project });
-        return n;
-      },
-      editBody: async (n, body) => {
-        // w.bodyThrows: that many body edits fail first (a GitHub API error).
-        if (w.bodyThrows > 0) {
-          w.bodyThrows--;
-          throw new Error(`HTTP 502 editing #${n}'s body`);
-        }
-        w.issues.get(n).body = body;
-        w.edits.push(n);
-      },
-      comment: async (n, body) => {
-        if (w.commentThrows?.has(n)) throw new Error(`HTTP 500 on #${n}`);
-        const list = w.comments.get(n) ?? [];
-        list.push({ id: w.nextComment++, body, authorAssociation: "OWNER" });
-        w.comments.set(n, list);
-        w.posted.push({ issue: n, body });
-      },
-      comments: async (n) => [...(w.comments.get(n) ?? [])],
-      issue: async (n) => {
-        const i = w.issues.get(n);
-        return i ? { number: n, title: i.title, state: i.state, labels: [...i.labels] } : null;
-      },
-      close: async (n) => {
-        w.issues.get(n).state = "CLOSED";
-        w.closed.push(n);
-      },
-      swapLabels: async (n, add, remove) => {
-        // One failed swap per issue listed (a GitHub API error).
-        if (w.labelThrows?.has(n)) {
-          w.labelThrows.delete(n);
-          throw new Error(`HTTP 502 editing #${n}`);
-        }
-        const i = w.issues.get(n);
-        i.labels = [...i.labels.filter((l) => !remove.includes(l) && l !== add), add];
-        (w.labelSwaps ??= []).push([n, add, [...remove]]);
-      },
-      removeLabel: async (n, label) => {
-        const i = w.issues.get(n);
-        i.labels = i.labels.filter((l) => l !== label);
-        w.labelsRemoved.push([n, label]);
-      },
-      supportIssues: async () => w.support,
-    },
-    board: {
-      itemsInStatus: async (status) =>
-        [...w.board]
-          .filter(([, it]) => it.status === status)
-          .map(([n, it]) => ({
-            itemId: it.itemId,
-            issueNumber: n,
-            title: w.issues.get(n)?.title ?? "",
-            labels: w.issues.get(n)?.labels ?? [],
-          })),
-      itemFor: async (n) => {
-        const it = w.board.get(n);
-        if (it) return { itemId: it.itemId, contentId: `C${n}`, status: it.status };
-        return w.issues.has(n) ? { itemId: null, contentId: `C${n}`, status: null } : null;
-      },
-      setStatus: async (itemId, status) => {
-        const n = Number(String(itemId).slice(1));
-        // One failed move per status listed (a board API error).
-        if (w.moveFails.has(status)) {
-          w.moveFails.delete(status);
-          throw new Error(`GraphQL: board unavailable (moving #${n} to ${status})`);
-        }
-        w.board.get(n).status = status;
-        w.moves.push([n, status]);
-      },
-      add: async (contentId) => {
-        const n = Number(String(contentId).slice(1));
-        w.board.set(n, { itemId: `I${n}`, status: null });
-        return `I${n}`;
-      },
-      hasStatus: async (name) => w.columns.has(name),
-    },
-    vercel: {
-      findProductionDeploymentForSha: async (sha) => {
-        if (w.vercelThrows) throw new Error(w.vercelThrows);
-        return w.deployments.get(sha) ?? null;
-      },
-      promote: async (id, { dryRun = false } = {}) => {
-        w.promotes.push({ id, dryRun });
-        const r = w.promoteResult ?? { ok: true, status: 201 };
-        if (r.ok && !dryRun) {
-          const dep = [...w.deployments.values()].find((d) => d.id === id);
-          w.prodSha = dep?.sha ?? w.prodSha;
-        }
-        return r;
-      },
-      ensureStaged: async ({ dryRun = false } = {}) => {
-        w.ensureCalls.push(dryRun);
-        if (!w.autoAssign) return { wasOn: false, isOn: false };
-        if (!dryRun) w.autoAssign = false;
-        return { wasOn: true, isOn: Boolean(dryRun) };
-      },
-      currentProductionSha: async () => w.prodSha,
-      currentProduction: async () => ({
-        sha: w.prodSha,
-        deploymentId: w.prodDeploymentId ?? "dpl_live",
-      }),
-      setAutoAssign: async (value) => {
-        (w.autoAssignSets ??= []).push(value);
-        w.autoAssign = value;
-        return { autoAssignCustomDomains: value };
-      },
-      getProject: async () => ({
-        autoAssignCustomDomains: w.autoAssign,
-        productionDeploymentId: "dpl_live",
-        productionSha: w.prodSha,
-      }),
-    },
-    version: {
-      openBumpPr: async (args) => {
-        w.bumpOpens.push(args);
-        if (w.bumpOpenThrows) throw new Error(w.bumpOpenThrows);
-        const title = `chore(release): ${Object.entries(args.bumps)
-          .map(([a, v]) => `${a} ${v}`)
-          .join(", ")}`;
-        if (args.dryRun) return { number: null, url: null, headSha: null, title, dryRun: true };
-        return {
-          number: 500 + w.bumpOpens.length,
-          headSha: hex(0xb000 + w.bumpOpens.length),
-          title,
-        };
-      },
-      checkBumpPr: async (pr) =>
-        w.bumpChecks.get(pr) ?? {
-          number: pr,
-          state: "OPEN",
-          ready: false,
-          requiredChecks: "pending",
-          checksDetail: "ci: pending",
-          openThreads: 0,
-          diffOk: true,
-          refsOk: true,
-          mergeable: null,
-          headSha: hex(0xb001),
-        },
-      mergeBumpPr: async (pr, headSha, { expect }) => {
-        w.bumpMerges.push({ pr, headSha, expect });
-        if (w.bumpMergeThrows) throw new Error(w.bumpMergeThrows);
-        const sha = w.commit({
-          subject: "chore(release): bump",
-          files: Object.keys(expect).map((a) => `apps/${a}/package.json`),
-          versions: expect,
-        });
-        return { number: pr, merged: true, mergeSha: sha, headSha, branchDeleted: true };
-      },
-    },
-    mainCi: async () => w.ci,
-    runner: {
-      livePid: () => w.runnerPid ?? null,
-      factoryPaused: async () => w.factoryPaused ?? true,
-    },
-    proc: {
-      isPidAlive: (pid) => w.alive.has(pid),
-      killGroup: async (pid) => {
-        w.killed.push(pid);
-        w.alive.delete(pid);
-      },
-      exists: (p) => w.files.has(p),
-      mtimeMs: (p) => w.mtimes.get(p) ?? null,
-      readText: (p) => w.files.get(p),
-      readTail: (p) => w.files.get(p),
-    },
-  };
-}
-
-function ctxFor(w, env = {}, { noRoot = false, opsOnly = false, skipRoots = [] } = {}) {
-  return createContext({
-    deps: depsFor(w),
-    knobs: parseKnobs({ FACTORY_TRAIN: "1", ...env }),
-    noRoot,
-    opsOnly,
-    skipRoots,
-    save: async () => {
-      w.saves++;
-    },
-    logDir: "/logs/release-train",
-  });
-}
-
-async function step(w, state, env = {}, opts = {}) {
-  const ctx = ctxFor(w, env, opts);
-  const action = await runNext(state, ctx);
-  return { action, logs: ctx.logs };
-}
-
-// Steps until something other than `continue` comes back.
-async function settle(w, state, env = {}, opts = {}) {
-  const dids = [];
-  for (let i = 0; i < 20; i++) {
-    const r = await step(w, state, env, opts);
-    if (r.action?.type !== "continue") return { ...r, dids };
-    dids.push(r.action.did);
-  }
-  throw new Error(`no settle: ${dids.join(" → ")}`);
-}
-
-function bootState(w) {
-  const s = emptyTrainState();
-  s.bootstrapped = true;
-  s.enabled = true;
-  s.lastProd = {
-    web: { sha: w.base, deploymentId: "dpl_old", at: null },
-    mobile: { version: "1.7.0", sha: w.base, iosBuild: 80, androidVersionCode: 88, at: null },
-    desktop: { version: "0.5.0", sha: w.base, macosBuild: 100, at: null },
-  };
-  return s;
-}
-
-const result = (obj) => `noise\nDRAFTO_RESULT ${JSON.stringify(obj)}\n`;
-
-// `log`: the lane's raw output instead of a DRAFTO_RESULT line (a refusal).
-async function record(w, state, { op, platform, rc = 0, res = null, log = null, id, env = {} }) {
-  const ctx = ctxFor(w, env);
-  const out = await recordStoreLane(state, ctx, {
-    op,
-    platform,
-    rc,
-    logText: log ?? (res ? result(res) : ""),
-    logPath: "/logs/x.log",
-    id,
-  });
-  return { ...out, logs: ctx.logs };
-}
-
-async function dispatched(w, state, lane, { pid, rc = null } = {}) {
-  const logPath = `/logs/release-train/beta-lane-${lane}-k.log`;
-  const out = {
-    dispatched: [{ id: lane, pid, logPath, exitPath: `${logPath}.exit` }],
-    failed: [],
-    skipped: [],
-  };
-  w.alive.add(pid);
-  w.mtimes.set(logPath, w.now);
-  await recordDispatch(state, ctxFor(w), { lane, output: out, sha: state.train.cutSha });
-  if (rc != null) w.files.set(`${logPath}.exit`, `${rc}\n`);
-  return logPath;
-}
-
-// A world with mobile + desktop + web changes, one card and one support fix.
-function shippingWorld() {
-  const w = makeWorld();
-  w.addCard(40, "feat card");
-  w.support.set(50, { title: "crash on open", state: "closed", stateReason: "completed" });
-  w.commit({
-    subject: "fix: crash on open",
-    body: "Fixes #50",
-    files: ["apps/mobile/src/a.ts"],
-  });
-  w.commit({ subject: "fix: card", files: ["apps/desktop/src/b.ts", "apps/web/src/c.ts"] });
-  return w;
-}
-
-// Drives a world to the ready state; returns the cut sha.
-async function toReady(w, state, env = {}) {
-  await settle(w, state, env);
-  assert.equal(state.train.state, "building");
-  const sha = state.train.cutSha;
-  w.deployments.set(sha, { id: "dpl_new", url: "drafto-new.vercel.app", state: "READY", sha });
-  await dispatched(w, state, "mobile", { pid: 111, rc: 0 });
-  await dispatched(w, state, "desktop", { pid: 222, rc: 0 });
-  w.tag("mobile@1.7.1+ios.92", sha);
-  w.tag("mobile@1.7.1+android.95", sha);
-  w.tag("desktop@0.5.1+112", sha);
-  await settle(w, state, env);
-  assert.equal(state.train.state, "ready");
-  return sha;
-}
-
 // ── Preconditions ───────────────────────────────────────────────────────────
 
 describe("next: preconditions", () => {
@@ -1406,6 +941,120 @@ describe("next: ready and the approval gates", () => {
     w.issues.get(900).labels.push("hosted-config-applied");
     await step(w, state);
     assert.equal(state.train.state, "releasing");
+  });
+
+  // A merged PR that changed <files>, then got the label.
+  function configPr(
+    w,
+    number,
+    {
+      files = ["supabase/config.toml"],
+      labels = ["hosted-config-applied"],
+      cutMatches = true,
+      changedAt = 1000,
+      labelledAt = 2000,
+    } = {},
+  ) {
+    const sha = w.commit({ files });
+    w.prs.set(sha, { number, headSha: `head${number}`, labels });
+    w.prHeads.set(number, { changedAt, cutMatches });
+    w.labelledAt.set(number, labelledAt);
+  }
+  const askedForConfig = (w) =>
+    w.posted.filter((p) => /config\.toml` changed: apply it/.test(p.body)).length;
+
+  it("releases without a second label when every config.toml PR already has hosted-config-applied", async () => {
+    const w = shippingWorld();
+    configPr(w, 41, { cutMatches: false }); // #42 changed the file again
+    configPr(w, 42);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41, 42]);
+    assert.equal(w.prReads, 2, "checked once per cut");
+    assert.match(w.issues.get(900).body, /already applied to both hosted projects .*#41, #42/);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action.did, "approved");
+    assert.equal(askedForConfig(w), 0);
+  });
+
+  for (const [name, setup] of [
+    [
+      "one of the PRs lacks the label",
+      (w) => {
+        configPr(w, 41, { labels: [] });
+        configPr(w, 42);
+      },
+    ],
+    ["the cut's file isn't the PR head's", (w) => configPr(w, 41, { cutMatches: false })],
+    ["the PR changed the file after it got the label", (w) => configPr(w, 41, { changedAt: 3000 })],
+    [
+      "a later PR changed only an email template",
+      (w) => {
+        configPr(w, 41);
+        configPr(w, 42, { files: ["supabase/templates/recovery.html"], labels: [] });
+      },
+    ],
+    [
+      "a commit has no PR",
+      (w) => {
+        configPr(w, 41);
+        w.commit({ files: ["supabase/config.toml"] });
+      },
+    ],
+  ]) {
+    it(`still asks for hosted-config-applied when ${name}`, async () => {
+      const w = shippingWorld();
+      setup(w);
+      const state = bootState(w);
+      await toReady(w, state);
+      assert.deepEqual(state.train.hostedConfigPrs, []);
+      w.drag(900, "Approved");
+      assert.equal((await step(w, state)).action, null);
+      assert.equal(state.train.state, "ready");
+      assert.ok(askedForConfig(w) > 0);
+    });
+  }
+
+  it("holds while the config.toml PRs can't be read, and releases once they can", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    w.prThrows = Infinity;
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.equal(state.train.hostedConfigPrs, null);
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    w.prThrows = 0;
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("holds when the label came off the PR between the cut and the drag", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    [...w.prs.values()][0].labels = [];
+    w.drag(900, "Approved");
+    assert.equal((await step(w, state)).action, null);
+    assert.equal(state.train.state, "ready");
+    assert.equal(askedForConfig(w), 1);
+    // The Release issue's own label still opens the gate.
+    w.issues.get(900).labels.push("hosted-config-applied");
+    assert.equal((await step(w, state)).action.did, "approved");
+  });
+
+  it("checks the PRs again after a re-cut", async () => {
+    const w = shippingWorld();
+    configPr(w, 41);
+    const state = bootState(w);
+    await toReady(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, [41]);
+    configPr(w, 42, { labels: [] });
+    assert.equal((await step(w, state)).action.did, "re-cut");
+    assert.equal(state.train.hostedConfigPrs, null);
+    await settle(w, state);
+    assert.deepEqual(state.train.hostedConfigPrs, []);
   });
 
   it("re-cuts a ready train when main moves on, and the stale approval doesn't carry over", async () => {
@@ -4724,12 +4373,17 @@ describe("createGitRepo (real git, local repo only)", () => {
     };
     // SHA-1 like the real repository: createGitRepo accepts 40-hex IDs only, and GIT_DEFAULT_HASH / init.defaultObjectFormat could make this sha256.
     g("init", "-q", "-b", "main", "--object-format=sha1");
-    const commit = (file, msg) => {
+    const commit = (file, msg, date) => {
       const f = join(dir, file);
       spawnSync("mkdir", ["-p", dirname(f)]);
       writeFileSync(f, `${msg}\n`);
       g("add", "-A");
-      g("commit", "-q", "-m", msg);
+      if (date) process.env.GIT_COMMITTER_DATE = date;
+      try {
+        g("commit", "-q", "-m", msg);
+      } finally {
+        if (date) delete process.env.GIT_COMMITTER_DATE;
+      }
       return g("rev-parse", "HEAD");
     };
     return { dir, g, commit };
@@ -4787,6 +4441,54 @@ describe("createGitRepo (real git, local repo only)", () => {
     assert.equal(await r.mergeBase(hex(0xdead), c), null);
     await r.fetchTags(); // no origin: best-effort, never throws
     await assert.rejects(() => r.fetchMain());
+  });
+
+  it("reads a squash-merged PR's head: its last change to the files, and whether the cut has them", async (t) => {
+    const cfg = "supabase/config.toml";
+    const paths = [cfg, "supabase/templates"];
+    const { dir, g } = repo(t);
+    const o = repo(t);
+    g("remote", "add", "origin", o.dir);
+    const read = createGitRepo({ repoRoot: dir });
+    o.commit(cfg, "v1");
+    o.g("checkout", "-q", "-b", "pr");
+    o.commit("supabase/templates/recovery.html", "polish", "2026-12-23T10:00:00Z");
+    const head = o.commit("apps/web/x.ts", "later, elsewhere", "2026-12-23T11:00:00Z");
+    o.g("update-ref", "refs/pull/41/head", head);
+    o.g("checkout", "-q", "main");
+    o.g("merge", "-q", "--squash", "pr");
+    o.g("commit", "-q", "-m", "feat: polish (#41)");
+    const merge = o.g("rev-parse", "HEAD");
+    const same = o.commit("apps/web/y.ts", "unrelated");
+    const edited = o.commit("supabase/templates/recovery.html", "edited");
+    g("fetch", "-q", "origin", "main");
+    const at = (cut) => read.prHeadFiles({ number: 41, head, merge, cut, paths });
+    const changedAt = Date.parse("2026-12-23T10:00:00Z");
+    assert.deepEqual(await at(same), { changedAt, cutMatches: true });
+    assert.deepEqual(await at(edited), { changedAt, cutMatches: false });
+    await assert.rejects(() => read.prHeadFiles({ number: 99, head, merge, cut: same, paths }));
+  });
+
+  it("lists every landing on main that changed the paths: merges, renames away and quoted names too", async (t) => {
+    const { dir, g, commit } = repo(t);
+    const base = commit("supabase/templates/old.html", "base");
+    const named = commit("supabase/templates/réinit.html", "a name git quotes");
+    g("mv", "supabase/templates/old.html", "retired.html");
+    g("commit", "-q", "-m", "renamed away");
+    const renamed = g("rev-parse", "HEAD");
+    commit("apps/web/x.ts", "elsewhere");
+    g("checkout", "-q", "-b", "side");
+    const inner = commit("supabase/config.toml", "config");
+    g("checkout", "-q", "main");
+    commit("apps/web/y.ts", "main moves on");
+    g("merge", "-q", "--no-ff", "-m", "Merge side", "side");
+    const merge = g("rev-parse", "HEAD");
+    const got = await createGitRepo({ repoRoot: dir }).landings(base, merge, [
+      "supabase/config.toml",
+      "supabase/templates",
+    ]);
+    assert.deepEqual(got, [merge, renamed, named]);
+    assert.ok(!got.includes(inner), "the merge stands for its branch's commits");
   });
 });
 
@@ -4905,6 +4607,69 @@ describe("createGithub (gh calls, exec injected)", () => {
         "--remove-label",
         "status:approved",
       ]);
+    } finally {
+      _setExecFileForTests(null);
+    }
+  });
+
+  it("finds the PR a commit on main was merged by, and when it got its label", async () => {
+    const calls = [];
+    const pr = (o) => ({
+      number: 41,
+      merged_at: "x",
+      merge_commit_sha: "abc",
+      base: { ref: "main" },
+      head: { sha: "def" },
+      labels: [{ name: "hosted-config-applied" }],
+      ...o,
+    });
+    let list = [];
+    const label = (at, name = "hosted-config-applied", event = "labeled") => ({
+      event,
+      label: { name },
+      created_at: at,
+    });
+    const events = [
+      label("2026-12-23T10:00:00Z"),
+      label("2026-12-23T11:00:00Z", "hosted-config-applied", "unlabeled"),
+      label("2026-12-23T12:00:00Z"),
+      label("2026-12-23T13:00:00Z", "other"),
+    ];
+    _setExecFileForTests(async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { stdout: JSON.stringify(args[1].endsWith("/pulls") ? list : events) };
+    });
+    try {
+      const gh = createGithub();
+      for (const other of [
+        { merged_at: null },
+        { merge_commit_sha: "zzz" },
+        { base: { ref: "feat/x" } },
+      ]) {
+        list = [pr(other)];
+        assert.equal(await gh.mergedPr("abc"), null, JSON.stringify(other));
+      }
+      list = [pr({ number: 40, merge_commit_sha: "zzz" }), pr()];
+      assert.deepEqual(await gh.mergedPr("abc"), {
+        number: 41,
+        headSha: "def",
+        headRef: "",
+        body: "",
+        labels: ["hosted-config-applied"],
+      });
+      list = [pr({ head: { sha: "def", ref: "factory/issue-7" }, body: "Closes #7" })];
+      const named = await gh.mergedPr("abc");
+      assert.deepEqual([named.headRef, named.body], ["factory/issue-7", "Closes #7"]);
+      assert.deepEqual(calls.at(-1), [
+        "gh",
+        "api",
+        "repos/JakubAnderwald/drafto/commits/abc/pulls",
+      ]);
+      assert.equal(
+        await gh.labelledAt(41, "hosted-config-applied"),
+        Date.parse("2026-12-23T12:00:00Z"),
+      );
+      assert.equal(await gh.labelledAt(41, "never"), null);
     } finally {
       _setExecFileForTests(null);
     }

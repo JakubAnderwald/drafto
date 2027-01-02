@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { buildFileBlockSizeCss, type AttachmentSizeInfo } from "@drafto/shared";
+import { useTranslation } from "@/hooks/use-translation";
 
 interface AttachmentSizeStylesProps {
   attachments: readonly AttachmentSizeInfo[];
@@ -12,7 +13,8 @@ interface AttachmentSizeStylesProps {
  * and stored content are untouched.
  */
 export function AttachmentSizeStyles({ attachments }: Readonly<AttachmentSizeStylesProps>) {
-  const css = useMemo(() => buildFileBlockSizeCss(attachments), [attachments]);
+  const { locale } = useTranslation();
+  const css = useMemo(() => buildFileBlockSizeCss(attachments, locale), [attachments, locale]);
   if (!css) return null;
   return <style data-testid="attachment-size-styles">{css}</style>;
 }

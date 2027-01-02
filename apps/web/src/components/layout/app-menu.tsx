@@ -2,8 +2,10 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { env } from "@/env";
 import { createClient } from "@/lib/supabase/client";
 import { flushPendingSaves } from "@/lib/pending-saves";
+import { useTranslation } from "@/hooks/use-translation";
 import { IconButton } from "@/components/ui/icon-button";
 import {
   DropdownMenu,
@@ -44,6 +46,7 @@ export function AppMenu({
   onExportEvernote,
   isAdmin = false,
 }: AppMenuProps) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -67,7 +70,7 @@ export function AppMenu({
           ref={triggerRef}
           size="sm"
           onClick={() => setOpen((prev) => !prev)}
-          aria-label="App menu"
+          aria-label={t("nav.appMenu")}
           data-testid="app-menu-trigger"
         >
           <EllipsisIcon />
@@ -88,7 +91,7 @@ export function AppMenu({
           }}
           data-testid="import-evernote-button"
         >
-          Import from Evernote
+          {t("nav.importEvernote")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
@@ -97,7 +100,7 @@ export function AppMenu({
           }}
           data-testid="import-ticktick-button"
         >
-          Import from TickTick
+          {t("nav.importTickTick")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
@@ -106,7 +109,7 @@ export function AppMenu({
           }}
           data-testid="export-evernote-button"
         >
-          Export to Evernote
+          {t("nav.exportEvernote")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => {
@@ -115,7 +118,7 @@ export function AppMenu({
           }}
           data-testid="settings-button"
         >
-          Settings
+          {t("settings.title")}
         </DropdownMenuItem>
         {isAdmin && (
           <DropdownMenuItem
@@ -125,18 +128,18 @@ export function AppMenu({
             }}
             data-testid="admin-button"
           >
-            Admin
+            {t("nav.admin")}
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="danger" onClick={handleLogout} data-testid="logout-button">
-          Log out
+          {t("auth.logout")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <span className="text-fg-muted block px-3 py-1.5 text-xs" data-testid="app-version">
           v.
-          {process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA
-            ? process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA.slice(0, 7)
+          {env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA
+            ? env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA.slice(0, 7)
             : "dev"}
         </span>
       </DropdownMenu>

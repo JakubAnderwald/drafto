@@ -1,6 +1,7 @@
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
 import appConfig from "../../app.config";
+import polishStrings from "../../locales/pl.json";
 
 // iOS permission purpose strings are generated from these plugin options, not from
 // a checked-in Info.plist: `apps/mobile/ios` is untracked and every release lane
@@ -68,6 +69,18 @@ describe("app.config.ts iOS permission purpose strings", () => {
 
     it("is configured, never listed bare", () => {
       expect(hasBareEntry("expo-secure-store")).toBe(false);
+    });
+  });
+
+  it("has the photo permission text in Polish", () => {
+    expect(config.locales).toEqual({ pl: "./locales/pl.json" });
+    expect(Object.keys(polishStrings.ios)).toEqual(["NSPhotoLibraryUsageDescription"]);
+  });
+
+  it("declares both languages for the system's per-app language setting", () => {
+    expect(pluginOptions("expo-localization").supportedLocales).toEqual({
+      ios: ["en", "pl"],
+      android: ["en", "pl"],
     });
   });
 

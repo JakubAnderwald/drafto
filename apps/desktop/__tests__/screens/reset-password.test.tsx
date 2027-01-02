@@ -124,19 +124,23 @@ describe("ResetPasswordScreen", () => {
 
   it("shows the friendly message for an invalid or expired link", () => {
     mockUseAuth.mockReturnValue(
-      authState({ session: null, recoveryError: "Email link is invalid or has expired" }),
+      authState({ session: null, recoveryError: { key: "native.auth.resetLinkUsed" } }),
     );
 
     const { getByText, queryByTestId } = render(<ResetPasswordScreen />);
 
     expect(getByText("Reset Link Problem")).toBeTruthy();
-    expect(getByText("Email link is invalid or has expired")).toBeTruthy();
+    expect(
+      getByText(
+        "This password reset link has already been used or has expired. Request a new one.",
+      ),
+    ).toBeTruthy();
     expect(queryByTestId("new-password-input")).toBeNull();
   });
 
   it("sends a signed-out visitor back to login after a failed link", () => {
     mockUseAuth.mockReturnValue(
-      authState({ session: null, recoveryError: "Email link is invalid or has expired" }),
+      authState({ session: null, recoveryError: { key: "native.auth.resetLinkUsed" } }),
     );
     const onNavigateToLogin = jest.fn();
 
@@ -155,9 +159,7 @@ describe("ResetPasswordScreen", () => {
   it("does not sign out an already-logged-in user who opened a stale link", () => {
     // The failed link never replaced the session, so there is nothing orphaned
     // to clean up — dismissing must leave the working session intact.
-    mockUseAuth.mockReturnValue(
-      authState({ recoveryError: "Email link is invalid or has expired" }),
-    );
+    mockUseAuth.mockReturnValue(authState({ recoveryError: { key: "native.auth.resetLinkUsed" } }));
     const onNavigateToLogin = jest.fn();
 
     const { getByText, getByTestId } = render(

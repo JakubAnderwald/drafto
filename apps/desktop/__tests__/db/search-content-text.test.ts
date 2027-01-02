@@ -2,7 +2,7 @@
  * Native search must match a note's visible text, not the structural tokens of
  * its serialized BlockNote JSON (#488, ADR-0110). Runs real queries over an
  * in-memory LokiJS database built from the real schema, migrations and models,
- * including the exact query shape `useSearch` runs.
+ * including the one `useSearch` runs.
  *
  * Identical in apps/mobile/__tests__/db and apps/desktop/__tests__/db.
  */
@@ -11,6 +11,8 @@ import type { Query } from "@nozbe/watermelondb";
 import type { Clause } from "@nozbe/watermelondb/QueryDescription";
 import LokiJSAdapter from "@nozbe/watermelondb/adapters/lokijs";
 import { setGenerator } from "@nozbe/watermelondb/utils/common/randomId";
+import { queryMatchesUntitled, type Locale } from "@drafto/shared";
+import { nativeTranslator } from "@drafto/shared/i18n/native";
 
 import { backfillNoteContentText } from "@/db/backfill-content-text";
 import { contentTextFor } from "@/db/content-text";
@@ -19,9 +21,9 @@ import { Attachment } from "@/db/models/attachment";
 import { Note } from "@/db/models/note";
 import { Notebook } from "@/db/models/notebook";
 import { schema } from "@/db/schema";
-import { SEARCH_RESULT_LIMIT } from "@/hooks/use-search";
+import { SEARCH_RESULT_LIMIT, searchClauses } from "@/hooks/use-search";
 
-// use-search (imported for its limit) imports the app's SQLite database, which
+// use-search (imported for its query) imports the app's SQLite database, which
 // needs native JSI; this test builds its own LokiJS one instead.
 jest.mock("@/db", () => ({}));
 
@@ -128,26 +130,15 @@ async function matching(db: Database, ...clauses: Clause[]): Promise<string[]> {
   return notes.map((note) => note.id).sort();
 }
 
-/** The query `useSearch` runs. */
-function searchQuery(db: Database, term: string): Query<Note> {
-  const sanitized = Q.sanitizeLikeString(term);
-  return db
-    .get<Note>("notes")
-    .query(
-      Q.experimentalJoinTables(["notebooks"]),
-      Q.or(
-        Q.where("title", Q.like(`%${sanitized}%`)),
-        Q.where("content_text", Q.like(`%${sanitized}%`)),
-        Q.on("notebooks", "name", Q.like(`%${sanitized}%`)),
-      ),
-      Q.sortBy("updated_at", Q.desc),
-      Q.take(SEARCH_RESULT_LIMIT),
-    );
+/** The query `useSearch` runs for `term` in the given language. */
+function searchQuery(db: Database, term: string, locale: Locale = "en"): Query<Note> {
+  const withUntitled = queryMatchesUntitled(term, nativeTranslator(locale));
+  return db.get<Note>("notes").query(...searchClauses(term, withUntitled));
 }
 
 /** Ids of the notes the `useSearch` query finds, in its result order. */
-async function search(db: Database, term: string): Promise<string[]> {
-  const notes = await searchQuery(db, term).fetch();
+async function search(db: Database, term: string, locale?: Locale): Promise<string[]> {
+  const notes = await searchQuery(db, term, locale).fetch();
   return notes.map((note) => note.id);
 }
 
@@ -271,6 +262,57 @@ describe("notes.content_text search", () => {
       // Newest first: the last bulk note leads, and the oldest match (B) is cut.
       expect(results[0]).toBe(`bulk-${SEARCH_RESULT_LIMIT + 4}`);
       expect(results).not.toContain(NOTE_B);
+    });
+  });
+
+  describe("a search for the title an untitled note is shown with", () => {
+    beforeEach(async () => {
+      const notes = [
+        { id: "untitled", title: "Untitled", text: "milk" },
+        { id: "blank", title: "", text: "eggs" },
+        // Matches by its text as well: it must not be listed twice.
+        { id: "untitled-bez", title: "Untitled", text: "kawa bez mleka" },
+        { id: "titled-bez", title: "Ciasto bez cukru", text: "flour" },
+        // Has a title of its own, so the word in its text doesn't make it untitled.
+        { id: "mentions", title: "Ideas", text: "Untitled album" },
+        { id: "longer", title: "Untitled draft", text: "chapter one" },
+      ];
+      for (const [index, { id, title, text }] of notes.entries()) {
+        await createNote(db, {
+          id,
+          title,
+          content: blockNoteDoc(text),
+          updatedAt: 3_000 + index,
+        });
+      }
+    });
+
+    it("finds the untitled notes in Polish, whatever the letter case", async () => {
+      const untitled = ["untitled-bez", "blank", "untitled"];
+
+      expect(await search(db, "Bez tytułu", "pl")).toEqual(untitled);
+      expect(await search(db, "BEZ TYTUŁU", "pl")).toEqual(untitled);
+      expect(await search(db, "tytułu", "pl")).toEqual(untitled);
+    });
+
+    it("lists each note once, next to the ones that match by themselves", async () => {
+      expect(await search(db, "bez", "pl")).toEqual([
+        "titled-bez",
+        "untitled-bez",
+        "blank",
+        "untitled",
+      ]);
+    });
+
+    it("matches only stored titles and texts in English", async () => {
+      expect(await search(db, "Bez tytułu")).toEqual([]);
+      expect(await search(db, "bez")).toEqual(["titled-bez", "untitled-bez"]);
+      expect(await search(db, "Untitled")).toEqual([
+        "longer",
+        "mentions",
+        "untitled-bez",
+        "untitled",
+      ]);
     });
   });
 

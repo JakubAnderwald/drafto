@@ -1,5 +1,6 @@
+{{- $pl := eq (printf "%v" .Data.drafto_lang) "pl" -}}
 <!doctype html>
-<html lang="en">
+<html lang="{{ if $pl }}pl{{ else }}en{{ end }}">
   <body style="margin: 0; padding: 0; background: #fff8f5">
     <div
       style="
@@ -14,11 +15,12 @@
       "
     >
       <h1 style="margin: 0 0 16px; font-size: 20px; font-weight: 700; color: #1f1b17">
-        Confirm your Drafto account
+        {{ if $pl }}Potwierdź swoje konto Drafto{{ else }}Confirm your Drafto account{{ end }}
       </h1>
       <p style="margin: 0 0 16px">
-        Tap the button below to confirm your email address and finish setting up your Drafto
-        account.
+        {{ if $pl }}Kliknij przycisk poniżej, aby potwierdzić adres e-mail i dokończyć zakładanie
+        konta Drafto.{{ else }}Tap the button below to confirm your email address and finish setting
+        up your Drafto account.{{ end }}
       </p>
       <p style="margin: 24px 0">
         <a
@@ -33,18 +35,20 @@
             font-weight: 600;
             font-size: 16px;
           "
-          >Confirm email</a
+          >{{ if $pl }}Potwierdź e-mail{{ else }}Confirm email{{ end }}</a
         >
       </p>
       <p style="margin: 0 0 8px; color: #6b6360; font-size: 14px">
-        Or copy this link into your browser:
+        {{ if $pl }}Możesz też skopiować ten link do przeglądarki:{{ else }}Or copy this link into
+        your browser:{{ end }}
       </p>
       <p style="margin: 0 0 16px; word-break: break-all; color: #3525cd; font-size: 14px">
         {{ .ConfirmationURL }}
       </p>
       <p style="margin: 16px 0 0; color: #6b6360; font-size: 14px">
-        If you didn't sign up for Drafto, you can safely ignore this email — no account will be
-        created.
+        {{ if $pl }}Jeśli ta rejestracja nie pochodzi od Ciebie, zignoruj tę wiadomość — konto nie
+        zostanie utworzone.{{ else }}If you didn't sign up for Drafto, you can safely ignore this
+        email — no account will be created.{{ end }}
       </p>
       <hr style="margin: 32px 0 16px; border: 0; border-top: 1px solid #eae1da" />
       <p style="margin: 0; font-size: 12px; color: #9c9590">

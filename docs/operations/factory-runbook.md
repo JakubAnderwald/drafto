@@ -100,7 +100,7 @@ Run these in order, on a workstation with `gh` authenticated as the project owne
    - `Label = eu.drafto.factory`
    - `ProgramArguments = [/bin/bash, -c, <gate>; exec /bin/bash /Volumes/DraftoFactory/drafto-factory/scripts/factory-agent-loop.sh]` (the **dedicated** checkout from step 5, not the dev tree). The gate skips the tick with a log line unless `/Volumes/DraftoFactory/drafto-factory` exists. That one volume also holds the toolchain the builds use (Gradle home, Xcode DerivedData, the CocoaPods cache, the Android SDK and AVDs), so nothing else needs checking.
    - `StartInterval = 300` (5 min)
-   - `EnvironmentVariables.FACTORY_PHASE = A`
+   - `EnvironmentVariables.FACTORY_PHASE = A`. `factory-agent.sh` never reads this variable: `factory-agent-loop.sh` turns it into `--phase "$FACTORY_PHASE"` for every mode it runs, and passes `--phase A` when it is unset or empty.
    - Stdout/stderr paths under the primary checkout's `logs/launchd-factory-*.log`, on the internal disk, so launchd can still write the gate's "not mounted" line while the volume is missing
 
    Then load and smoke-test:
@@ -1105,6 +1105,10 @@ The third lane ([ADR-0106](../adr/0106-factory-device-lane.md)), off by default.
 | `FACTORY_DEVICE_SEED_MEDIA`        | `1`                                                     | `0` skips the photo the supervisor puts in the device's library before the flows (see "Seeded photo and clean-up" below).                                                                                                                                      |
 | `FACTORY_DEVICE_CLEANUP`           | `1`                                                     | `0` skips the clean-up of the dedicated device account after a run (see "Seeded photo and clean-up" below).                                                                                                                                                    |
 
+#### The device's language
+
+The flows and the sign-in helpers match English texts, and the apps follow the device. `simctl erase` gives the simulator the Mac's languages, so between the erase and the boot `bootSim` writes `en-US` into its `.GlobalPreferences.plist`. The emulator doesn't take the Mac's language, so nothing is set there. After the boot, `supervisor.log` has a line `<platform>: device language <tag>`. A tag that isn't English is also a note in the platform's row: `the device's language is pl-PL, not English; the flows match English texts`. On iOS, look for `the simulator's language wasn't set: …` in the log. On Android, save the `clean` snapshot again with steps 1, 3 and 4 of the reset under "The Android adb drop" below: pause the factory and check the lane is idle first, because every later run restores what you save. Before the save, the emulator must be in English: `getprop persist.sys.locale`, or `getprop ro.product.locale` when that is empty, prints an `en` tag. A sign-in that failed while the app showed Polish says `the lane's sign-in before this flow failed: the app is in Polish, not English`.
+
 #### Seeded photo and clean-up
 
 Both are the supervisor's own steps, on by default. The scenario session gains no tool, file or variable from them. Its run-time facts only say whether the library got its photo (`galleryPhoto`).
@@ -1207,7 +1211,7 @@ On the Mac mini, from the factory checkout (`/Volumes/DraftoFactory/drafto-facto
    printf '{"iosSimUdid":"%s"}\n' "$UDID" > logs/factory/device-config.json
    ```
 
-   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run.
+   Pick any installed device type and runtime (`xcrun simctl list devicetypes`, `xcrun simctl list runtimes`). The lane erases it before each run. An erase gives the simulator the Mac's languages, so the lane then sets it to English before it boots (see "The device's language" above).
 
 4. **The dedicated dev account.** Create an account on **dev** (`huhzactreblzcogqkbsd`, never prod) for the device lane alone, so a sign-out on a device never ends the browser lane's session, and approve it. Then:
 
@@ -1486,7 +1490,8 @@ The production release train ([ADR-0109](../adr/0109-production-release-train.md
 - `scripts/lib/release-train.mjs`: the decision loop and the CLI.
 - `scripts/lib/release-train-decide.mjs`: its pure decisions, including the Release issue's body and comments.
 - `scripts/lib/release-train-state.mjs`: the state file and its lock.
-- `scripts/release-train.sh`: the runner, which runs the steps that need a build root.
+- `scripts/release-train.sh`: the runner, which runs the steps that need a build root, and the drafting session.
+- `scripts/lib/release-train-texts.mjs` and `scripts/lib/store-texts.mjs`: the store texts' step and rules ([ADR-0132](../adr/0132-release-train-writes-the-store-texts.md)). `scripts/lib/store_texts.rb` is the App Store half, which the Fastfiles load, and `scripts/store-texts-prompt.md` is the drafting prompt.
 - `scripts/lib/vercel-release.mjs`: the Vercel API.
 - `scripts/lib/release-version.mjs`: the version-bump PRs.
 - `assertTrainStoreLane` in `scripts/lib/dispatch-release.mjs`: the exact list of store lanes the train may run.
@@ -1503,6 +1508,7 @@ The runner:
 - skips the tick while the factory is paused (`factory:pause`), and runs one instance at a time (`logs/release-train.runner.lock`);
 - asks `release-train.mjs next` for one step at a time, up to `FACTORY_TRAIN_NEXT_MAX` times a tick. A GitHub-only step (a comment, a column move, a bump PR) needs no build root. At most one root step runs per tick: a candidate dispatch, or one store lane;
 - runs a store lane only after `node scripts/lib/dispatch-release.mjs assert-train-lane --cwd <dir> --command "<pnpm …>"` accepts it. That is the same allowlist `next` already applied. The lane runs in the beta build root at the train's commit, under `FACTORY_TRAIN_STORE_LANE_TIMEOUT_SEC`;
+- drafts "What's New" with one `claude -p` call. The session gets the prompt and the train's cards on stdin and nothing else: no tools, no browser, no MCP servers, no settings (`--setting-sources ""`, so no hooks and no `CLAUDE.md`), an empty working folder and an environment without any credential. `record-draft` checks its answer; three failed drafts mean the general text;
 - starts candidate lanes detached through `dispatch-release.mjs dispatch`, like the pre-merge betas. A later tick reads their exit code;
 - stops dispatching once a lane's `record-dispatch` fails, comes back blocked or isn't recorded. A lane that started but wasn't recorded is kept in `release-train/pending-dispatch-<lane>.json`. The next tick replays that record before it asks `next` for anything, and does nothing else until the record lands (or `status` shows the train already has it);
 - unsets `DRAFTO_INTEST_ISSUE`, `DRAFTO_INTEST_PR`, `DRAFTO_INTEST_SHA` and `DRAFTO_RELEASE_ISSUES`, so the candidates are tagged `main` builds;
@@ -1527,6 +1533,7 @@ Each `next` call runs these in order, and stops at the first that has something 
 | `release-train-YYYY-MM-DD.log`                                         | The runner's log, with every `next` log line. Kept 30 days.                                                                                                                                                       |
 | `release-train/beta-lane-<lane>-train-<issue>-<sha12>-<lane>-a<n>.log` | A candidate lane's log, one per attempt, with its `.exit` file.                                                                                                                                                   |
 | `release-train/store-<platform>-<op>-<UTC time>-<pid>.log`             | A store lane's log. The train reads its last `DRAFTO_RESULT` line.                                                                                                                                                |
+| `release-train/store-texts-<sha256>.json`                              | The texts approved for one platform (kept 30 days). The promote lane gets the hash and refuses a file that doesn't match it.                                                                                      |
 | `release-train/wt-*`                                                   | A version-bump PR's temporary worktree, removed after the push.                                                                                                                                                   |
 | `release-train/pending-dispatch-<lane>.json`                           | A started candidate lane the train hasn't recorded yet (mode 600). The next tick replays it, then removes it.                                                                                                     |
 | `release-train/pending-store-<id>.json`                                | A store lane's receipt (mode 600), written before the lane runs. The next run, `run-ops` included, records the lane's result from it and then removes it. While one can't be recorded, the run does nothing else. |
@@ -1549,12 +1556,16 @@ In the plist's `EnvironmentVariables`. An invalid value logs a warning and uses 
 | `FACTORY_TRAIN_WEB_WAIT_MIN`           | `60`        | How long the train waits for a READY Vercel deployment of the cut before it blocks.                                                                                                                      |
 | `FACTORY_TRAIN_STORE_MAX_ATTEMPTS`     | `3`         | Failures allowed per store lane, Vercel promote, bump-PR open or merge, Play step and queued op.                                                                                                         |
 | `FACTORY_TRAIN_STORE_LANE_TIMEOUT_SEC` | `900`       | Wall cap of one store lane.                                                                                                                                                                              |
+| `FACTORY_TRAIN_TEXTS`                  | on          | `0`: the train doesn't draft, check or save store texts. Any other value leaves it on.                                                                                                                   |
+| `FACTORY_TRAIN_DRAFT_TIMEOUT_SEC`      | `360`       | Wall cap of the "What's New" drafting session.                                                                                                                                                           |
 | `FACTORY_TRAIN_NEXT_MAX`               | `5`         | `next` calls per tick.                                                                                                                                                                                   |
 | `FACTORY_TRAIN_NODE_TIMEOUT_SEC`       | `600`       | Wall cap of each `release-train.mjs` call, so a hung one can't hold the train's lock.                                                                                                                    |
 
 Fixed, not knobs:
 
 - A failed Play step is retried after 30 minutes.
+- A store whose texts can't be read is tried 3 times in a row, then every `FACTORY_TRAIN_POLL_MIN`; its platform is held meanwhile. A platform with a text problem is read again every `FACTORY_TRAIN_POLL_MIN`.
+- A listing link that worked counts as broken after 3 failed checks in a row, one per tick.
 - If the cut commit has no Vercel deployment after 10 minutes, the train takes the newest READY deployment of an ancestor with no web change since. That covers a commit Vercel skipped.
 - A "Now live" comment or card close that fails is retried 3 times.
 
@@ -1773,7 +1784,8 @@ The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs 
 
 - reads the loop's lock: the pid in `<lock>/pid`, and the stage the loop last wrote to `<lock>/stage` (`self-update`, `health-check`, `release`, `watch`, `browser`, `implement` or `plan`, with the time it entered it),
 - asks `ps -o etime= -p <pid>` how long that pid has run. A pid ps doesn't list is dead, and so is one that started after the lock's pid file was written: that is a reused pid in a lock a dead tick left behind. If `ps` itself fails or times out, or the pid file exists but can't be read, the run changes nothing, so a flaky probe never sends a false "recovered" email,
-- when the pid is alive and has run longer than `FACTORY_WATCHDOG_STUCK_MIN` minutes (default 120), takes one `ps -ax` snapshot, builds the tick's process tree, appends it to `logs/factory/tick-watchdog.log` and emails the operator.
+- when the pid is alive and has run longer than `FACTORY_WATCHDOG_DIALOG_STUCK_MIN` minutes (default 20), takes one `ps -ax` snapshot and looks for a macOS dialog process that started during the tick,
+- calls the tick stuck if there is one that has been up for at least 5 minutes, or if the tick has run longer than `FACTORY_WATCHDOG_STUCK_MIN` minutes (default 120) with or without one ([ADR-0129](../adr/0129-watchdog-alerts-sooner-on-a-dialog.md)). It then builds the tick's process tree, appends it to `logs/factory/tick-watchdog.log` and emails the operator. With the 10-minute schedule, a dialog that appears early in a tick is reported about 20–30 min into it.
 
 **It never kills the tick.** Killing it could dismiss the very dialog it waits on, and the next tick would block on the same prompt. The watchdog never signals any process except its own: the node check's `ps` and `zoho-cli` children are capped by spawnSync timeouts, and the wrapper kills its own node child after 240 s (node itself may be blocked by a dialog), writing `tick-watchdog: node check did not finish in 240s and was killed` to the watchdog log. 240 s is above the check's own worst case of 160 s (two `ps` calls at 20 s and two emails at 60 s, `WORST_CASE_RUN_MS` in `tick-watchdog.mjs`; a test ties the two), so the wrapper only kills a node that is wedged, never a slow run in the middle of a send.
 
@@ -1788,7 +1800,7 @@ The watchdog is a separate launchd job, `eu.drafto.factory-watchdog`, that runs 
 - the process tree (`pid [elapsed stat] command`), commands truncated to 200 characters with anything after a secret flag, env assignment or auth header dropped,
 - the last 5 timestamped lines of `launchd-factory-stdout.log`.
 
-One email per stuck tick. The tick's signature is its pid plus the lock's start time, so a reused pid is a new tick. A failed send isn't recorded, so it is retried on the next run, the recovery email included. A sent one is saved at once, before the next send, so a run killed between two emails, or one whose last save fails, never sends the first again. The incident is in `logs/factory/tick-watchdog.json`, never `factory-state.json`, because the watchdog runs outside the loop's mutex. If that file can't be written (a full factory volume), the state goes to `/Users/jakub/code/drafto/logs/tick-watchdog-state.json` on the internal disk instead (`FACTORY_WATCHDOG_FALLBACK_STATE`), the run's JSON line shows `savedTo` and `saveError`, and the next run loads whichever copy is newer. So a full volume doesn't turn one alert into one every 10 minutes. `logs/factory/tick-watchdog.log` keeps every captured tree, so after an incident `grep -A40 'stuck tick' logs/factory/tick-watchdog.log | less` shows the tick's tree at each run, and with it the likely owner of the dialog.
+One email per stuck tick, plus one `tick STILL stuck: …` at `FACTORY_WATCHDOG_STUCK_MIN` for a tick first reported on the shorter dialog limit. The tick's signature is its pid plus the lock's start time, so a reused pid is a new tick. A failed send isn't recorded, so it is retried on the next run, the recovery email included. A sent one is saved at once, before the next send, so a run killed between two emails, or one whose last save fails, never sends the first again. The incident is in `logs/factory/tick-watchdog.json`, never `factory-state.json`, because the watchdog runs outside the loop's mutex. If that file can't be written (a full factory volume), the state goes to `/Users/jakub/code/drafto/logs/tick-watchdog-state.json` on the internal disk instead (`FACTORY_WATCHDOG_FALLBACK_STATE`), the run's JSON line shows `savedTo` and `saveError`, and the next run loads whichever copy is newer. So a full volume doesn't turn one alert into one every 10 minutes. `logs/factory/tick-watchdog.log` keeps every captured tree, so after an incident `grep -A40 'stuck tick' logs/factory/tick-watchdog.log | less` shows the tick's tree at each run, and with it the likely owner of the dialog.
 
 **Install.** On the Mac mini, write `~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist`. It runs from the factory checkout behind the same volume gate as `eu.drafto.factory`, and its own logs stay on the internal disk beside the factory's:
 
@@ -1828,7 +1840,8 @@ The wrapper runs from the primary checkout on the internal disk, and `FACTORY_WA
 
 Optional `EnvironmentVariables`:
 
-- `FACTORY_WATCHDOG_STUCK_MIN` (default `120`)
+- `FACTORY_WATCHDOG_STUCK_MIN` (default `120`): the limit for any tick.
+- `FACTORY_WATCHDOG_DIALOG_STUCK_MIN` (default `20`): the limit while a dialog process that started during the tick has been up for at least 5 minutes.
 - `FACTORY_WATCHDOG_TIMEOUT_SEC`: the wrapper's cap on the node check, default `240`. Keep it above 160.
 - `FACTORY_WATCHDOG_STDOUT_LOG` (default `/Users/jakub/code/drafto/logs/launchd-factory-stdout.log`)
 - `FACTORY_WATCHDOG_FROZEN_ALERT_AFTER`: node timeouts in a row before the frozen-volume email, default `2`.
@@ -1877,14 +1890,14 @@ rm ~/Library/LaunchAgents/eu.drafto.factory-watchdog.plist
 
 `/Volumes/DraftoFactory` is an external volume. Until someone answers such a prompt, every new access to it waits, so the factory, the watchdog's node check and the nightly run all stall. Click **Allow (Pozwól)**, and the tick carries on within seconds ([ADR-0115](../adr/0115-unattended-claude-stable-path.md)).
 
-**Why it kept happening.** macOS keeps this grant per binary path, and Claude Code installs every release at a new path (`~/.local/share/claude/versions/<n>`). So after each update, the first unattended claude that touched an external volume asked again, and the prompt was named after the version ("2.1.337"). On 27 Nov, 1 Dec and 2–5 Dec 2026 that was the Useme scan (`pl.anderwald.useme-skan`), and the factory froze as a bystander, for 59 h the last time.
+**Why it kept happening.** For a bare executable macOS keeps this grant per path, and Claude Code installed every release as one at a new path (`~/.local/share/claude/versions/<n>`). So after each update, the first unattended claude that touched an external volume asked again, and the prompt was named after the version ("2.1.337"). On 27 Nov, 1 Dec and 2–5 Dec 2026 that was the Useme scan (`pl.anderwald.useme-skan`), and the factory froze as a bystander, for 59 h the last time.
 
 **The fix: one stable copy.**
 
-- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. It copies only a binary that `codesign --verify --strict` accepts against a fixed requirement (identifier `com.anthropic.claude-code`, Apple anchor, team `Q6L2SF6YDW`), never against the requirement the binary declares about itself. It checks the source on every run, before deciding the copy is already current, and replaces the file atomically.
+- `scripts/claude-stable-sync.sh` keeps `~/.local/share/claude-stable/bin/claude` equal to the installer's current build. Releases since 2.1.347 are app bundles, so it copies the whole `claude.app` into `~/.local/share/claude-stable/bundles/` and makes `bin/claude` a symlink into that copy ([ADR-0124](../adr/0124-stable-claude-copy-is-a-whole-app-bundle.md)). Superseded copies are removed after seven days. It copies only a build that `codesign --verify --strict` accepts against a fixed requirement (identifier `com.anthropic.claude-code`, Apple anchor, team `Q6L2SF6YDW`), never against the requirement the build declares about itself. It checks the source on every run, before deciding the copy is already current, and replaces `bin/claude` atomically.
 - `scripts/lib/claude-stable.sh` puts that dir first on PATH for the factory, support and nightly scripts, and sets `DISABLE_AUTOUPDATER=1`.
 - The Useme scan gets the same dir through its plist's PATH.
-- The grant for the stable path is clicked once. It is expected to hold across updates, because every Anthropic build meets the code requirement macOS stored with it. The first update after rollout confirms it (see "After rollout").
+- The grant is clicked once and holds across updates. macOS keeps it per bundle ID (`com.anthropic.claude-code`) for an app bundle, and per path for a bare executable, where every Anthropic build meets the code requirement stored with it.
 
 **Install the sync job.** It runs from the primary checkout, so pull `main` there first. Then write `~/Library/LaunchAgents/eu.drafto.claude-stable-sync.plist`:
 
@@ -1925,13 +1938,13 @@ tail -n 3 /Users/jakub/code/drafto/logs/launchd-claude-stable-sync.log   # "sync
 
 **Jobs outside this repo.** Any other launchd job on the Mac mini that runs claude should put `/Users/jakub/.local/share/claude-stable/bin` first in its `PATH` and set `DISABLE_AUTOUPDATER=1`. Set it where the PATH is finally built. A script that runs `export PATH="$HOME/.local/bin:…"` itself overrides the plist's PATH, as `useme/tools/skan/skan.sh` did, and its first scan after the plist change still ran the versioned build. Today this means `pl.anderwald.useme-skan`, where both the plist and `skan.sh` are changed. To see which build a job runs, list it while it runs: `ps -axo pid,comm | grep -E 'claude-stable|claude/versions'`. Don't rely on the process name in the unified log: the copy is byte-identical to the installer's build, and the log labels both with the version number (`2.1.337`). The prompt's name is a reliable signal: "claude" is the stable copy, and a version number is an installer build.
 
-**After rollout.** The first unattended claude from the stable path prompts once, this time naming "claude". Allow it. To check what macOS has granted, run this and look for `type=Create … identifier=/Users/jakub/.local/share/claude-stable/bin/claude`:
+**Checking the grant.** On a Mac without the grant, the first unattended claude prompts once. Allow it. To check what macOS has granted, run this soon afterwards and look for `type=Create` with `identifier=com.anthropic.claude-code` (an app bundle) or `identifier=/Users/jakub/.local/share/claude-stable/bin/claude` (a bare executable):
 
 ```bash
 /usr/bin/log show --last 1d --predicate 'process == "tccd" AND eventMessage CONTAINS "Publishing <TCCDEvent" AND eventMessage CONTAINS "RemovableVolumes"' --style compact
 ```
 
-After the next Claude Code release, the sync log shows a new `synced` line, and no prompt should follow. If one does, macOS didn't keep the grant across the file replacement. Then fall back to pinning: unload the sync job and update the copy by hand (`bash scripts/claude-stable-sync.sh`) at a moment when someone can click.
+After each Claude Code release, the sync log shows a new `synced` line, and no prompt should follow. If one does, macOS didn't keep the grant. Then fall back to pinning: unload the sync job and update the copy by hand (`bash scripts/claude-stable-sync.sh`) at a moment when someone can click. A repeating `REFUSED` line means unattended jobs are stuck on the last good copy: compare how the new release is packaged with what the script copies.
 
 ### Red or cancelled CI on a factory PR (self-healing)
 
@@ -2067,7 +2080,7 @@ The factory's blast radius is bounded by:
 1. **Pre-merge.** Worst case, a PR is opened with bad code. Closing the PR (and removing its `factory/issue-<n>` branch) reverts to zero side effects. For a salvageable PR sitting in In Test, prefer the **In Test iteration loop** — comment the change you want and the factory revises the same PR in place — over closing and re-filing.
 2. **Post-merge but pre-release.** Vercel auto-deploys main → prod on merge. If the factory merged something bad, follow the standard web rollback: `vercel rollback <previous-deployment-id>` from the Vercel dashboard. The web app is back in <60 s. With the release train staging web (`node scripts/lib/vercel-release.mjs status` shows `"autoAssignCustomDomains": false`), a merge reaches no user: drafto.eu and the stores change only when a Release issue you approved ships. Before approval, revert the bad commit on `main` and the train re-cuts; after it, see "Release train" → "Halt, pause and rollback". If auto-assignment is on (the train is off, in a dry run, or before setup step 6), the merge is already live: roll drafto.eu back first as above, then revert.
 3. **Post-merge and post-beta-dispatch (Phase D only).** TestFlight / Play internal builds are pre-authorised and reversible — the next build supersedes the bad one. No store-public users are affected (production app-store submissions stay manual; see CLAUDE.md "Release Authorization").
-4. **Schema migration.** The migration gate refuses to merge a PR with `supabase/migrations/**` files unless `migration-approved` is on the PR, and the label comes off if the SQL changes after it was added. If a bad migration _did_ land, follow [`docs/operations/migrations.md`](./migrations.md) → "Rolling back a migration".
+4. **Schema migration.** The migration gate refuses to merge a PR with `supabase/migrations/**` files unless `migration-approved` is on the PR, and the label comes off if the SQL changes after it was added. If a bad migration _did_ land, follow [`docs/operations/migrations.md`](./migrations.md#recovery-runbook) → "Backups and recovery" → "Recovery runbook".
 
 Practice drill (do once per month while the factory is active):
 

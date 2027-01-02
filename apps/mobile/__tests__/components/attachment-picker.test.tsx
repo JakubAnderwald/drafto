@@ -4,6 +4,7 @@ import * as SecureStore from "expo-secure-store";
 import { DEFAULT_STORAGE_QUOTA_BYTES, storageFullMessage } from "@drafto/shared";
 
 import { render, fireEvent, waitFor, act } from "../helpers/test-utils";
+import { PhotoPermissionError } from "@/lib/photo-permission-error";
 import { AttachmentPicker } from "@/components/editor/attachment-picker";
 import { semanticDark, semanticLight } from "@/theme/tokens";
 import type { Attachment } from "@/db";
@@ -251,7 +252,7 @@ describe("AttachmentPicker", () => {
 
   it("shows a permission error as an alert", async () => {
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
-    mockPickImage.mockRejectedValue(new Error("Permission to access photos was denied"));
+    mockPickImage.mockRejectedValue(new PhotoPermissionError());
 
     pickWith("Attach image");
 

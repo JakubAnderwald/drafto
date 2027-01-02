@@ -11,6 +11,10 @@ import {
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { MIN_PASSWORD_LENGTH, describeAuthError } from "@drafto/shared";
+
+import { userMessageText } from "@/lib/user-message";
+import { useTranslation } from "@/hooks/use-translation";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
 import { useNetworkStatus } from "@/hooks/use-network-status";
@@ -22,14 +26,10 @@ import { useReadableLayout } from "@/hooks/use-readable-layout";
 import { colors, fontSizes, layout, radii, spacing } from "@/theme/tokens";
 import type { SemanticColors } from "@/theme/tokens";
 
-const MIN_PASSWORD_LENGTH = 6;
-const OFFLINE_MESSAGE = "You're offline. Reconnect to the internet and try again.";
-const SIGN_OUT_FAILED_MESSAGE = "Couldn't sign out. Check your connection and try again.";
-const EXPIRED_MESSAGE =
-  "This password reset link is invalid or has expired. Request a new one from the login screen.";
-
 export default function ResetPasswordScreen() {
   const { semantic } = useTheme();
+  const i18n = useTranslation();
+  const { t } = i18n;
   const styles = useMemo(() => createStyles(semantic), [semantic]);
   // The form sits in a narrow centred column on a wide window (ADR-0119).
   const { columnStyle } = useReadableLayout(layout.formMaxWidth);
@@ -65,7 +65,7 @@ export default function ResetPasswordScreen() {
     } catch (err) {
       console.error("Sign-out while leaving password recovery failed:", err);
       setRetryable(false);
-      setError(SIGN_OUT_FAILED_MESSAGE);
+      setError(t("native.auth.signOutFailed"));
     } finally {
       setLeaving(false);
     }
@@ -83,19 +83,19 @@ export default function ResetPasswordScreen() {
   const handleSubmit = async () => {
     if (password !== confirmPassword) {
       setRetryable(false);
-      setError("Passwords do not match.");
+      setError(t("auth.passwordsDontMatch"));
       return;
     }
 
     if (password.length < MIN_PASSWORD_LENGTH) {
       setRetryable(false);
-      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+      setError(t("auth.passwordTooShort", { min: MIN_PASSWORD_LENGTH }));
       return;
     }
 
     if (!isConnected) {
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
       return;
     }
 
@@ -107,7 +107,9 @@ export default function ResetPasswordScreen() {
       const { error: updateError } = await supabase.auth.updateUser({ password });
 
       if (updateError) {
-        setError(updateError.message);
+        setError(
+          i18n.locale === "en" ? updateError.message : describeAuthError(updateError, i18n).message,
+        );
         return;
       }
 
@@ -117,7 +119,7 @@ export default function ResetPasswordScreen() {
     } catch (err) {
       console.error("Password update request failed:", err);
       setRetryable(true);
-      setError(OFFLINE_MESSAGE);
+      setError(t("native.auth.offline"));
     } finally {
       setLoading(false);
     }
@@ -131,7 +133,7 @@ export default function ResetPasswordScreen() {
     return (
       <View style={[styles.messageContainer, messageInset]}>
         <ActivityIndicator size="large" color={colors.primary[600]} />
-        <Text style={styles.messageText}>Signing out…</Text>
+        <Text style={styles.messageText}>{t("native.auth.signingOut")}</Text>
       </View>
     );
   }
@@ -139,10 +141,10 @@ export default function ResetPasswordScreen() {
   if (recoveryError) {
     return (
       <View style={[styles.messageContainer, messageInset]}>
-        <Text style={styles.title}>Reset Link Problem</Text>
-        <Text style={styles.messageText}>{recoveryError}</Text>
+        <Text style={styles.title}>{t("native.auth.resetProblemTitle")}</Text>
+        <Text style={styles.messageText}>{userMessageText(recoveryError, i18n)}</Text>
         <Button
-          title={session ? "Continue" : "Back to login"}
+          title={t(session ? "native.auth.continue" : "auth.backToLogin")}
           onPress={handleDismissRecovery}
           variant="secondary"
           fullWidth
@@ -161,17 +163,17 @@ export default function ResetPasswordScreen() {
       return (
         <View style={[styles.messageContainer, messageInset]}>
           <ActivityIndicator size="large" color={colors.primary[600]} />
-          <Text style={styles.messageText}>Verifying your reset link…</Text>
+          <Text style={styles.messageText}>{t("native.auth.verifyingLink")}</Text>
         </View>
       );
     }
 
     return (
       <View style={[styles.messageContainer, messageInset]}>
-        <Text style={styles.title}>Reset Link Problem</Text>
-        <Text style={styles.messageText}>{EXPIRED_MESSAGE}</Text>
+        <Text style={styles.title}>{t("native.auth.resetProblemTitle")}</Text>
+        <Text style={styles.messageText}>{t("native.auth.resetLinkInvalid")}</Text>
         <Button
-          title="Back to login"
+          title={t("auth.backToLogin")}
           onPress={handleBackToLogin}
           variant="secondary"
           fullWidth
@@ -192,8 +194,8 @@ export default function ResetPasswordScreen() {
         contentContainerStyle={[styles.container, columnStyle]}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>Reset Password</Text>
-        <Text style={styles.subtitle}>Choose a new password for your Drafto account</Text>
+        <Text style={styles.title}>{t("auth.resetTitle")}</Text>
+        <Text style={styles.subtitle}>{t("native.auth.resetSubtitle")}</Text>
 
         {error && (
           <View style={styles.errorContainer}>
@@ -203,8 +205,8 @@ export default function ResetPasswordScreen() {
 
         <View style={styles.form}>
           <PasswordInput
-            label="New Password"
-            placeholder={`Min. ${MIN_PASSWORD_LENGTH} characters`}
+            label={t("auth.newPassword")}
+            placeholder={t("auth.passwordPlaceholder", { min: MIN_PASSWORD_LENGTH })}
             value={password}
             onChangeText={setPassword}
             autoCapitalize="none"
@@ -217,8 +219,8 @@ export default function ResetPasswordScreen() {
           />
 
           <PasswordInput
-            label="Confirm Password"
-            placeholder="Re-enter your new password"
+            label={t("auth.confirmPassword")}
+            placeholder={t("native.auth.repeatPasswordPlaceholder")}
             value={confirmPassword}
             onChangeText={setConfirmPassword}
             autoCapitalize="none"
@@ -232,7 +234,7 @@ export default function ResetPasswordScreen() {
           />
 
           <Button
-            title={retryable ? "Try again" : "Reset password"}
+            title={t(retryable ? "errors.tryAgain" : "auth.resetPassword")}
             onPress={handleSubmit}
             loading={loading}
             disabled={loading}
@@ -245,7 +247,7 @@ export default function ResetPasswordScreen() {
 
         <View style={styles.footer}>
           <Button
-            title="Back to login"
+            title={t("auth.backToLogin")}
             onPress={handleBackToLogin}
             variant="ghost"
             fullWidth

@@ -1,6 +1,6 @@
 import React from "react";
 
-import { render, fireEvent, act } from "../helpers/test-utils";
+import { render, fireEvent, act, setMacLanguages } from "../helpers/test-utils";
 import { LAST_SYNCED_TICK_MS, SyncStatus } from "../../src/components/sync-status";
 
 const mockSync = jest.fn().mockResolvedValue(undefined);
@@ -158,5 +158,27 @@ describe("SyncStatus", () => {
     fireEvent.press(getByLabelText("Sync status"));
 
     expect(mockSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [1, "1 do wysłania"],
+    [5, "5 do wysłania"],
+  ])("is in Polish with %i change(s) pending", (count, text) => {
+    setMacLanguages("pl-PL");
+    mockDatabaseContext.hasPendingChanges = true;
+    mockDatabaseContext.pendingChangesCount = count;
+    mockDatabaseContext.lastSyncedAt = new Date(Date.now() - 5 * 60_000);
+    const { getByText, getByLabelText } = render(<SyncStatus />);
+    expect(getByText(text)).toBeTruthy();
+    expect(getByText("5 min temu")).toBeTruthy();
+    expect(getByLabelText("Stan synchronizacji")).toBeTruthy();
+  });
+
+  it("writes an older sync's date the Mac's way in English and the Polish way in Polish", () => {
+    const date = new Date(2020, 11, 5, 12);
+    mockDatabaseContext.lastSyncedAt = date;
+    expect(render(<SyncStatus />).getByText(date.toLocaleDateString())).toBeTruthy();
+    setMacLanguages("pl-PL");
+    expect(render(<SyncStatus />).getByText("5.12.2020")).toBeTruthy();
   });
 });

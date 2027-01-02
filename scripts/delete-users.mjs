@@ -15,7 +15,7 @@
 // What it refuses, per user (the others still run):
 //   - an admin (profiles.is_admin),
 //   - a user who owns any note, trashed ones included. The privacy policy
-//     (apps/web/src/app/privacy/page.tsx, "Account approval") only says we may
+//     (apps/web/src/app/privacy/policy-en.tsx, "Account approval") only says we may
 //     delete accounts that hold no notes; change both together.
 //   - an email that matches no user.
 // The whole run refuses unattended sessions (DRAFTO_UNATTENDED=1) and
